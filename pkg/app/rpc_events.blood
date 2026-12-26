@@ -538,7 +538,7 @@ pub fn message_in_store(state: RpcEventsState, message_id: str) -> Option<wf.pro
     }
     for i in 0..state.store.chats.len() {
         let chat_id = state.store.chats[i].id.clone()
-        match state.store.message_by_id(chat_id, message_id.clone()) {
+        match state.store.message_by_id(chat_id, message_id) {
             .Some(message) => return Option<wf.protocol.Message>.Some(message),
             .None => ()
         }
@@ -1290,7 +1290,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
             break
         }
         let item = state.audio_download_queue[0u64].clone()
-        let _ = try { state.audio_download_queue.remove(0u64)?; true } catch { _ => false }
+        state.audio_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
         let key = pair_key(chat_id.clone(), message_id.clone())
@@ -1317,7 +1317,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
             break
         }
         let item = state.image_download_queue[0u64].clone()
-        let _ = try { state.image_download_queue.remove(0u64)?; true } catch { _ => false }
+        state.image_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
         let key = pair_key(chat_id.clone(), message_id.clone())
@@ -1344,7 +1344,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
             break
         }
         let item = state.bot_picture_queue[0u64].clone()
-        let _ = try { state.bot_picture_queue.remove(0u64)?; true } catch { _ => false }
+        state.bot_picture_queue.drop_front(1u64)
         let message_id = item.0.clone()
         let url = item.1.clone()
         if state.bot_pictures.lookup_str(url.clone()).is_some()
@@ -1372,7 +1372,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
             break
         }
         let item = state.attachment_download_queue[0u64].clone()
-        let _ = try { state.attachment_download_queue.remove(0u64)?; true } catch { _ => false }
+        state.attachment_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
         let key = pair_key(chat_id.clone(), message_id.clone())
@@ -2208,7 +2208,7 @@ priv fn pending_same(a: wf.app.rpc.PendingRequest, b: wf.app.rpc.PendingRequest)
 
 priv fn has_pending_request(state: RpcEventsState, pending: wf.app.rpc.PendingRequest) -> bool {
     for i in 0..state.nav.pending.len() {
-        if pending_same(state.nav.pending[i].clone(), pending.clone()) {
+        if pending_same(state.nav.pending[i].clone(), pending) {
             return true
         }
     }
@@ -2220,7 +2220,7 @@ priv fn remove_pending_request(mut state: RpcEventsState, pending: wf.app.rpc.Pe
     let removed = false
     for i in 0..state.nav.pending.len() {
         let item = state.nav.pending[i].clone()
-        if !removed && pending_same(item.clone(), pending.clone()) {
+        if !removed && pending_same(item.clone(), pending) {
             removed = true
         } else {
             kept.push(item)
@@ -3900,7 +3900,7 @@ pub fn handle_event(
             let prefix = "${old_id.len()}:${old_id}"
             for i in 0..keys.len() {
                 let key = keys[i].clone()
-                if key.starts_with(prefix.clone()) {
+                if key.starts_with(prefix) {
                     let _ = state.composer.latest_reaction_intents.remove(key.clone())
                 }
             }

@@ -1,4 +1,4 @@
-﻿namespace wf.media.video
+namespace wf.media.video
 
 /// Longest webcam clip the composer records (12 seconds).
 pub const MAX_CAPTURE_MS: u64 = 12_000
@@ -15,7 +15,10 @@ fn parse_digits(text: str) -> Option<u64> {
             return Option.None
         }
     }
-    let parsed: Option<u64> = try { Option.Some(std.text.parse_u64(text)?) } catch { _ => Option.None }
+    let parsed: Option<u64> = try { Option.Some(std.text.parse_u64(text)?) } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
     parsed
 }
 
@@ -39,7 +42,7 @@ pub fn parse_seconds_ms(text: str) -> Option<u64> {
         let digits: [u8; 3] = [48u8, 48u8, 48u8]
         for i in 0..3u64 {
             if i < frac.len {
-                let b: u8 = std.text.byte(frac.clone(), i)
+                let b: u8 = std.text.byte(frac, i)
                 if b < '0' || b > '9' {
                     return Option.None
                 }
@@ -91,11 +94,11 @@ pub fn parse_clock_ms(clock: str) -> Option<u64> {
 
 /// The "Duration: HH:MM:SS.xx" line of ffmpeg's stderr.
 pub fn parse_duration_line(stderr: str) -> Option<u64> {
-    let at: u64 = try { std.text.find(stderr, "Duration:")? } catch { _ => return Option.None }
+    let at: u64 = try { std.text.find(stderr, "Duration:")? } catch { std.NotFound { .. } => return Option.None }
     let rest = stderr[at + 9u64..stderr.len].trim_start()
     let end = rest.len
     for i in 0..rest.len {
-        let b: u8 = std.text.byte(rest.clone(), i)
+        let b: u8 = std.text.byte(rest, i)
         if b == ',' || b == ' ' || b == '\n' || b == '\r' {
             end = i
             break
@@ -111,12 +114,12 @@ pub fn parse_duration_line(stderr: str) -> Option<u64> {
 pub fn parse_dshow_devices(stderr: str, suffix: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in std.text.lines(stderr) {
-        let tail_pair = try { std.text.rsplit_once(line, "] ")? } catch { _ => continue }
+        let tail_pair = try { std.text.rsplit_once(line, "] ")? } catch { std.NotFound { .. } => continue }
         let tail = tail_pair.after.trim()
-        let before = try { std.text.strip_suffix(tail, suffix)? } catch { _ => continue }
+        let before = try { std.text.strip_suffix(tail, suffix)? } catch { std.NotFound { .. } => continue }
         let name_part = before.trim()
-        if name_part.len < 2u64 || !std.text.starts_with(name_part.clone(), "\"") ||
-           !std.text.ends_with(name_part.clone(), "\"") {
+        if name_part.len < 2u64 || !std.text.starts_with(name_part, "\"") ||
+           !std.text.ends_with(name_part, "\"") {
             continue
         }
         let name = name_part[1u64..name_part.len - 1u64].clone()
@@ -373,7 +376,7 @@ pub fn extract_poster(input: str, output: str) -> bool needs {
         Option.Some(value) => value,
         Option.None => return false,
     }
-    match wf.media.ffmpeg.run_args(tool, poster_args(input, output.clone()), 20_000u64) {
+    match wf.media.ffmpeg.run_args(tool, poster_args(input, output), 20_000u64) {
         Option.Some(out) => out.code == 0 && !out.timed_out && wf.platform.is_file(output),
         Option.None => false,
     }
@@ -391,7 +394,7 @@ pub fn capture_webcam_photo(device: str, output: str) -> bool needs {
         Option.Some(value) => value,
         Option.None => return false,
     }
-    match wf.media.ffmpeg.run_args(tool, webcam_photo_args(device, output.clone()), 25_000u64) {
+    match wf.media.ffmpeg.run_args(tool, webcam_photo_args(device, output), 25_000u64) {
         Option.Some(out) => out.code == 0 && !out.timed_out && wf.platform.is_file(output),
         Option.None => false,
     }
@@ -412,7 +415,7 @@ pub fn capture_webcam_video(device: str, output: str, duration_ms: u64) -> bool 
     let clamped = clamp_capture_ms(duration_ms)
     match wf.media.ffmpeg.run_args(
         tool,
-        webcam_video_args(device, output.clone(), clamped),
+        webcam_video_args(device, output, clamped),
         clamped + 10_000u64,
     ) {
         Option.Some(out) => out.code == 0 && !out.timed_out && wf.platform.is_file(output),

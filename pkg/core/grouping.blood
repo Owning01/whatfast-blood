@@ -79,7 +79,7 @@ pub fn GroupingRow.len(row: GroupingRow) -> u64 {
 
 /// The text of a message, like whatfast-model's message_text.
 pub fn message_text(message: GroupingMessage) -> str {
-    content_text(message.content.clone(), message.revoked)
+    content_text(message.content, message.revoked)
 }
 
 priv fn content_text(content: GroupContent, revoked: bool) -> str {

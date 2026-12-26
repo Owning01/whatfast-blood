@@ -93,10 +93,11 @@ pub fn run_command(
     let payload = std.bytes.of_str(prompt)
     // A child that exits before reading its prompt is not an error of the run:
     // the exit status and stderr are the answer.
-    try {
+    let _written: bool = try {
         child.write_all(payload.view_of())?
+        true
     } catch {
-        _ => {},
+        std.sys.IoError { .. } => false,
     }
     let output = try {
         child.close()?

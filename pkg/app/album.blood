@@ -290,7 +290,7 @@ pub fn album_placeholder_has_children(
         if candidate.timestamp_ms - album.timestamp_ms > ALBUM_PLACEHOLDER_WINDOW_MS {
             break
         }
-        if placeholder_is_child(candidate.clone(), album.clone()) {
+        if placeholder_is_child(candidate, album) {
             return true
         }
         cursor += 1u64
@@ -305,7 +305,7 @@ pub fn album_placeholder_has_children(
         if album.timestamp_ms - previous.timestamp_ms > ALBUM_PLACEHOLDER_WINDOW_MS {
             break
         }
-        if placeholder_is_child(previous.clone(), album.clone()) {
+        if placeholder_is_child(previous, album) {
             return true
         }
     }
@@ -912,13 +912,12 @@ pub fn render_album_cell(
         match overlay {
             .Some(label) => {
                 let overlay_bg: Option<ui.Color> = Option.Some(album_overlay_color())
-                let overlay_st = v.style(ui.Style { bg: overlay_bg })
                 v.row("overlay", ui.Box {
                     w: .Fill
                     h: .Fill
                     align: .Center
                     justify: .Center
-                    style: overlay_st
+                    style: v.style(ui.Style { bg: overlay_bg })
                 }, { mut v =>
                     v.text("label", label.clone(), overlay_text_st)
                 })

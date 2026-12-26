@@ -194,7 +194,7 @@ test "recording thresholds, ffmpeg args and Opus resampling" {
     assert wf.media.recording.clamp_request_ms(400_000) == 300_000
 
     let wav_path = wf.media.recording.note_path_in("C:/data", 123u64)
-    assert std.text.contains(wav_path.clone(), "voice-notes")
+    assert std.text.contains(wav_path, "voice-notes")
     assert std.text.ends_with(wav_path, "nota-123.wav")
     let ogg_path = wf.media.recording.opus_note_path_in("C:/data", 123u64)
     assert std.text.ends_with(ogg_path, "nota-123.ogg")

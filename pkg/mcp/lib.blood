@@ -67,9 +67,9 @@ pub fn parse(args: Vec<str>) -> Result<Option<Options>, str> needs {
     while index < args.len() {
         let argument: str = args[index].clone()
         let pair: Option<std.text.Pair> = try {
-            .Some(std.text.split_once(argument.clone(), "=")?)
+            .Some(std.text.split_once(argument, "=")?)
         } catch {
-            _ => .None,
+            std.NotFound { .. } => .None,
         }
         let flag: str = match pair {
             .Some(value) => value.before.clone(),
@@ -115,7 +115,7 @@ pub fn parse(args: Vec<str>) -> Result<Option<Options>, str> needs {
     }
     let backend_path: str = match backend {
         .Some(value) => value,
-        .None => match default_backend(agent_id.clone()) {
+        .None => match default_backend(agent_id) {
             .Some(value) => value,
             .None => return .Err("the backend executable was not found next to the application: pass --backend"),
         },
@@ -193,7 +193,7 @@ pub fn default_backend(agent: str) -> Option<str> needs {
     let .Some(dir) = wf.platform.exe_dir() else { return .None }
     let name: str = if std.os.windows() { "whatfast-backend.exe" } else { "whatfast-backend" }
     let candidate: str = std.path.join(dir, name)
-    if wf.platform.path_exists(candidate.clone()) {
+    if wf.platform.path_exists(candidate) {
         .Some(candidate)
     } else {
         .None

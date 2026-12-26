@@ -375,3 +375,71 @@ test "initialize and tools/list roundtrip in memory" {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Framing helpers
+// ---------------------------------------------------------------------------
+
+test "framing: JSON numbers and big-endian bridge frames keep their shape" {
+    let o = jobj()
+    o.put_uint("count", 18_446_744_073_709_551_615u64)
+    o.put_i64("delta", -3)
+    o.put_bool("ok", true)
+    o.put_str("name", "whatfast")
+    let value = o.finish()
+    match value.get_view("count") {
+        .Some(count) => assert count.as_u64() == .Some(18_446_744_073_709_551_615u64),
+        .None => assert false,
+    }
+    match value.get_view("delta") {
+        .Some(delta) => assert delta.as_i64() == .Some(-3i64),
+        .None => assert false,
+    }
+    match value.get_view("ok") {
+        .Some(ok) => assert ok.as_bool() == .Some(true),
+        .None => assert false,
+    }
+    match value.get_view("name") {
+        .Some(name) => assert name.as_str() == .Some("whatfast"),
+        .None => assert false,
+    }
+    let line = encode_json_line(value)
+    assert line.ends_with("\n")
+    let reparsed: Result<std.json.Value, str> = parse_json_line(line)
+    match reparsed {
+        .Ok(parsed) => match parsed.get_view("count") {
+            .Some(count) => assert count.as_u64() == .Some(18_446_744_073_709_551_615u64),
+            .None => assert false,
+        },
+        .Err(_) => assert false,
+    }
+
+    let envelope = wf.protocol.Envelope {
+        protocol_version: wf.protocol.PROTOCOL_VERSION,
+        request_id: 7u64,
+    }
+    let frame: Vec<u8> = match encode_bridge_frame(envelope) {
+        .Ok(bytes) => bytes,
+        .Err(_) => [],
+    }
+    let payload: Vec<u8> = wf.protocol.encode_envelope(wf.protocol.Envelope {
+        protocol_version: wf.protocol.PROTOCOL_VERSION,
+        request_id: 7u64,
+    })
+    assert frame.len() == payload.len() + 4u64
+    assert frame[0u64] == 0u8
+    assert frame[1u64] == 0u8
+    assert frame[2u64] == ((payload.len() >> 8) & 0xff).to_u8()
+    assert frame[3u64] == (payload.len() & 0xff).to_u8()
+
+    let buffer = FrameBuffer.new()
+    buffer.push(frame.view_of())
+    let taken: Result<Option<wf.protocol.Envelope>, str> = buffer.try_take()
+    match taken {
+        .Ok(.Some(env)) => {
+            assert env.protocol_version == wf.protocol.PROTOCOL_VERSION
+            assert env.request_id == 7u64
+        },
+        _ => assert false,
+    }
+}

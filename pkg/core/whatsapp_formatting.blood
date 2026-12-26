@@ -1,4 +1,4 @@
-﻿namespace wf.core.whatsapp_formatting
+namespace wf.core.whatsapp_formatting
 
 /// The inline styles WhatsApp supports.
 @derive(Copy, Eq)
@@ -1010,7 +1010,8 @@ priv fn parse_u32_opt(text: str) -> Option<u32> {
     let parsed = try {
         std.text.parse_u64(text)?
     } catch {
-        _ => return .None
+        std.Malformed { .. } => return .None,
+        std.Overflow { .. } => return .None,
     }
     if parsed > 4_294_967_295 {
         return .None
@@ -1159,7 +1160,7 @@ priv fn parse_url(raw: str) -> Option<ParsedUrl> {
     let encoded_path = serialize_path(parse_path(path))
 
     let href: str = ""
-    href.push(scheme.clone())
+    href.push(scheme)
     href.push("://")
     if userinfo is .Some(info) {
         let user = info.clone()

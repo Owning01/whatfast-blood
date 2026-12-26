@@ -58,7 +58,7 @@ pub fn heading_factor(level: u8) -> f32 {
 }
 
 /// Los colores y los tamanos de un documento, como los tiene la burbuja.
-@derive(Copy)
+/// (Sin `Copy`: son 92 bytes y los parametros ya prestan por defecto.)
 pub struct DocumentStyle {
     /// La escala de la interfaz.
     pub scale: f32
@@ -118,8 +118,7 @@ pub fn render_document<Msg>(
             match parts[index].clone() {
                 .Html { html } => {
                     let text = plain_text_of_html(html)
-                    let st = v.style(style.text_style())
-                    v.text_box(key, text, .Fill, .Hug, st)
+                    v.text_box(key, text, .Fill, .Hug, v.style(style.text_style()))
                 }
                 .Diagram { diagram } => {
                     render_diagram(mut v, key, diagram, style, catalog)

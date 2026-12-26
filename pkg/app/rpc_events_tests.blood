@@ -2956,6 +2956,44 @@ test "rpc_events: image and attachment queues respect the media limit and pump i
     assert att.attachment_download_attempted.contains_str(wf.app.rpc_events.pair_key("c1".clone(), "a5".clone()))
 }
 
+test "rpc_events: pump drains queued images FIFO and skips already attempted entries" {
+    let state = fresh()
+    for i in 0..4u64 {
+        let mid = "m${i}"
+        let effects = wf.app.rpc_events.enqueue_message_image(mut state, "c1".clone(), mid.clone(), false)
+        assert request_count(effects, "MessageImage") == 1u64
+    }
+    for i in 4..7u64 {
+        let mid = "m${i}"
+        let blocked = wf.app.rpc_events.enqueue_message_image(mut state, "c1".clone(), mid.clone(), false)
+        assert blocked.len() == 0u64
+    }
+    assert state.image_download_queue.len() == 3u64
+    assert state.image_download_queue[0u64].1 == "m4"
+    assert state.image_download_queue[1u64].1 == "m5"
+    assert state.image_download_queue[2u64].1 == "m6"
+    let _ = state.image_download_attempted.insert(wf.app.rpc_events.pair_key("c1".clone(), "m5".clone()))
+    state.nav.pending = []
+    let pumped = wf.app.rpc_events.pump_image_download_queue(mut state)
+    assert request_count(pumped.clone(), "MessageImage") == 2u64
+    assert state.image_download_queue.len() == 0u64
+    assert state.image_download_attempted.contains_str(wf.app.rpc_events.pair_key("c1".clone(), "m4".clone()))
+    assert state.image_download_attempted.contains_str(wf.app.rpc_events.pair_key("c1".clone(), "m6".clone()))
+    let emitted: Vec<str> = []
+    for i in 0..pumped.len() {
+        match pumped[i].clone() {
+            .Request { pending, .. } => match pending {
+                .MessageImage { message_id, .. } => emitted.push(message_id),
+                _ => ()
+            },
+            _ => ()
+        }
+    }
+    assert emitted.len() == 2u64
+    assert emitted[0u64] == "m4"
+    assert emitted[1u64] == "m6"
+}
+
 test "rpc_events: audio downloads use their own queue and two-slot limit" {
     let state = fresh()
     state.store.upsert_chat(wf.protocol.Chat {

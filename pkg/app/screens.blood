@@ -1334,8 +1334,7 @@ priv fn draw_inline_status_row(
             style: avatar_st
         }, { mut v =>
             let initial = wf.app.statuses.avatar_label(label.clone())
-            let initial_st = v.style(wf.app.theme.semi_style(14.0 * scale, if unseen { pal.bg_app } else { pal.fg }))
-            v.text("inline-status-initial", initial, initial_st)
+            v.text("inline-status-initial", initial, v.style(wf.app.theme.semi_style(14.0 * scale, if unseen { pal.bg_app } else { pal.fg })))
         })
         v.col("inline-status-text", ui.Box {
             w: .Fill

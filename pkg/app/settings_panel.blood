@@ -1,4 +1,4 @@
-﻿namespace wf.app.settings_panel
+namespace wf.app.settings_panel
 
 // The Settings screen (port/adaptation of crates/whatfast-ui/src/render/settings.rs
 // and the actions of crates/whatfast-ui/src/app/settings.rs).
@@ -502,7 +502,7 @@ pub fn visible_sections(state: SettingsState, catalog: wf.i18n.Catalog) -> Vec<S
     let out: Vec<Section> = []
     for i in 0..SECTIONS.len() {
         let section = SECTIONS[i]
-        if section_matches(section, catalog.clone(), state.search.clone()) {
+        if section_matches(section, catalog, state.search) {
             out.push(section)
         }
     }
@@ -2050,10 +2050,9 @@ pub fn control_switch<Msg>(
         })
         v.button_box("action", label, .Fill, .Fill, action_st, move msg)
         v.describe_switch(checked)
-        let overlay_st = v.style(ui.Style {
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, style: v.style(ui.Style {
             pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0 * scale, bottom: 0.0 }
-        })
-        v.row("overlay", ui.Box { h: .Fill, align: .Center, style: overlay_st }, |mut v| {
+        }) }, |mut v| {
             v.decorative()
             v.spacer("lead", .Fill, .Fill)
             let track_st = v.style(ui.Style {
@@ -2062,15 +2061,14 @@ pub fn control_switch<Msg>(
                 focus_for: owner
             })
             v.stack("track", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: track_st }, |mut v| {
-                let rail_st = v.style(ui.Style {
+                v.col("rail", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style {
                     pad: ui.Insets {
                         left: thumb_x
                         top: inset
                         right: w - thumb_x - thumb_w
                         bottom: inset
                     }
-                })
-                v.col("rail", ui.Box { w: .Fill, h: .Fill, style: rail_st }, |mut v| {
+                }) }, |mut v| {
                     let knob_st = v.style(ui.Style {
                         bg: .Some(knob_bg)
                         radius: 999.0 * scale
@@ -2260,11 +2258,11 @@ priv fn draw_sections(
     let searching = is_searching(state)
     for i in 0..SECTIONS.len() {
         let section = SECTIONS[i]
-        if searching && !section_matches(section, catalog.clone(), state.search.clone()) {
+        if searching && !section_matches(section, catalog, state.search) {
             continue
         }
-        let title = section_title(section, catalog.clone())
-        let status = section_status(section, state.clone(), catalog.clone())
+        let title = section_title(section, catalog)
+        let status = section_status(section, state, catalog)
         let header = if status.is_empty() { title } else { "${title} · ${status}" }
         let expanded = section_expanded(state, section)
         ui.kit.accordion(
@@ -2277,8 +2275,7 @@ priv fn draw_sections(
             |mut v| {
                 let description = section_description(section, catalog.clone())
                 if !description.is_empty() {
-                    let desc_st = v.style(wf.app.theme.text_style(11.5, pal.fg_muted))
-                    v.text("section-description", description, desc_st)
+                    v.text("section-description", description, v.style(wf.app.theme.text_style(11.5, pal.fg_muted)))
                 }
                 draw_section_body(mut v, section, state.clone(), catalog.clone(), pal, theme)
             },
@@ -2681,8 +2678,7 @@ priv fn draw_accounts(
         })
         match state.profile_error.clone() {
             .Some(error) => {
-                let err_st = v.style(wf.app.theme.text_style(11.5, pal.danger))
-                v.text("profile-error", error, err_st)
+                v.text("profile-error", error, v.style(wf.app.theme.text_style(11.5, pal.danger)))
             }
             .None => ()
         }

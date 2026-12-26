@@ -671,7 +671,7 @@ priv fn pcm_wav(mut mix: std.Vec<f32>) -> std.Vec<u8> {
     }
     if loudest > 0.0f32 {
         let scale: f32 = 0.82f32 / loudest
-        for i in 0..mix.len() { mix[i] *= scale }
+        for sample in mut mix { sample *= scale }
     }
     let data: std.Vec<u8> = []
     for i in 0..mix.len() {
@@ -775,10 +775,6 @@ priv fn Canvas.fill_rect(mut c: Canvas, x0: f32, y0: f32, x1: f32, y1: f32, colo
     let yf: f32 = std.f32.clamp(y0, 0.0f32, c.h.to_f32())
     let xt: f32 = std.f32.clamp(x1, 0.0f32, c.w.to_f32())
     let yt: f32 = std.f32.clamp(y1, 0.0f32, c.h.to_f32())
-    let y_from: i64 = xf.floor().to_i64()
-    let y_to: i64 = yt.ceil().to_i64()
-    let x_from: i64 = xf.floor().to_i64()
-    let x_to: i64 = xt.ceil().to_i64()
     let yy_from: i64 = yf.floor().to_i64()
     let yy_to: i64 = yt.ceil().to_i64()
     let xx_from: i64 = xf.floor().to_i64()
@@ -1846,11 +1842,11 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
         },
         .GetChatHistoryCoverage(req) => {
             RpcResponse_Result.GetChatHistoryCoverage(GetChatHistoryCoverageResponse {
-                coverage: .Some(fake_history_coverage(req.chat_id.clone())),
+                coverage: .Some(fake_history_coverage(req.chat_id)),
             })
         },
         .RequestOlderHistory(req) => {
-            let coverage: HistoryCoverage = fake_history_coverage(req.chat_id.clone())
+            let coverage: HistoryCoverage = fake_history_coverage(req.chat_id)
             coverage.state = .Requesting
             coverage.detail = "Requesting 50 older messages from WhatsApp"
             let completed: HistoryCoverage = coverage.clone()
@@ -1939,12 +1935,12 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
             })
         },
         .SearchLocal(req) => {
-            let query: str = std.text.lower(req.query.clone())
+            let query: str = std.text.lower(req.query)
             let contacts: std.Vec<ContactSearchResult> = []
             for id in 0..8u64 {
                 let chat: Chat = fake_chat_at(id, now_ms)
-                let title_lower: str = std.text.lower(chat.title.clone())
-                if (std.text.contains(title_lower, query) || std.text.contains(chat.phone_number.clone(), query)) && contacts.len() < 8u64 {
+                let title_lower: str = std.text.lower(chat.title)
+                if (std.text.contains(title_lower, query) || std.text.contains(chat.phone_number, query)) && contacts.len() < 8u64 {
                     contacts.push(ContactSearchResult {
                         contact_jid: "${direct_digits(id)}@s.whatsapp.net",
                         chat_id: chat.id.clone(),
@@ -1958,7 +1954,7 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
             for id in 0..40u64 {
                 if id % 5u64 == 0u64 {
                     let chat: Chat = fake_chat_at(id, now_ms)
-                    let title_lower: str = std.text.lower(chat.title.clone())
+                    let title_lower: str = std.text.lower(chat.title)
                     if std.text.contains(title_lower, query) && groups.len() < 6u64 {
                         groups.push(chat)
                     }
@@ -2237,45 +2233,45 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
         .SetChatPin(req) => {
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.pinned = req.pinned
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired.clone()) })))
             RpcResponse_Result.SetChatPin(SetChatPinResponse { chat: .Some(wired) })
         },
         .SetChatArchive(req) => {
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.archived = req.archived
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired.clone()) })))
             RpcResponse_Result.SetChatArchive(SetChatArchiveResponse { chat: .Some(wired) })
         },
         .SetChatMute(req) => {
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.mute_until_ms = req.mute_until_ms
             current.muted = req.mute_until_ms > 0i64
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired.clone()) })))
             RpcResponse_Result.SetChatMute(SetChatMuteResponse { chat: .Some(wired) })
         },
         .SetChatBlock(req) => {
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.blocked = req.blocked
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired.clone()) })))
             RpcResponse_Result.SetChatBlock(SetChatBlockResponse { chat: .Some(wired) })
         },
@@ -2283,13 +2279,13 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
             match b.pins.remove(req.chat_id.clone()) { .Some(_) => (), .None => () }
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.last_message_preview = ""
             current.last_message_timestamp_ms = 0i64
             current.unread_count = 0u32
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired.clone()) })))
             RpcResponse_Result.ClearChat(ClearChatResponse { chat: .Some(wired) })
         },
@@ -2435,7 +2431,7 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
         },
         .CreatePoll(req) => {
             let message_id: str = if req.client_message_id.is_empty() {
-                "message-1001".clone()
+                "message-1001"
             } else { req.client_message_id.clone() }
             let options: std.Vec<PollOption> = []
             for name in req.options {
@@ -2517,11 +2513,11 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
         .MarkRead(req) => {
             let current: Chat = match b.chat_settings.lookup(req.chat_id.clone()) {
                 .Some(saved) => saved,
-                .None => fixture_chat_at(req.chat_id.clone(), .None, now_ms),
+                .None => fixture_chat_at(req.chat_id, .None, now_ms),
             }
             current.unread_count = 0u32
             b.chat_settings.insert(req.chat_id.clone(), current.clone())
-            let wired: Chat = fixture_chat_at(req.chat_id.clone(), .Some(current), now_ms)
+            let wired: Chat = fixture_chat_at(req.chat_id, .Some(current), now_ms)
             out.push(b.event_envelope(BackendEvent_Event.ChatUpserted(ChatUpserted { chat: .Some(wired) })))
             out.push(b.event_envelope(BackendEvent_Event.ReceiptUpdated(ReceiptUpdated {
                 chat_id: req.chat_id.clone(), message_id: req.through_message_id.clone(),
@@ -2719,7 +2715,7 @@ pub fn chat_media_kind(chat_id: str, id: u64) -> str {
 }
 
 // Optional live batch: one Text message in chat-0 plus the updated chat row.
-pub fn FakeBackend.live_event_batch(mut b: FakeBackend) -> std.Vec<Envelope> needs { std.sys.Fs } {
+pub fn FakeBackend.live_event_batch(mut b: FakeBackend) -> std.Vec<Envelope> {
     let out: std.Vec<Envelope> = []
     let now_ms: i64 = b.config.now_ms
     // Cada lote emite dos eventos (mensaje y chat), así que el ordinal se

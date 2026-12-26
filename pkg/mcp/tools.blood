@@ -281,7 +281,7 @@ priv fn json_const(text: str) -> std.json.Value {
     try {
         std.json.Value.parse(text)?
     } catch {
-        _ => .Null,
+        std.json.Bad { .. } => .Null,
     }
 }
 
@@ -305,7 +305,7 @@ pub fn definitions() -> Vec<std.json.Value> {
 
 /// Whether a file path has an image extension, compared without case.
 pub fn is_image_path(file_path: str) -> bool {
-    let lowered: str = std.text.lower(file_path.clone())
+    let lowered: str = std.text.lower(file_path)
     lowered.ends_with(".png")
         || lowered.ends_with(".jpg")
         || lowered.ends_with(".jpeg")
@@ -314,7 +314,7 @@ pub fn is_image_path(file_path: str) -> bool {
 
 /// Whether message_send_media takes the image route for this kind and path.
 pub fn media_sends_as_image(kind: str, file_path: str) -> bool {
-    let lowered: str = std.text.lower(kind.clone())
+    let lowered: str = std.text.lower(kind)
     let is_image: bool = lowered == "image" || is_image_path(file_path)
     is_image && lowered != "document"
 }
@@ -468,7 +468,7 @@ priv fn request(
             // An older backend drops the requests it does not know and
             // answers an empty one: the message says so instead of blaming
             // the tool.
-            .Remote { message, .. } if std.text.contains(message.clone(), "empty request") => {
+            .Remote { message, .. } if std.text.contains(message, "empty request") => {
                 .Err("el backend de Whatfast es más viejo que este servidor: actualizá la aplicación")
             },
             other => .Err(other.to_text()),
@@ -502,12 +502,12 @@ priv fn chats_list(
             let chats: Vec<std.json.Value> = []
             for chat in page.chats {
                 if include_archived || !chat.archived {
-                    chats.push(chat_json(chat.clone()))
+                    chats.push(chat_json(chat))
                 }
             }
             let o = jobj()
             o.put("chats", jlist(chats))
-            o.put_u64("total", page.total_count)
+            o.put_uint("total", page.total_count)
             o.put_str("next_cursor", page.next_cursor)
             .Ok(o.finish())
         },
@@ -677,7 +677,7 @@ priv fn chat_info(
             o.put_str("description", info.description)
             o.put_str("created_at", iso(info.created_at_ms))
             o.put_str("created_by", info.created_by)
-            o.put_u64("participant_count", info.participant_count.to_u64())
+            o.put_uint("participant_count", info.participant_count.to_u64())
             o.put("participants", jlist(participants))
             o.put_bool("announce_only", info.announce_only)
             .Ok(o.finish())
@@ -752,7 +752,7 @@ priv fn messages_wait(
             cursor.put_i64("at_ms", next_at)
             cursor.put_str("message_id", next_id)
             let o = jobj()
-            o.put_u64("waited_ms", started.elapsed_ms())
+            o.put_uint("waited_ms", started.elapsed_ms())
             o.put("messages", jlist(with_quotes(fresh)))
             o.put("cursor", cursor.finish())
             return .Ok(o.finish())
@@ -763,7 +763,7 @@ priv fn messages_wait(
             cursor.put_i64("at_ms", cursor_at)
             cursor.put_str("message_id", cursor_id)
             let o = jobj()
-            o.put_u64("waited_ms", elapsed)
+            o.put_uint("waited_ms", elapsed)
             o.put("messages", jlist([]))
             o.put_str("reason", "timeout")
             o.put("cursor", cursor.finish())
@@ -795,13 +795,13 @@ priv fn message_send(
     // The pace of a person: the text is cut where a person would cut it and
     // each part waits its typing time.
     let pace = client.pace()
-    let send_plan = wf.auto.plan(body.clone(), pace, seed(client_message_id))
+    let send_plan = wf.auto.plan(body, pace, seed(client_message_id))
     if wf.auto.Plan.is_empty(send_plan) {
         return .Err("the text is empty")
     }
     let parts: u64 = wf.auto.Plan.len(send_plan)
-    let plan_parts: Vec<str> = wf.auto.Plan.parts(send_plan.clone())
-    let plan_waits: Vec<u64> = wf.auto.Plan.waits_ms(send_plan.clone())
+    let plan_parts: Vec<str> = wf.auto.Plan.parts(send_plan)
+    let plan_waits: Vec<u64> = wf.auto.Plan.waits_ms(send_plan)
     if parts > 1 {
         typing(mut client, chat_id, true)
     }
@@ -845,9 +845,9 @@ priv fn message_send(
                         },
                     }
                     let fallback = jobj()
-                    fallback.put_str("chat_id", chat_id.clone())
-                    fallback.put_str("text", body.clone())
-                    fallback.put_str("reply_to_message_id", reply_to.clone())
+                    fallback.put_str("chat_id", chat_id)
+                    fallback.put_str("text", body)
+                    fallback.put_str("reply_to_message_id", reply_to)
                     fallback.put_str("reason", "el chat no está habilitado para enviar: queda como borrador (${detail})")
                     return draft_propose(mut client, fallback.finish())
                 }
@@ -882,7 +882,7 @@ priv fn message_send(
     o.put_i64("at_ms", at_ms)
     o.put_str("at", iso(at_ms))
     o.put_str("status", status)
-    o.put_u64("parts", parts)
+    o.put_uint("parts", parts)
     .Ok(o.finish())
 }
 
@@ -997,7 +997,7 @@ priv fn drafts_list(
             }
             let count: u64 = drafts.len()
             let o = jobj()
-            o.put_u64("count", count)
+            o.put_uint("count", count)
             o.put("drafts", jlist(drafts))
             .Ok(o.finish())
         },
@@ -1241,7 +1241,7 @@ priv fn message_greater(left: wf.protocol.Message, right: wf.protocol.Message) -
     if left.timestamp_ms != right.timestamp_ms {
         return left.timestamp_ms > right.timestamp_ms
     }
-    std.text.cmp(left.id.clone(), right.id.clone()) is .Greater
+    std.text.cmp(left.id, right.id) is .Greater
 }
 
 /// Whether one message is newer than the cursor, ordered the way the store
@@ -1253,7 +1253,7 @@ priv fn after(message: wf.protocol.Message, cursor_at: i64, cursor_id: str) -> b
     if message.timestamp_ms < cursor_at {
         return false
     }
-    std.text.cmp(message.id.clone(), cursor_id.clone()) is .Greater
+    std.text.cmp(message.id, cursor_id) is .Greater
 }
 
 // ---------------------------------------------------------------------------
@@ -1280,7 +1280,7 @@ priv fn chat_json(chat: wf.protocol.Chat) -> std.json.Value {
     o.put_str("kind", kind)
     o.put_bool("is_group", is_group)
     o.put_bool("is_direct", is_direct)
-    o.put_u64("unread", chat.unread_count.to_u64())
+    o.put_uint("unread", chat.unread_count.to_u64())
     o.put_bool("muted", chat.muted)
     o.put_i64("mute_until_ms", chat.mute_until_ms)
     o.put_bool("pinned", chat.pinned)
@@ -1331,12 +1331,12 @@ priv fn message_json(message: wf.protocol.Message, quote: Option<QuoteRef>) -> s
         }
     }
     if message.forwarding_score > 0 {
-        o.put_u64("forwarded", message.forwarding_score.to_u64())
+        o.put_uint("forwarded", message.forwarding_score.to_u64())
     }
     if message.mention_texts.len() > 0 {
         let mentions: Vec<std.json.Value> = []
         for mention in message.mention_texts {
-            mentions.push(jstr(mention.clone()))
+            mentions.push(jstr(mention))
         }
         o.put("mentions", jlist(mentions))
     }
@@ -1390,7 +1390,7 @@ priv fn phone_of_jid(jid: str) -> str {
     let pair: Option<std.text.Pair> = try {
         .Some(std.text.split_once(jid, "@")?)
     } catch {
-        _ => .None,
+        std.NotFound { .. } => .None,
     }
     let .Some(value) = pair else { return "" }
     let server: str = value.after.clone()
@@ -1399,9 +1399,9 @@ priv fn phone_of_jid(jid: str) -> str {
     }
     let user_part: str = value.before.clone()
     let user_pair: Option<std.text.Pair> = try {
-        .Some(std.text.split_once(user_part.clone(), ":")?)
+        .Some(std.text.split_once(user_part, ":")?)
     } catch {
-        _ => .None,
+        std.NotFound { .. } => .None,
     }
     let user: str = match user_pair {
         .Some(split) => split.before.clone(),
@@ -1432,7 +1432,7 @@ priv fn reactions_json(message: wf.protocol.Message) -> Vec<std.json.Value> {
     let out: Vec<std.json.Value> = []
     for reaction in message.reactions {
         let phone: str = if reaction.sender_phone_number.is_empty() {
-            phone_of_jid(reaction.sender_id.clone())
+            phone_of_jid(reaction.sender_id)
         } else {
             reaction.sender_phone_number.clone()
         }
@@ -1479,9 +1479,9 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
             o.put_str("mime_type", image.mime_type)
             o.put_str("caption", image.caption)
             o.put_str("path", image.local_path)
-            o.put_u64("width", image.width.to_u64())
-            o.put_u64("height", image.height.to_u64())
-            o.put_u64("size_bytes", image.file_size)
+            o.put_uint("width", image.width.to_u64())
+            o.put_uint("height", image.height.to_u64())
+            o.put_uint("size_bytes", image.file_size)
             o.put_bool("sticker", image.sticker)
             o.put_bool("animated", image.animated)
             o.put_bool("downloadable", image.downloadable)
@@ -1495,12 +1495,12 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
             o.put_str("mime_type", file.mime_type)
             o.put_str("caption", file.caption)
             o.put_str("path", file.local_path)
-            o.put_u64("size_bytes", file.file_size)
-            o.put_u64("duration_seconds", file.duration_seconds.to_u64())
+            o.put_uint("size_bytes", file.file_size)
+            o.put_uint("duration_seconds", file.duration_seconds.to_u64())
             o.put_bool("voice_note", file.voice_note)
             o.put_bool("animated", file.animated)
-            o.put_u64("width", file.width.to_u64())
-            o.put_u64("height", file.height.to_u64())
+            o.put_uint("width", file.width.to_u64())
+            o.put_uint("height", file.height.to_u64())
             o.put_bool("downloadable", file.downloadable)
             o.finish()
         },
@@ -1533,8 +1533,8 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
             for picture in bot.pictures {
                 let item = jobj()
                 item.put_str("url", picture.url)
-                item.put_u64("width", picture.width.to_u64())
-                item.put_u64("height", picture.height.to_u64())
+                item.put_uint("width", picture.width.to_u64())
+                item.put_uint("height", picture.height.to_u64())
                 item.put_str("mime_type", picture.mime_type)
                 pictures.push(item.finish())
             }
@@ -1560,7 +1560,7 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
                 }
                 let item = jobj()
                 item.put_str("text", option.name)
-                item.put_u64("votes", option.vote_count.to_u64())
+                item.put_uint("votes", option.vote_count.to_u64())
                 item.put_bool("mine", option.selected_by_me)
                 item.put("voters", jlist(voters))
                 options.push(item.finish())
@@ -1568,8 +1568,8 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
             let o = jobj()
             o.put_str("type", "poll")
             o.put_str("question", poll.question)
-            o.put_u64("selectable_options", poll.selectable_options_count.to_u64())
-            o.put_u64("total_voters", poll.total_voters.to_u64())
+            o.put_uint("selectable_options", poll.selectable_options_count.to_u64())
+            o.put_uint("total_voters", poll.total_voters.to_u64())
             o.put("options", jlist(options))
             o.finish()
         },
@@ -1606,14 +1606,14 @@ priv fn content_json(content: wf.protocol.Message_Content) -> std.json.Value {
 priv fn vcard_phone(vcard: str) -> str {
     for raw_line in vcard.lines() {
         let line: str = raw_line.trim().clone()
-        let upper: str = std.text.ascii_upper_str(line.clone())
+        let upper: str = std.text.ascii_upper_str(line)
         if !upper.starts_with("TEL") {
             continue
         }
         let pair: Option<std.text.Pair> = try {
-            .Some(std.text.split_once(line.clone(), ":")?)
+            .Some(std.text.split_once(line, ":")?)
         } catch {
-            _ => .None,
+            std.NotFound { .. } => .None,
         }
         let .Some(value) = pair else { continue }
         let number: str = value.after.clone()
@@ -1655,7 +1655,7 @@ priv fn body_of(message: wf.protocol.Message) -> (str, str) {
                         names.push(", ")
                     }
                     first = false
-                    names.push(contact.display_name.clone())
+                    names.push(contact.display_name)
                 }
                 ("[contacts] ${names}", "contacts")
             },
@@ -1734,11 +1734,11 @@ priv fn message_send_media(
     let kind: str = std.text.lower(arg_text(arguments, "kind") ?? "")
     let client_message_id: str = uuid4()
 
-    if !wf.platform.is_file(file_path.clone()) {
+    if !wf.platform.is_file(file_path) {
         return .Err("file not found at ${file_path}")
     }
 
-    let answer: Result<wf.protocol.RpcResponse_Result, ClientError> = if media_sends_as_image(kind.clone(), file_path.clone()) {
+    let answer: Result<wf.protocol.RpcResponse_Result, ClientError> = if media_sends_as_image(kind, file_path) {
         client.call(
             .SendImage(wf.protocol.SendImageRequest {
                 client_message_id: client_message_id.clone(),
@@ -1844,7 +1844,7 @@ priv fn statuses_list(mut client: Client) -> Result<std.json.Value, str> needs {
                 let o = jobj()
                 o.put_str("sender_id", group.sender_id)
                 o.put_str("sender_name", group.sender_name)
-                o.put_u64("count", group.messages.len())
+                o.put_uint("count", group.messages.len())
                 groups.push(o.finish())
             }
             let o = jobj()
@@ -1997,7 +1997,7 @@ priv fn uuid4() -> str needs { std.sys.Random, std.sys.Clock } {
     let generated: Option<std.Uuid> = try {
         .Some(std.Uuid.v4()?)
     } catch {
-        _ => .None,
+        std.os.Errno { .. } => .None,
     }
     match generated {
         .Some(value) => value.text(),

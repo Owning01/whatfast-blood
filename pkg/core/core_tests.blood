@@ -92,7 +92,7 @@ priv fn roster_person(id: str, name: str, admin: bool, super_admin: bool) -> wf.
 
 priv fn invalid_rotation_label() -> str {
     let got = try {
-        let size = wf.core.media_crop.rotated_size(
+        let _checked = wf.core.media_crop.rotated_size(
             wf.core.media_crop.PixelSize { width: -1.0, height: 5.0 },
             wf.core.media_crop.Rotation.Deg0,
         )?
@@ -105,7 +105,7 @@ priv fn invalid_rotation_label() -> str {
 
 priv fn invalid_rotation_message() -> str {
     let got = try {
-        let size = wf.core.media_crop.rotated_size(
+        let _checked = wf.core.media_crop.rotated_size(
             wf.core.media_crop.PixelSize { width: -1.0, height: 5.0 },
             wf.core.media_crop.Rotation.Deg0,
         )?
@@ -181,7 +181,7 @@ test "types wire codes and summaries match the bridge contract" {
         expires_at_ms: 0
         sender_phone_number: "5493816041868"
         sender_avatar_path: ""
-        reactions: [reaction.clone()]
+        reactions: [reaction]
         reply_to_message_id: "m0"
         reply_to_chat_id: "chat-1"
         forwarding_score: 1
@@ -1810,7 +1810,7 @@ priv fn safe_normalize(
     let out = try {
         wf.core.media_crop.normalize_crop_rect(input, source)?
     } catch {
-        _ => wf.core.media_crop.CropRect { x: -999.0, y: -999.0, width: -999.0, height: -999.0 }
+        wf.core.media_crop.InvalidSourceSize { .. } => wf.core.media_crop.CropRect { x: -999.0, y: -999.0, width: -999.0, height: -999.0 }
     }
     out
 }
@@ -1822,7 +1822,7 @@ priv fn safe_rotated_size(
     let out = try {
         wf.core.media_crop.rotated_size(source, rotation)?
     } catch {
-        _ => wf.core.media_crop.PixelSize { width: -999.0, height: -999.0 }
+        wf.core.media_crop.InvalidSourceSize { .. } => wf.core.media_crop.PixelSize { width: -999.0, height: -999.0 }
     }
     out
 }
@@ -1835,7 +1835,7 @@ priv fn safe_rotated_crop(
     let out = try {
         wf.core.media_crop.crop_in_rotated_space(input, source, rotation)?
     } catch {
-        _ => wf.core.media_crop.CropRect { x: -999.0, y: -999.0, width: -999.0, height: -999.0 }
+        wf.core.media_crop.InvalidSourceSize { .. } => wf.core.media_crop.CropRect { x: -999.0, y: -999.0, width: -999.0, height: -999.0 }
     }
     out
 }
@@ -1848,7 +1848,7 @@ priv fn safe_plan(
     let out = try {
         wf.core.media_crop.plan_edit(source, input, rotation)?
     } catch {
-        _ => wf.core.media_crop.EditPlan {
+        wf.core.media_crop.InvalidSourceSize { .. } => wf.core.media_crop.EditPlan {
             rotation: wf.core.media_crop.Rotation.Deg0
             crop: rect(-999.0, -999.0, -999.0, -999.0)
             output: psize(-999.0, -999.0)

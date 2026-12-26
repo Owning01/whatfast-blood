@@ -41,7 +41,7 @@ pub fn candidates(
     match exe_dir {
         Option.Some(dir) => {
             if !dir.is_empty() {
-                out.push(wf.platform.path_join(dir.clone(), "ffmpeg.exe"))
+                out.push(wf.platform.path_join(dir, "ffmpeg.exe"))
                 out.push(wf.platform.path_join(dir, "ffmpeg"))
             }
         }
@@ -52,7 +52,7 @@ pub fn candidates(
         if dir.is_empty() {
             continue
         }
-        out.push(wf.platform.path_join(dir.clone(), "ffmpeg.exe"))
+        out.push(wf.platform.path_join(dir, "ffmpeg.exe"))
         out.push(wf.platform.path_join(dir, "ffmpeg"))
     }
     out
@@ -64,7 +64,7 @@ pub fn probe_candidates(ffmpeg_path: Option<str>, path_entries: Vec<str>) -> Vec
     match ffmpeg_path {
         Option.Some(tool) => match wf.platform.path_parent(tool) {
             Option.Some(dir) => {
-                out.push(wf.platform.path_join(dir.clone(), "ffprobe.exe"))
+                out.push(wf.platform.path_join(dir, "ffprobe.exe"))
                 out.push(wf.platform.path_join(dir, "ffprobe"))
             }
             Option.None => (),
@@ -76,7 +76,7 @@ pub fn probe_candidates(ffmpeg_path: Option<str>, path_entries: Vec<str>) -> Vec
         if dir.is_empty() {
             continue
         }
-        out.push(wf.platform.path_join(dir.clone(), "ffprobe.exe"))
+        out.push(wf.platform.path_join(dir, "ffprobe.exe"))
         out.push(wf.platform.path_join(dir, "ffprobe"))
     }
     out
@@ -88,11 +88,11 @@ pub fn ffmpeg() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs 
     let exe_dir = wf.platform.exe_dir()
     let path_raw: str = match std.sys.Env.var("PATH") {
         Option.Some(value) => value,
-        Option.None => "".clone(),
+        Option.None => "",
     }
     let path_entries = wf.platform.split_path_list(path_raw)
     for candidate in candidates(env_override, exe_dir, path_entries) {
-        if wf.platform.is_file(candidate.clone()) {
+        if wf.platform.is_file(candidate) {
             return Option.Some(candidate.clone())
         }
     }
@@ -103,11 +103,11 @@ pub fn ffmpeg() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs 
 pub fn ffprobe() -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
     let path_raw: str = match std.sys.Env.var("PATH") {
         Option.Some(value) => value,
-        Option.None => "".clone(),
+        Option.None => "",
     }
     let path_entries = wf.platform.split_path_list(path_raw)
     for candidate in probe_candidates(ffmpeg(), path_entries) {
-        if wf.platform.is_file(candidate.clone()) {
+        if wf.platform.is_file(candidate) {
             return Option.Some(candidate.clone())
         }
     }

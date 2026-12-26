@@ -364,9 +364,9 @@ test "codec: Message roundtrips all nine content kinds and metadata" {
     assert messages.len() == 10u64
     for index in 0..messages.len() {
         let original: Message = messages[index].clone()
-        let bytes: std.Vec<u8> = Message.encode(original.clone())
+        let bytes: std.Vec<u8> = Message.encode(original)
         let decoded: Message = Message.decode(bytes.view_of(), proto.Options.standard()) ?? Message {}
-        let again: std.Vec<u8> = Message.encode(decoded.clone())
+        let again: std.Vec<u8> = Message.encode(decoded)
         assert same_bytes(again.view_of(), bytes.view_of())
 
         match index {
@@ -499,13 +499,13 @@ test "codec: Message roundtrips all nine content kinds and metadata" {
 test "framing: 4-byte big-endian length and incremental stream decoding" {
     let env1 = request_envelope(1u64, .Hello(HelloRequest { desktop_version: "framing" }))
     let env2 = response_envelope(2u64, .Logout(LogoutResponse {}))
-    let frame1: std.Vec<u8> = encode_frame(env1.clone())
-    let frame2: std.Vec<u8> = encode_frame(env2.clone())
+    let frame1: std.Vec<u8> = encode_frame(env1)
+    let frame2: std.Vec<u8> = encode_frame(env2)
 
     let payload_len: u64 = frame1.len() - 4u64
     let header: u64 = (frame1[0u64].to_u64() << 24u64) | (frame1[1u64].to_u64() << 16u64) | (frame1[2u64].to_u64() << 8u64) | frame1[3u64].to_u64()
     assert header == payload_len
-    assert payload_len == Envelope.encode(env1.clone()).len()
+    assert payload_len == Envelope.encode(env1).len()
     assert frame1[0u64].to_u64() == (payload_len >> 24u64) & 0xffu64
     assert frame1[3u64].to_u64() == payload_len & 0xffu64
 
@@ -1086,7 +1086,7 @@ test "transport: tracker enforces the 512 pending cap and protocol acceptance" {
     assert tracker.pending_count() == 0u64
 
     let good = request_envelope(1u64, .Hello(HelloRequest {}))
-    match accept_envelope(good.clone(), PROTOCOL_VERSION) {
+    match accept_envelope(good, PROTOCOL_VERSION) {
         .Ok(env) => assert env.request_id == 1u64,
         .Err(_) => assert false,
     }
@@ -1529,7 +1529,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                         assert img.width == 320u32 && img.height == 240u32
                         assert img.downloadable
                         assert img.file_size > 0u64
-                        assert std.sys.Fs.exists(img.local_path.clone()) ?? false
+                        assert std.sys.Fs.exists(img.local_path) ?? false
                     },
                     _ => assert false,
                 }
@@ -1590,7 +1590,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                             assert img.width == 320u32 && img.height == 240u32
                             assert img.downloadable
                             assert img.file_size > 0u64
-                            assert std.sys.Fs.exists(img.local_path.clone()) ?? false
+                            assert std.sys.Fs.exists(img.local_path) ?? false
                             album_paths.insert(img.local_path.clone(), true)
                         },
                         _ => assert false,
@@ -1612,7 +1612,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert img.audio_duration_seconds == 8u32
                     assert img.audio_file_size > 0u64
                     assert img.audio_downloadable
-                    assert std.sys.Fs.exists(img.audio_local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(img.audio_local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -1775,7 +1775,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert img.width == 320u32 && img.height == 240u32
                     assert !img.sticker
                     assert img.file_size > 0u64
-                    assert std.sys.Fs.exists(img.local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(img.local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -1791,7 +1791,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert att.downloadable
                     assert !att.voice_note
                     assert att.file_size > 0u64
-                    assert std.sys.Fs.exists(att.local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(att.local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -1808,7 +1808,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert att.duration_seconds == 12u32
                     assert att.downloadable
                     assert att.file_size > 0u64
-                    assert std.sys.Fs.exists(att.local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(att.local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -1824,7 +1824,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert !att.voice_note
                     assert att.downloadable
                     assert att.file_size > 0u64
-                    assert std.sys.Fs.exists(att.local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(att.local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -1840,7 +1840,7 @@ test "fake backend: chat-0 ListMessages exposes every demo content" {
                     assert att.voice_note
                     assert att.downloadable
                     assert att.file_size > 0u64
-                    assert std.sys.Fs.exists(att.local_path.clone()) ?? false
+                    assert std.sys.Fs.exists(att.local_path) ?? false
                 },
                 _ => assert false,
             },
@@ -2182,15 +2182,15 @@ test "fake backend: avatars and bot pictures write real PNG files" {
         }
         assert group_avatar.chat_id == "chat-0"
         assert std.text.ends_with(group_avatar.avatar_path, "fake-avatar-group-0.png")
-        assert std.sys.Fs.exists(group_avatar.avatar_path.clone()) ?? false
-        assert file_size_at(group_avatar.avatar_path.clone()) > 0u64
+        assert std.sys.Fs.exists(group_avatar.avatar_path) ?? false
+        assert file_size_at(group_avatar.avatar_path) > 0u64
 
         let direct_avatar = match rpc(mut backend, 2u64, .GetChatAvatar(GetChatAvatarRequest { chat_id: "chat-1" })) {
             .GetChatAvatar(resp) => resp,
             _ => GetChatAvatarResponse {},
         }
         assert std.text.ends_with(direct_avatar.avatar_path, "fake-avatar-v2-1.png")
-        assert std.sys.Fs.exists(direct_avatar.avatar_path.clone()) ?? false
+        assert std.sys.Fs.exists(direct_avatar.avatar_path) ?? false
         assert direct_avatar.avatar_path != group_avatar.avatar_path
 
         let participant = match rpc(mut backend, 3u64, .GetParticipantAvatar(GetParticipantAvatarRequest {
@@ -2201,8 +2201,8 @@ test "fake backend: avatars and bot pictures write real PNG files" {
         }
         assert participant.participant_id == "549381550102@s.whatsapp.net"
         assert std.text.ends_with(participant.avatar_path, ".png")
-        assert std.sys.Fs.exists(participant.avatar_path.clone()) ?? false
-        assert file_size_at(participant.avatar_path.clone()) > 0u64
+        assert std.sys.Fs.exists(participant.avatar_path) ?? false
+        assert file_size_at(participant.avatar_path) > 0u64
 
         let bot_picture = match rpc(mut backend, 4u64, .GetBotPicture(GetBotPictureRequest {
             message_id: "message-969", url: "https://mmg.whatsapp.net/fake-bot-969-0.png",
@@ -2212,8 +2212,8 @@ test "fake backend: avatars and bot pictures write real PNG files" {
         }
         assert bot_picture.url == "https://mmg.whatsapp.net/fake-bot-969-0.png"
         assert std.text.ends_with(bot_picture.local_path, ".png")
-        assert std.sys.Fs.exists(bot_picture.local_path.clone()) ?? false
-        assert file_size_at(bot_picture.local_path.clone()) > 0u64
+        assert std.sys.Fs.exists(bot_picture.local_path) ?? false
+        assert file_size_at(bot_picture.local_path) > 0u64
     }
 }
 
@@ -2412,7 +2412,7 @@ test "fake backend: SendText, SendContact, SendImage, SendSticker and attachment
             .Err(_) => (),
         }
         let doc_path: str = std.path.join(TEST_PROFILE, "doc.txt")
-        match try std.sys.Fs.write(doc_path.clone(), [104u8, 111u8, 108u8, 97u8, 33u8]) {
+        match try std.sys.Fs.write(doc_path, [104u8, 111u8, 108u8, 97u8, 33u8]) {
             .Ok(_) => (),
             .Err(_) => assert false,
         }
@@ -3147,8 +3147,8 @@ test "fake backend: media endpoints, link previews and ListChatMedia" {
                 assert !resp.image_path.is_empty()
                 assert resp.thumbnail_path == resp.image_path
                 assert std.text.ends_with(resp.image_path, "fake-image-v2-964.png")
-                assert std.sys.Fs.exists(resp.image_path.clone()) ?? false
-                assert file_size_at(resp.image_path.clone()) > 0u64
+                assert std.sys.Fs.exists(resp.image_path) ?? false
+                assert file_size_at(resp.image_path) > 0u64
             },
             _ => assert false,
         }
@@ -3160,7 +3160,7 @@ test "fake backend: media endpoints, link previews and ListChatMedia" {
                 assert resp.chat_id == "chat-0"
                 assert resp.message_id == "message-944"
                 assert std.text.ends_with(resp.local_path, "informe.pdf")
-                assert file_size_at(resp.local_path.clone()) > 0u64
+                assert file_size_at(resp.local_path) > 0u64
             },
             _ => assert false,
         }
@@ -3175,7 +3175,7 @@ test "fake backend: media endpoints, link previews and ListChatMedia" {
         })) {
             .GetMessageAttachment(resp) => {
                 assert std.text.ends_with(resp.local_path, "cancion.wav")
-                assert file_size_at(resp.local_path.clone()) > 0u64
+                assert file_size_at(resp.local_path) > 0u64
             },
             _ => assert false,
         }
@@ -3184,7 +3184,7 @@ test "fake backend: media endpoints, link previews and ListChatMedia" {
         })) {
             .GetMessageAttachment(resp) => {
                 assert std.text.ends_with(resp.local_path, "nota-de-voz.wav")
-                assert file_size_at(resp.local_path.clone()) > 0u64
+                assert file_size_at(resp.local_path) > 0u64
             },
             _ => assert false,
         }
@@ -3196,8 +3196,8 @@ test "fake backend: media endpoints, link previews and ListChatMedia" {
                 assert resp.chat_id == "chat-0"
                 assert resp.message_id == "message-964"
                 assert std.text.ends_with(resp.local_path, "sticker-sound.wav")
-                assert std.sys.Fs.exists(resp.local_path.clone()) ?? false
-                assert file_size_at(resp.local_path.clone()) > 0u64
+                assert std.sys.Fs.exists(resp.local_path) ?? false
+                assert file_size_at(resp.local_path) > 0u64
             },
             _ => assert false,
         }

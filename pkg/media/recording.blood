@@ -57,7 +57,6 @@ pub fn note_name(stamp_ms: u64, pid: u32) -> str {
 /// A fresh path for the next note in the current data directory.
 pub fn note_path() -> Option<str> needs {
     std.sys.Env,
-    std.sys.Process,
     std.sys.Clock,
     wf.platform.WinPlatform,
 } {
@@ -85,7 +84,7 @@ pub fn capture_args(device: str, output: str, duration_ms: u64) -> Vec<str> {
     out.push("1")
     out.push("-ar")
     out.push("48000")
-    if wf.media.audio.extension_of(output.clone()) == "ogg" {
+    if wf.media.audio.extension_of(output) == "ogg" {
         out.push("-c:a")
         out.push("libopus")
         out.push("-b:a")
@@ -124,8 +123,8 @@ pub fn start(device: str, output: str, max_duration_ms: u64) -> Result<Recorder,
         Option.Some(value) => value,
         Option.None => return Result.Err("ffmpeg is not installed, so the microphone cannot start"),
     }
-    ensure_parent(output.clone())
-    let args = capture_args(device, output.clone(), max_duration_ms)
+    ensure_parent(output)
+    let args = capture_args(device, output, max_duration_ms)
     let id = wf.platform.proc.spawn_args(tool, args, "")
     if id < 0 {
         return Result.Err("the microphone could not start")
@@ -170,8 +169,8 @@ fn recorded_duration(path: str) -> u64 needs {
     std.sys.Clock,
     wf.platform.WinPlatform,
 } {
-    if wf.media.audio.extension_of(path.clone()) == "wav" {
-        match wf.media.audio.wav_duration_ms(path.clone()) {
+    if wf.media.audio.extension_of(path) == "wav" {
+        match wf.media.audio.wav_duration_ms(path) {
             Option.Some(value) => return value,
             Option.None => (),
         }
@@ -217,10 +216,10 @@ pub fn wait(mut r: Recorder, timeout_ms: u64) -> Result<RecordedNote, str> needs
         }
         return Result.Err(err_text)
     }
-    if !wf.platform.is_file(r.path.clone()) {
+    if !wf.platform.is_file(r.path) {
         return Result.Err("the voice note could not be saved")
     }
-    let duration_ms = recorded_duration(r.path.clone())
+    let duration_ms = recorded_duration(r.path)
     let saved_path = r.path.clone()
     Result.Ok(RecordedNote { path: saved_path, duration_ms })
 }
@@ -243,7 +242,7 @@ pub fn stop(mut r: Recorder, timeout_ms: u64) -> Result<RecordedNote, str> needs
 }
 
 fn remove_quiet(path: str) needs { std.sys.Fs } {
-    let _ = try { std.sys.Fs.remove(path)?; true } catch { _ => false }
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
 }
 
 /// Kills the capture and deletes the unfinished file.
@@ -254,7 +253,7 @@ pub fn cancel(mut r: Recorder) needs { std.sys.Fs, wf.platform.WinPlatform } {
     }
     r.id = -1
     r.closed = true
-    remove_quiet(r.path.clone())
+    remove_quiet(r.path)
 }
 
 /// Records for a fixed time and returns the finished note.

@@ -92,10 +92,14 @@ pub fn url_encode(input: str) -> str {
     let n = input.len()
     for i in 0..n {
         let b = input.byte(i)
-        let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
-        if unreserved {
-            std.text.push_byte(mut out, b)
-        } else if b == ' ' {
+        if b < 128 {
+            let unreserved = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == '~'
+            if unreserved {
+                std.text.push_byte(mut out, b)
+                continue
+            }
+        }
+        if b == ' ' {
             out.push("%20")
         } else {
             let hi = (b >> 4u8) & 0x0Fu8
@@ -125,9 +129,11 @@ pub fn safe_gif_id(id: str) -> str {
     let n = id.len()
     for i in 0..n {
         let b = id.byte(i)
-        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
-        if ok {
-            std.text.push_byte(mut out, b)
+        if b < 128 {
+            let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+            if ok {
+                std.text.push_byte(mut out, b)
+            }
         }
     }
     out

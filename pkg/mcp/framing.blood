@@ -35,7 +35,10 @@ pub fn JsonObject.put_i64(mut o: JsonObject, key: str, value: i64) {
     o.put(key, jint(value))
 }
 
-pub fn JsonObject.put_u64(mut o: JsonObject, key: str, value: u64) {
+/// Puts an unsigned JSON number. JSON has no byte order: the u64 is rendered
+/// as a decimal number, so this is not a byte-buffer `put_u64` (the lint
+/// reserves that leaf for fixed-width endian verbs).
+pub fn JsonObject.put_uint(mut o: JsonObject, key: str, value: u64) {
     o.put(key, juint(value))
 }
 

@@ -12,7 +12,7 @@ pub fn endpoint(data_dir: str) -> str {
 /// FNV-1a over the profile path, frames lowered the way Windows compares them.
 @overflow(wrap)
 pub fn fingerprint(data_dir: str) -> u64 {
-    let text: str = std.text.lower(data_dir.clone())
+    let text: str = std.text.lower(data_dir)
     let hash: u64 = 0xcbf2_9ce4_8422_2325u64
     for i in 0..text.len() {
         hash ^= text.byte(i).to_u64()

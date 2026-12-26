@@ -268,8 +268,8 @@ pub fn Store.mark_chat_read(mut store: Store, chat_id: str) -> u32 {
 
 /// Clears the unread count of every conversation.
 pub fn Store.mark_all_read(mut store: Store) {
-    for i in 0..store.chats.len() {
-        store.chats[i].unread_count = 0u32
+    for chat in mut store.chats {
+        chat.unread_count = 0u32
     }
 }
 
@@ -368,8 +368,13 @@ pub fn Store.filtered_chats(
     folder: Option<ChatFolder>,
 ) -> Vec<wf.protocol.Chat> {
     let query_lower = std.text.lower(query.trim())
-    let folder_opt = folder.clone()
-    let use_folder = folder_opt.is_some()
+    let use_folder = folder.is_some()
+    let folder_ids: Set<str> = Set.new<str>()
+    if folder is .Some(custom) {
+        for id in custom.chat_ids {
+            let _ = folder_ids.insert(id.clone())
+        }
+    }
     let out: Vec<wf.protocol.Chat> = []
     for i in 0..store.chats.len() {
         let chat = store.chats[i].clone()
@@ -377,10 +382,7 @@ pub fn Store.filtered_chats(
             continue
         }
         let keep = if use_folder {
-            match folder_opt.clone() {
-                .Some(custom) => !chat.archived && store_folder_has_chat(custom, chat.id),
-                .None => false,
-            }
+            !chat.archived && folder_ids.contains_str(chat.id)
         } else {
             match filter {
                 .All => !chat.archived,
@@ -438,7 +440,7 @@ pub fn Store.upsert_message(mut store: Store, message: wf.protocol.Message) {
         return
     }
     if message_is_hidden(message) {
-        let _ = store.delete_message(chat_id, message.id.clone())
+        let _ = store.delete_message(chat_id, message.id)
         return
     }
     let key = message_key(chat_id, message.id)

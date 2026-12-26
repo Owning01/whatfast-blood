@@ -1,4 +1,4 @@
-﻿namespace wf.core.theme
+namespace wf.core.theme
 
 /// The design tokens every theme carries.
 @derive(Copy, Eq)
@@ -362,7 +362,7 @@ pub fn normalize_theme_with_base(raw: str, base: Theme) -> Option<Theme> {
     let parsed = try {
         std.json.Value.parse(raw)?
     } catch {
-        _ => return .None
+        std.json.Bad { .. } => return .None
     }
     if !parsed.is_object() {
         return .None

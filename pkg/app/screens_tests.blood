@@ -664,12 +664,12 @@ test "screens: every screen renders in light and dark" {
 
             let light = sample_ctx(true)
             let v1 = ui.View.new<wf.app.screens.ScreenMsg>(16384u64, 1000.0, 760.0)
-            wf.app.screens.draw_screen(mut v1, kind, state.clone(), light)
+            wf.app.screens.draw_screen(mut v1, kind, state, light)
             assert v1.node_count() > 4u64
 
             let dark = sample_ctx(false)
             let v2 = ui.View.new<wf.app.screens.ScreenMsg>(16384u64, 1000.0, 760.0)
-            wf.app.screens.draw_screen(mut v2, kind, state.clone(), dark)
+            wf.app.screens.draw_screen(mut v2, kind, state, dark)
             assert v2.node_count() > 4u64
         }
     }
@@ -800,12 +800,12 @@ test "screens: inline views and panels render in both themes" {
             let kind = inline_kinds[i]
             let ctx_light = sample_ctx(true)
             let v1 = ui.View.new<wf.app.screens.ScreenMsg>(32768u64, 1000.0, 760.0)
-            assert wf.app.screens.draw_inline(mut v1, kind, state.clone(), ctx_light)
+            assert wf.app.screens.draw_inline(mut v1, kind, state, ctx_light)
             assert v1.node_count() > 4u64
 
             let ctx_dark = sample_ctx(false)
             let v2 = ui.View.new<wf.app.screens.ScreenMsg>(32768u64, 1000.0, 760.0)
-            assert wf.app.screens.draw_inline(mut v2, kind, state.clone(), ctx_dark)
+            assert wf.app.screens.draw_inline(mut v2, kind, state, ctx_dark)
             assert v2.node_count() > 4u64
         }
 
@@ -821,10 +821,10 @@ test "screens: inline views and panels render in both themes" {
         for i in 0..panel_kinds.len() {
             let kind = panel_kinds[i]
             let p1 = ui.View.new<wf.app.screens.ScreenMsg>(32768u64, 1000.0, 760.0)
-            assert wf.app.screens.draw_inline_panel(mut p1, kind, state.clone(), sample_ctx(true))
+            assert wf.app.screens.draw_inline_panel(mut p1, kind, state, sample_ctx(true))
             assert p1.node_count() > 4u64
             let p2 = ui.View.new<wf.app.screens.ScreenMsg>(32768u64, 1000.0, 760.0)
-            assert wf.app.screens.draw_inline_panel(mut p2, kind, state.clone(), sample_ctx(false))
+            assert wf.app.screens.draw_inline_panel(mut p2, kind, state, sample_ctx(false))
             assert p2.node_count() > 4u64
         }
         let p_none = ui.View.new<wf.app.screens.ScreenMsg>(4096u64, 1000.0, 760.0)

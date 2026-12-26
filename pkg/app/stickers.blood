@@ -459,13 +459,12 @@ priv fn draw_body(
     let stickers = filter_stickers(pack.stickers.clone(), query.clone())
     let cols = grid_columns()
     let slots = grid_slots(stickers.len(), cols)
-    let scroll_st = v.style(ui.Style { bg: .None })
     v.scroll("sticker-grid", ui.Box {
         w: .Fill
         h: .Fill
         pad: ui.Insets { left: GRID_PADDING_X * scale, top: GRID_PADDING_TOP * scale, right: GRID_PADDING_X * scale, bottom: GRID_PADDING_BOTTOM * scale }
         gap: CELL_GAP * scale
-        style: scroll_st
+        style: v.style(ui.Style { bg: .None })
     }, { mut v =>
         for r in 0..slots.len() {
             let rowslots = slots[r].clone()

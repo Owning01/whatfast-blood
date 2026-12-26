@@ -312,7 +312,7 @@ priv fn read_flow_statement(mut chart: FlowChart, statement: str) {
         }
         return
     }
-    let ignored = read_node(mut chart, statement)
+    let _ = read_node(mut chart, statement)
 }
 
 /// Splits a line into the statements it carries: Mermaid ends one with `;`.

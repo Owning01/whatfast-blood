@@ -291,7 +291,23 @@ priv fn db_init(mut raw: bsqlite.Database) -> () needs { std.sys.Fs } fails { bs
         let _ = raw.exec("ALTER TABLE agents ADD COLUMN humanize INTEGER NOT NULL DEFAULT 1")?
         true
     } catch {
-        _ => false,
+        bsqlite.Error.Io => false,
+        bsqlite.Error.Truncated => false,
+        bsqlite.Error.Corrupt => false,
+        bsqlite.Error.InvalidHeader => false,
+        bsqlite.Error.Unsupported => false,
+        bsqlite.Error.Sql { .. } => false,
+        bsqlite.Error.NotFound => false,
+        bsqlite.Error.Usage => false,
+        bsqlite.Error.Ambiguous => false,
+        bsqlite.Error.IntegerOverflow => false,
+        bsqlite.Error.ResourceLimit => false,
+        bsqlite.Error.Full => false,
+        bsqlite.Error.BrokenPipe => false,
+        bsqlite.Error.Busy => false,
+        bsqlite.Error.Constraint => false,
+        bsqlite.Error.Mismatch => false,
+        bsqlite.Error.Transaction => false,
     }
 }
 
@@ -345,7 +361,7 @@ priv fn db_cell_bool(rs: bsqlite.RowSet, row: u64, col: u64) -> bool {
 
 priv fn db_cell_json_str_list(rs: bsqlite.RowSet, row: u64, col: u64) -> Vec<str> {
     let text = db_cell_text(rs, row, col)
-    let parsed: Vec<str> = try { std.json.decode<Vec<str>>(text)? } catch { _ => return [] }
+    let parsed: Vec<str> = try { std.json.decode<Vec<str>>(text)? } catch { std.json.Bad { .. } => return [] }
     parsed
 }
 

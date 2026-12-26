@@ -44,9 +44,9 @@ pub fn Envelope.encode(msg: Envelope) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Envelope.decode(data: [u8], opts: proto.Options) -> Envelope fails { proto.Error } {
+pub fn Envelope.decode(data: [u8], options: proto.Options) -> Envelope fails { proto.Error } {
     let msg = Envelope {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Envelope.merge_reader(move msg, mut r, data)?
 }
 
@@ -530,9 +530,9 @@ pub fn RpcRequest.encode(msg: RpcRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn RpcRequest.decode(data: [u8], opts: proto.Options) -> RpcRequest fails { proto.Error } {
+pub fn RpcRequest.decode(data: [u8], options: proto.Options) -> RpcRequest fails { proto.Error } {
     let msg = RpcRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RpcRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -2111,9 +2111,9 @@ pub fn RpcResponse.encode(msg: RpcResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn RpcResponse.decode(data: [u8], opts: proto.Options) -> RpcResponse fails { proto.Error } {
+pub fn RpcResponse.decode(data: [u8], options: proto.Options) -> RpcResponse fails { proto.Error } {
     let msg = RpcResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RpcResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3302,9 +3302,9 @@ pub fn DraftProposeRequest.encode(msg: DraftProposeRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftProposeRequest.decode(data: [u8], opts: proto.Options) -> DraftProposeRequest fails { proto.Error } {
+pub fn DraftProposeRequest.decode(data: [u8], options: proto.Options) -> DraftProposeRequest fails { proto.Error } {
     let msg = DraftProposeRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftProposeRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3343,9 +3343,9 @@ pub fn DraftProposeResponse.encode(msg: DraftProposeResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftProposeResponse.decode(data: [u8], opts: proto.Options) -> DraftProposeResponse fails { proto.Error } {
+pub fn DraftProposeResponse.decode(data: [u8], options: proto.Options) -> DraftProposeResponse fails { proto.Error } {
     let msg = DraftProposeResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftProposeResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3380,9 +3380,9 @@ pub fn DraftListRequest.encode(msg: DraftListRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftListRequest.decode(data: [u8], opts: proto.Options) -> DraftListRequest fails { proto.Error } {
+pub fn DraftListRequest.decode(data: [u8], options: proto.Options) -> DraftListRequest fails { proto.Error } {
     let msg = DraftListRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftListRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3415,9 +3415,9 @@ pub fn DraftListResponse.encode(msg: DraftListResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftListResponse.decode(data: [u8], opts: proto.Options) -> DraftListResponse fails { proto.Error } {
+pub fn DraftListResponse.decode(data: [u8], options: proto.Options) -> DraftListResponse fails { proto.Error } {
     let msg = DraftListResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftListResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3472,9 +3472,9 @@ pub fn Draft.encode(msg: Draft) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Draft.decode(data: [u8], opts: proto.Options) -> Draft fails { proto.Error } {
+pub fn Draft.decode(data: [u8], options: proto.Options) -> Draft fails { proto.Error } {
     let msg = Draft {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Draft.merge_reader(move msg, mut r, data)?
 }
 
@@ -3517,9 +3517,9 @@ pub fn DraftDecideRequest.encode(msg: DraftDecideRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftDecideRequest.decode(data: [u8], opts: proto.Options) -> DraftDecideRequest fails { proto.Error } {
+pub fn DraftDecideRequest.decode(data: [u8], options: proto.Options) -> DraftDecideRequest fails { proto.Error } {
     let msg = DraftDecideRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftDecideRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3554,9 +3554,9 @@ pub fn DraftDecideResponse.encode(msg: DraftDecideResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftDecideResponse.decode(data: [u8], opts: proto.Options) -> DraftDecideResponse fails { proto.Error } {
+pub fn DraftDecideResponse.decode(data: [u8], options: proto.Options) -> DraftDecideResponse fails { proto.Error } {
     let msg = DraftDecideResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftDecideResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3607,9 +3607,9 @@ pub fn DraftFinishRequest.encode(msg: DraftFinishRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftFinishRequest.decode(data: [u8], opts: proto.Options) -> DraftFinishRequest fails { proto.Error } {
+pub fn DraftFinishRequest.decode(data: [u8], options: proto.Options) -> DraftFinishRequest fails { proto.Error } {
     let msg = DraftFinishRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftFinishRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3643,9 +3643,9 @@ pub fn DraftFinishResponse.encode(msg: DraftFinishResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DraftFinishResponse.decode(data: [u8], opts: proto.Options) -> DraftFinishResponse fails { proto.Error } {
+pub fn DraftFinishResponse.decode(data: [u8], options: proto.Options) -> DraftFinishResponse fails { proto.Error } {
     let msg = DraftFinishResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DraftFinishResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3691,9 +3691,9 @@ pub fn GuideInstallRequest.encode(msg: GuideInstallRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideInstallRequest.decode(data: [u8], opts: proto.Options) -> GuideInstallRequest fails { proto.Error } {
+pub fn GuideInstallRequest.decode(data: [u8], options: proto.Options) -> GuideInstallRequest fails { proto.Error } {
     let msg = GuideInstallRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideInstallRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3729,9 +3729,9 @@ pub fn GuideInstallResponse.encode(msg: GuideInstallResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideInstallResponse.decode(data: [u8], opts: proto.Options) -> GuideInstallResponse fails { proto.Error } {
+pub fn GuideInstallResponse.decode(data: [u8], options: proto.Options) -> GuideInstallResponse fails { proto.Error } {
     let msg = GuideInstallResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideInstallResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3765,9 +3765,9 @@ pub fn GuideRemoveRequest.encode(msg: GuideRemoveRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideRemoveRequest.decode(data: [u8], opts: proto.Options) -> GuideRemoveRequest fails { proto.Error } {
+pub fn GuideRemoveRequest.decode(data: [u8], options: proto.Options) -> GuideRemoveRequest fails { proto.Error } {
     let msg = GuideRemoveRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideRemoveRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3799,9 +3799,9 @@ pub fn GuideRemoveResponse.encode(msg: GuideRemoveResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideRemoveResponse.decode(data: [u8], opts: proto.Options) -> GuideRemoveResponse fails { proto.Error } {
+pub fn GuideRemoveResponse.decode(data: [u8], options: proto.Options) -> GuideRemoveResponse fails { proto.Error } {
     let msg = GuideRemoveResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideRemoveResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3833,9 +3833,9 @@ pub fn GuideStatusRequest.encode(msg: GuideStatusRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideStatusRequest.decode(data: [u8], opts: proto.Options) -> GuideStatusRequest fails { proto.Error } {
+pub fn GuideStatusRequest.decode(data: [u8], options: proto.Options) -> GuideStatusRequest fails { proto.Error } {
     let msg = GuideStatusRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideStatusRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3869,9 +3869,9 @@ pub fn GuideStatusResponse.encode(msg: GuideStatusResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GuideStatusResponse.decode(data: [u8], opts: proto.Options) -> GuideStatusResponse fails { proto.Error } {
+pub fn GuideStatusResponse.decode(data: [u8], options: proto.Options) -> GuideStatusResponse fails { proto.Error } {
     let msg = GuideStatusResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GuideStatusResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -3910,9 +3910,9 @@ pub fn AgentAskRequest.encode(msg: AgentAskRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn AgentAskRequest.decode(data: [u8], opts: proto.Options) -> AgentAskRequest fails { proto.Error } {
+pub fn AgentAskRequest.decode(data: [u8], options: proto.Options) -> AgentAskRequest fails { proto.Error } {
     let msg = AgentAskRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     AgentAskRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -3951,9 +3951,9 @@ pub fn AgentAskResponse.encode(msg: AgentAskResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn AgentAskResponse.decode(data: [u8], opts: proto.Options) -> AgentAskResponse fails { proto.Error } {
+pub fn AgentAskResponse.decode(data: [u8], options: proto.Options) -> AgentAskResponse fails { proto.Error } {
     let msg = AgentAskResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     AgentAskResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4009,9 +4009,9 @@ pub fn Schedule.encode(msg: Schedule) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Schedule.decode(data: [u8], opts: proto.Options) -> Schedule fails { proto.Error } {
+pub fn Schedule.decode(data: [u8], options: proto.Options) -> Schedule fails { proto.Error } {
     let msg = Schedule {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Schedule.merge_reader(move msg, mut r, data)?
 }
 
@@ -4052,9 +4052,9 @@ pub fn ScheduleListRequest.encode(msg: ScheduleListRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ScheduleListRequest.decode(data: [u8], opts: proto.Options) -> ScheduleListRequest fails { proto.Error } {
+pub fn ScheduleListRequest.decode(data: [u8], options: proto.Options) -> ScheduleListRequest fails { proto.Error } {
     let msg = ScheduleListRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ScheduleListRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4085,9 +4085,9 @@ pub fn ScheduleListResponse.encode(msg: ScheduleListResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ScheduleListResponse.decode(data: [u8], opts: proto.Options) -> ScheduleListResponse fails { proto.Error } {
+pub fn ScheduleListResponse.decode(data: [u8], options: proto.Options) -> ScheduleListResponse fails { proto.Error } {
     let msg = ScheduleListResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ScheduleListResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4140,9 +4140,9 @@ pub fn SchedulePutRequest.encode(msg: SchedulePutRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SchedulePutRequest.decode(data: [u8], opts: proto.Options) -> SchedulePutRequest fails { proto.Error } {
+pub fn SchedulePutRequest.decode(data: [u8], options: proto.Options) -> SchedulePutRequest fails { proto.Error } {
     let msg = SchedulePutRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SchedulePutRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4184,9 +4184,9 @@ pub fn SchedulePutResponse.encode(msg: SchedulePutResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SchedulePutResponse.decode(data: [u8], opts: proto.Options) -> SchedulePutResponse fails { proto.Error } {
+pub fn SchedulePutResponse.decode(data: [u8], options: proto.Options) -> SchedulePutResponse fails { proto.Error } {
     let msg = SchedulePutResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SchedulePutResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4235,9 +4235,9 @@ pub fn SchedulePauseRequest.encode(msg: SchedulePauseRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SchedulePauseRequest.decode(data: [u8], opts: proto.Options) -> SchedulePauseRequest fails { proto.Error } {
+pub fn SchedulePauseRequest.decode(data: [u8], options: proto.Options) -> SchedulePauseRequest fails { proto.Error } {
     let msg = SchedulePauseRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SchedulePauseRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4272,9 +4272,9 @@ pub fn SchedulePauseResponse.encode(msg: SchedulePauseResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SchedulePauseResponse.decode(data: [u8], opts: proto.Options) -> SchedulePauseResponse fails { proto.Error } {
+pub fn SchedulePauseResponse.decode(data: [u8], options: proto.Options) -> SchedulePauseResponse fails { proto.Error } {
     let msg = SchedulePauseResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SchedulePauseResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4321,9 +4321,9 @@ pub fn ScheduleRemoveRequest.encode(msg: ScheduleRemoveRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ScheduleRemoveRequest.decode(data: [u8], opts: proto.Options) -> ScheduleRemoveRequest fails { proto.Error } {
+pub fn ScheduleRemoveRequest.decode(data: [u8], options: proto.Options) -> ScheduleRemoveRequest fails { proto.Error } {
     let msg = ScheduleRemoveRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ScheduleRemoveRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4355,9 +4355,9 @@ pub fn ScheduleRemoveResponse.encode(msg: ScheduleRemoveResponse) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn ScheduleRemoveResponse.decode(data: [u8], opts: proto.Options) -> ScheduleRemoveResponse fails { proto.Error } {
+pub fn ScheduleRemoveResponse.decode(data: [u8], options: proto.Options) -> ScheduleRemoveResponse fails { proto.Error } {
     let msg = ScheduleRemoveResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ScheduleRemoveResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4500,9 +4500,9 @@ pub fn BackendEvent.encode(msg: BackendEvent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn BackendEvent.decode(data: [u8], opts: proto.Options) -> BackendEvent fails { proto.Error } {
+pub fn BackendEvent.decode(data: [u8], options: proto.Options) -> BackendEvent fails { proto.Error } {
     let msg = BackendEvent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     BackendEvent.merge_reader(move msg, mut r, data)?
 }
 
@@ -4832,9 +4832,9 @@ pub fn RpcError.encode(msg: RpcError) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn RpcError.decode(data: [u8], opts: proto.Options) -> RpcError fails { proto.Error } {
+pub fn RpcError.decode(data: [u8], options: proto.Options) -> RpcError fails { proto.Error } {
     let msg = RpcError {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RpcError.merge_reader(move msg, mut r, data)?
 }
 
@@ -4876,9 +4876,9 @@ pub fn HelloRequest.encode(msg: HelloRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn HelloRequest.decode(data: [u8], opts: proto.Options) -> HelloRequest fails { proto.Error } {
+pub fn HelloRequest.decode(data: [u8], options: proto.Options) -> HelloRequest fails { proto.Error } {
     let msg = HelloRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     HelloRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4916,9 +4916,9 @@ pub fn HelloResponse.encode(msg: HelloResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn HelloResponse.decode(data: [u8], opts: proto.Options) -> HelloResponse fails { proto.Error } {
+pub fn HelloResponse.decode(data: [u8], options: proto.Options) -> HelloResponse fails { proto.Error } {
     let msg = HelloResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     HelloResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -4949,9 +4949,9 @@ pub fn GetAuthStateRequest.encode(msg: GetAuthStateRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetAuthStateRequest.decode(data: [u8], opts: proto.Options) -> GetAuthStateRequest fails { proto.Error } {
+pub fn GetAuthStateRequest.decode(data: [u8], options: proto.Options) -> GetAuthStateRequest fails { proto.Error } {
     let msg = GetAuthStateRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetAuthStateRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -4988,9 +4988,9 @@ pub fn AuthStateResponse.encode(msg: AuthStateResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn AuthStateResponse.decode(data: [u8], opts: proto.Options) -> AuthStateResponse fails { proto.Error } {
+pub fn AuthStateResponse.decode(data: [u8], options: proto.Options) -> AuthStateResponse fails { proto.Error } {
     let msg = AuthStateResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     AuthStateResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5023,9 +5023,9 @@ pub fn StartPairingRequest.encode(msg: StartPairingRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StartPairingRequest.decode(data: [u8], opts: proto.Options) -> StartPairingRequest fails { proto.Error } {
+pub fn StartPairingRequest.decode(data: [u8], options: proto.Options) -> StartPairingRequest fails { proto.Error } {
     let msg = StartPairingRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StartPairingRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5056,9 +5056,9 @@ pub fn StartPairingResponse.encode(msg: StartPairingResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StartPairingResponse.decode(data: [u8], opts: proto.Options) -> StartPairingResponse fails { proto.Error } {
+pub fn StartPairingResponse.decode(data: [u8], options: proto.Options) -> StartPairingResponse fails { proto.Error } {
     let msg = StartPairingResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StartPairingResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5088,9 +5088,9 @@ pub fn ReconnectRequest.encode(msg: ReconnectRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ReconnectRequest.decode(data: [u8], opts: proto.Options) -> ReconnectRequest fails { proto.Error } {
+pub fn ReconnectRequest.decode(data: [u8], options: proto.Options) -> ReconnectRequest fails { proto.Error } {
     let msg = ReconnectRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ReconnectRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5121,9 +5121,9 @@ pub fn ReconnectResponse.encode(msg: ReconnectResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ReconnectResponse.decode(data: [u8], opts: proto.Options) -> ReconnectResponse fails { proto.Error } {
+pub fn ReconnectResponse.decode(data: [u8], options: proto.Options) -> ReconnectResponse fails { proto.Error } {
     let msg = ReconnectResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ReconnectResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5153,9 +5153,9 @@ pub fn GetSyncStatusRequest.encode(msg: GetSyncStatusRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetSyncStatusRequest.decode(data: [u8], opts: proto.Options) -> GetSyncStatusRequest fails { proto.Error } {
+pub fn GetSyncStatusRequest.decode(data: [u8], options: proto.Options) -> GetSyncStatusRequest fails { proto.Error } {
     let msg = GetSyncStatusRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetSyncStatusRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5186,9 +5186,9 @@ pub fn SyncStatusResponse.encode(msg: SyncStatusResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SyncStatusResponse.decode(data: [u8], opts: proto.Options) -> SyncStatusResponse fails { proto.Error } {
+pub fn SyncStatusResponse.decode(data: [u8], options: proto.Options) -> SyncStatusResponse fails { proto.Error } {
     let msg = SyncStatusResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SyncStatusResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5236,9 +5236,9 @@ pub fn ListChatsRequest.encode(msg: ListChatsRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListChatsRequest.decode(data: [u8], opts: proto.Options) -> ListChatsRequest fails { proto.Error } {
+pub fn ListChatsRequest.decode(data: [u8], options: proto.Options) -> ListChatsRequest fails { proto.Error } {
     let msg = ListChatsRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListChatsRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5275,9 +5275,9 @@ pub fn ListChatsResponse.encode(msg: ListChatsResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListChatsResponse.decode(data: [u8], opts: proto.Options) -> ListChatsResponse fails { proto.Error } {
+pub fn ListChatsResponse.decode(data: [u8], options: proto.Options) -> ListChatsResponse fails { proto.Error } {
     let msg = ListChatsResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListChatsResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5322,9 +5322,9 @@ pub fn ListMessagesRequest.encode(msg: ListMessagesRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListMessagesRequest.decode(data: [u8], opts: proto.Options) -> ListMessagesRequest fails { proto.Error } {
+pub fn ListMessagesRequest.decode(data: [u8], options: proto.Options) -> ListMessagesRequest fails { proto.Error } {
     let msg = ListMessagesRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5361,9 +5361,9 @@ pub fn ListMessagesResponse.encode(msg: ListMessagesResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListMessagesResponse.decode(data: [u8], opts: proto.Options) -> ListMessagesResponse fails { proto.Error } {
+pub fn ListMessagesResponse.decode(data: [u8], options: proto.Options) -> ListMessagesResponse fails { proto.Error } {
     let msg = ListMessagesResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5401,9 +5401,9 @@ pub fn OpenMessageWindowRequest.encode(msg: OpenMessageWindowRequest) -> std.Vec
     w.finish()
 }
 
-pub fn OpenMessageWindowRequest.decode(data: [u8], opts: proto.Options) -> OpenMessageWindowRequest fails { proto.Error } {
+pub fn OpenMessageWindowRequest.decode(data: [u8], options: proto.Options) -> OpenMessageWindowRequest fails { proto.Error } {
     let msg = OpenMessageWindowRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     OpenMessageWindowRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5441,9 +5441,9 @@ pub fn OpenMessageWindowResponse.encode(msg: OpenMessageWindowResponse) -> std.V
     w.finish()
 }
 
-pub fn OpenMessageWindowResponse.decode(data: [u8], opts: proto.Options) -> OpenMessageWindowResponse fails { proto.Error } {
+pub fn OpenMessageWindowResponse.decode(data: [u8], options: proto.Options) -> OpenMessageWindowResponse fails { proto.Error } {
     let msg = OpenMessageWindowResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     OpenMessageWindowResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5489,9 +5489,9 @@ pub fn ListMessagesAfterRequest.encode(msg: ListMessagesAfterRequest) -> std.Vec
     w.finish()
 }
 
-pub fn ListMessagesAfterRequest.decode(data: [u8], opts: proto.Options) -> ListMessagesAfterRequest fails { proto.Error } {
+pub fn ListMessagesAfterRequest.decode(data: [u8], options: proto.Options) -> ListMessagesAfterRequest fails { proto.Error } {
     let msg = ListMessagesAfterRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesAfterRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5528,9 +5528,9 @@ pub fn ListMessagesAfterResponse.encode(msg: ListMessagesAfterResponse) -> std.V
     w.finish()
 }
 
-pub fn ListMessagesAfterResponse.decode(data: [u8], opts: proto.Options) -> ListMessagesAfterResponse fails { proto.Error } {
+pub fn ListMessagesAfterResponse.decode(data: [u8], options: proto.Options) -> ListMessagesAfterResponse fails { proto.Error } {
     let msg = ListMessagesAfterResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesAfterResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5568,9 +5568,9 @@ pub fn SearchLocalRequest.encode(msg: SearchLocalRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SearchLocalRequest.decode(data: [u8], opts: proto.Options) -> SearchLocalRequest fails { proto.Error } {
+pub fn SearchLocalRequest.decode(data: [u8], options: proto.Options) -> SearchLocalRequest fails { proto.Error } {
     let msg = SearchLocalRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SearchLocalRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5610,9 +5610,9 @@ pub fn ContactSearchResult.encode(msg: ContactSearchResult) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ContactSearchResult.decode(data: [u8], opts: proto.Options) -> ContactSearchResult fails { proto.Error } {
+pub fn ContactSearchResult.decode(data: [u8], options: proto.Options) -> ContactSearchResult fails { proto.Error } {
     let msg = ContactSearchResult {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ContactSearchResult.merge_reader(move msg, mut r, data)?
 }
 
@@ -5664,9 +5664,9 @@ pub fn MessageSearchResult.encode(msg: MessageSearchResult) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn MessageSearchResult.decode(data: [u8], opts: proto.Options) -> MessageSearchResult fails { proto.Error } {
+pub fn MessageSearchResult.decode(data: [u8], options: proto.Options) -> MessageSearchResult fails { proto.Error } {
     let msg = MessageSearchResult {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     MessageSearchResult.merge_reader(move msg, mut r, data)?
 }
 
@@ -5724,9 +5724,9 @@ pub fn SearchLocalResponse.encode(msg: SearchLocalResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SearchLocalResponse.decode(data: [u8], opts: proto.Options) -> SearchLocalResponse fails { proto.Error } {
+pub fn SearchLocalResponse.decode(data: [u8], options: proto.Options) -> SearchLocalResponse fails { proto.Error } {
     let msg = SearchLocalResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SearchLocalResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5775,9 +5775,9 @@ pub fn OpenContactRequest.encode(msg: OpenContactRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn OpenContactRequest.decode(data: [u8], opts: proto.Options) -> OpenContactRequest fails { proto.Error } {
+pub fn OpenContactRequest.decode(data: [u8], options: proto.Options) -> OpenContactRequest fails { proto.Error } {
     let msg = OpenContactRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     OpenContactRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5809,9 +5809,9 @@ pub fn OpenContactResponse.encode(msg: OpenContactResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn OpenContactResponse.decode(data: [u8], opts: proto.Options) -> OpenContactResponse fails { proto.Error } {
+pub fn OpenContactResponse.decode(data: [u8], options: proto.Options) -> OpenContactResponse fails { proto.Error } {
     let msg = OpenContactResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     OpenContactResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5859,9 +5859,9 @@ pub fn ListMessagesAroundRequest.encode(msg: ListMessagesAroundRequest) -> std.V
     w.finish()
 }
 
-pub fn ListMessagesAroundRequest.decode(data: [u8], opts: proto.Options) -> ListMessagesAroundRequest fails { proto.Error } {
+pub fn ListMessagesAroundRequest.decode(data: [u8], options: proto.Options) -> ListMessagesAroundRequest fails { proto.Error } {
     let msg = ListMessagesAroundRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesAroundRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5900,9 +5900,9 @@ pub fn ListMessagesAroundResponse.encode(msg: ListMessagesAroundResponse) -> std
     w.finish()
 }
 
-pub fn ListMessagesAroundResponse.decode(data: [u8], opts: proto.Options) -> ListMessagesAroundResponse fails { proto.Error } {
+pub fn ListMessagesAroundResponse.decode(data: [u8], options: proto.Options) -> ListMessagesAroundResponse fails { proto.Error } {
     let msg = ListMessagesAroundResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListMessagesAroundResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -5952,9 +5952,9 @@ pub fn SendTextRequest.encode(msg: SendTextRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendTextRequest.decode(data: [u8], opts: proto.Options) -> SendTextRequest fails { proto.Error } {
+pub fn SendTextRequest.decode(data: [u8], options: proto.Options) -> SendTextRequest fails { proto.Error } {
     let msg = SendTextRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendTextRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -5991,9 +5991,9 @@ pub fn SendTextResponse.encode(msg: SendTextResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendTextResponse.decode(data: [u8], opts: proto.Options) -> SendTextResponse fails { proto.Error } {
+pub fn SendTextResponse.decode(data: [u8], options: proto.Options) -> SendTextResponse fails { proto.Error } {
     let msg = SendTextResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendTextResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6055,9 +6055,9 @@ pub fn SendInteractiveReplyRequest.encode(msg: SendInteractiveReplyRequest) -> s
     w.finish()
 }
 
-pub fn SendInteractiveReplyRequest.decode(data: [u8], opts: proto.Options) -> SendInteractiveReplyRequest fails { proto.Error } {
+pub fn SendInteractiveReplyRequest.decode(data: [u8], options: proto.Options) -> SendInteractiveReplyRequest fails { proto.Error } {
     let msg = SendInteractiveReplyRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendInteractiveReplyRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6097,9 +6097,9 @@ pub fn SendInteractiveReplyResponse.encode(msg: SendInteractiveReplyResponse) ->
     w.finish()
 }
 
-pub fn SendInteractiveReplyResponse.decode(data: [u8], opts: proto.Options) -> SendInteractiveReplyResponse fails { proto.Error } {
+pub fn SendInteractiveReplyResponse.decode(data: [u8], options: proto.Options) -> SendInteractiveReplyResponse fails { proto.Error } {
     let msg = SendInteractiveReplyResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendInteractiveReplyResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6151,9 +6151,9 @@ pub fn ForwardMessageRequest.encode(msg: ForwardMessageRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ForwardMessageRequest.decode(data: [u8], opts: proto.Options) -> ForwardMessageRequest fails { proto.Error } {
+pub fn ForwardMessageRequest.decode(data: [u8], options: proto.Options) -> ForwardMessageRequest fails { proto.Error } {
     let msg = ForwardMessageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ForwardMessageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6188,9 +6188,9 @@ pub fn ForwardMessageResponse.encode(msg: ForwardMessageResponse) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn ForwardMessageResponse.decode(data: [u8], opts: proto.Options) -> ForwardMessageResponse fails { proto.Error } {
+pub fn ForwardMessageResponse.decode(data: [u8], options: proto.Options) -> ForwardMessageResponse fails { proto.Error } {
     let msg = ForwardMessageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ForwardMessageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6240,9 +6240,9 @@ pub fn EditMessageRequest.encode(msg: EditMessageRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn EditMessageRequest.decode(data: [u8], opts: proto.Options) -> EditMessageRequest fails { proto.Error } {
+pub fn EditMessageRequest.decode(data: [u8], options: proto.Options) -> EditMessageRequest fails { proto.Error } {
     let msg = EditMessageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     EditMessageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6276,9 +6276,9 @@ pub fn EditMessageResponse.encode(msg: EditMessageResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn EditMessageResponse.decode(data: [u8], opts: proto.Options) -> EditMessageResponse fails { proto.Error } {
+pub fn EditMessageResponse.decode(data: [u8], options: proto.Options) -> EditMessageResponse fails { proto.Error } {
     let msg = EditMessageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     EditMessageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6328,9 +6328,9 @@ pub fn DeleteMessageRequest.encode(msg: DeleteMessageRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DeleteMessageRequest.decode(data: [u8], opts: proto.Options) -> DeleteMessageRequest fails { proto.Error } {
+pub fn DeleteMessageRequest.decode(data: [u8], options: proto.Options) -> DeleteMessageRequest fails { proto.Error } {
     let msg = DeleteMessageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DeleteMessageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6364,9 +6364,9 @@ pub fn DeleteMessageResponse.encode(msg: DeleteMessageResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DeleteMessageResponse.decode(data: [u8], opts: proto.Options) -> DeleteMessageResponse fails { proto.Error } {
+pub fn DeleteMessageResponse.decode(data: [u8], options: proto.Options) -> DeleteMessageResponse fails { proto.Error } {
     let msg = DeleteMessageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DeleteMessageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6410,9 +6410,9 @@ pub fn ListStatusesRequest.encode(msg: ListStatusesRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListStatusesRequest.decode(data: [u8], opts: proto.Options) -> ListStatusesRequest fails { proto.Error } {
+pub fn ListStatusesRequest.decode(data: [u8], options: proto.Options) -> ListStatusesRequest fails { proto.Error } {
     let msg = ListStatusesRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListStatusesRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6449,9 +6449,9 @@ pub fn StatusGroup.encode(msg: StatusGroup) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StatusGroup.decode(data: [u8], opts: proto.Options) -> StatusGroup fails { proto.Error } {
+pub fn StatusGroup.decode(data: [u8], options: proto.Options) -> StatusGroup fails { proto.Error } {
     let msg = StatusGroup {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StatusGroup.merge_reader(move msg, mut r, data)?
 }
 
@@ -6493,9 +6493,9 @@ pub fn ListStatusesResponse.encode(msg: ListStatusesResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListStatusesResponse.decode(data: [u8], opts: proto.Options) -> ListStatusesResponse fails { proto.Error } {
+pub fn ListStatusesResponse.decode(data: [u8], options: proto.Options) -> ListStatusesResponse fails { proto.Error } {
     let msg = ListStatusesResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListStatusesResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6539,9 +6539,9 @@ pub fn Newsletter.encode(msg: Newsletter) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Newsletter.decode(data: [u8], opts: proto.Options) -> Newsletter fails { proto.Error } {
+pub fn Newsletter.decode(data: [u8], options: proto.Options) -> Newsletter fails { proto.Error } {
     let msg = Newsletter {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Newsletter.merge_reader(move msg, mut r, data)?
 }
 
@@ -6576,9 +6576,9 @@ pub fn SubscribeNewsletterRequest.encode(msg: SubscribeNewsletterRequest) -> std
     w.finish()
 }
 
-pub fn SubscribeNewsletterRequest.decode(data: [u8], opts: proto.Options) -> SubscribeNewsletterRequest fails { proto.Error } {
+pub fn SubscribeNewsletterRequest.decode(data: [u8], options: proto.Options) -> SubscribeNewsletterRequest fails { proto.Error } {
     let msg = SubscribeNewsletterRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SubscribeNewsletterRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6610,9 +6610,9 @@ pub fn SubscribeNewsletterResponse.encode(msg: SubscribeNewsletterResponse) -> s
     w.finish()
 }
 
-pub fn SubscribeNewsletterResponse.decode(data: [u8], opts: proto.Options) -> SubscribeNewsletterResponse fails { proto.Error } {
+pub fn SubscribeNewsletterResponse.decode(data: [u8], options: proto.Options) -> SubscribeNewsletterResponse fails { proto.Error } {
     let msg = SubscribeNewsletterResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SubscribeNewsletterResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6656,9 +6656,9 @@ pub fn ListNewslettersRequest.encode(msg: ListNewslettersRequest) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn ListNewslettersRequest.decode(data: [u8], opts: proto.Options) -> ListNewslettersRequest fails { proto.Error } {
+pub fn ListNewslettersRequest.decode(data: [u8], options: proto.Options) -> ListNewslettersRequest fails { proto.Error } {
     let msg = ListNewslettersRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListNewslettersRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6689,9 +6689,9 @@ pub fn ListNewslettersResponse.encode(msg: ListNewslettersResponse) -> std.Vec<u
     w.finish()
 }
 
-pub fn ListNewslettersResponse.decode(data: [u8], opts: proto.Options) -> ListNewslettersResponse fails { proto.Error } {
+pub fn ListNewslettersResponse.decode(data: [u8], options: proto.Options) -> ListNewslettersResponse fails { proto.Error } {
     let msg = ListNewslettersResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListNewslettersResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6730,9 +6730,9 @@ pub fn ListNewsletterMessagesRequest.encode(msg: ListNewsletterMessagesRequest) 
     w.finish()
 }
 
-pub fn ListNewsletterMessagesRequest.decode(data: [u8], opts: proto.Options) -> ListNewsletterMessagesRequest fails { proto.Error } {
+pub fn ListNewsletterMessagesRequest.decode(data: [u8], options: proto.Options) -> ListNewsletterMessagesRequest fails { proto.Error } {
     let msg = ListNewsletterMessagesRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListNewsletterMessagesRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6765,9 +6765,9 @@ pub fn ListNewsletterMessagesResponse.encode(msg: ListNewsletterMessagesResponse
     w.finish()
 }
 
-pub fn ListNewsletterMessagesResponse.decode(data: [u8], opts: proto.Options) -> ListNewsletterMessagesResponse fails { proto.Error } {
+pub fn ListNewsletterMessagesResponse.decode(data: [u8], options: proto.Options) -> ListNewsletterMessagesResponse fails { proto.Error } {
     let msg = ListNewsletterMessagesResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListNewsletterMessagesResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6804,9 +6804,9 @@ pub fn UnsubscribeNewsletterRequest.encode(msg: UnsubscribeNewsletterRequest) ->
     w.finish()
 }
 
-pub fn UnsubscribeNewsletterRequest.decode(data: [u8], opts: proto.Options) -> UnsubscribeNewsletterRequest fails { proto.Error } {
+pub fn UnsubscribeNewsletterRequest.decode(data: [u8], options: proto.Options) -> UnsubscribeNewsletterRequest fails { proto.Error } {
     let msg = UnsubscribeNewsletterRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     UnsubscribeNewsletterRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6836,9 +6836,9 @@ pub fn UnsubscribeNewsletterResponse.encode(msg: UnsubscribeNewsletterResponse) 
     w.finish()
 }
 
-pub fn UnsubscribeNewsletterResponse.decode(data: [u8], opts: proto.Options) -> UnsubscribeNewsletterResponse fails { proto.Error } {
+pub fn UnsubscribeNewsletterResponse.decode(data: [u8], options: proto.Options) -> UnsubscribeNewsletterResponse fails { proto.Error } {
     let msg = UnsubscribeNewsletterResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     UnsubscribeNewsletterResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6871,9 +6871,9 @@ pub fn SetChatPinRequest.encode(msg: SetChatPinRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatPinRequest.decode(data: [u8], opts: proto.Options) -> SetChatPinRequest fails { proto.Error } {
+pub fn SetChatPinRequest.decode(data: [u8], options: proto.Options) -> SetChatPinRequest fails { proto.Error } {
     let msg = SetChatPinRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatPinRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6906,9 +6906,9 @@ pub fn SetChatPinResponse.encode(msg: SetChatPinResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatPinResponse.decode(data: [u8], opts: proto.Options) -> SetChatPinResponse fails { proto.Error } {
+pub fn SetChatPinResponse.decode(data: [u8], options: proto.Options) -> SetChatPinResponse fails { proto.Error } {
     let msg = SetChatPinResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatPinResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -6956,9 +6956,9 @@ pub fn SetChatArchiveRequest.encode(msg: SetChatArchiveRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatArchiveRequest.decode(data: [u8], opts: proto.Options) -> SetChatArchiveRequest fails { proto.Error } {
+pub fn SetChatArchiveRequest.decode(data: [u8], options: proto.Options) -> SetChatArchiveRequest fails { proto.Error } {
     let msg = SetChatArchiveRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatArchiveRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -6991,9 +6991,9 @@ pub fn SetChatArchiveResponse.encode(msg: SetChatArchiveResponse) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn SetChatArchiveResponse.decode(data: [u8], opts: proto.Options) -> SetChatArchiveResponse fails { proto.Error } {
+pub fn SetChatArchiveResponse.decode(data: [u8], options: proto.Options) -> SetChatArchiveResponse fails { proto.Error } {
     let msg = SetChatArchiveResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatArchiveResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7041,9 +7041,9 @@ pub fn SetChatMuteRequest.encode(msg: SetChatMuteRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatMuteRequest.decode(data: [u8], opts: proto.Options) -> SetChatMuteRequest fails { proto.Error } {
+pub fn SetChatMuteRequest.decode(data: [u8], options: proto.Options) -> SetChatMuteRequest fails { proto.Error } {
     let msg = SetChatMuteRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatMuteRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7076,9 +7076,9 @@ pub fn SetChatMuteResponse.encode(msg: SetChatMuteResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatMuteResponse.decode(data: [u8], opts: proto.Options) -> SetChatMuteResponse fails { proto.Error } {
+pub fn SetChatMuteResponse.decode(data: [u8], options: proto.Options) -> SetChatMuteResponse fails { proto.Error } {
     let msg = SetChatMuteResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatMuteResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7126,9 +7126,9 @@ pub fn SetChatBlockRequest.encode(msg: SetChatBlockRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatBlockRequest.decode(data: [u8], opts: proto.Options) -> SetChatBlockRequest fails { proto.Error } {
+pub fn SetChatBlockRequest.decode(data: [u8], options: proto.Options) -> SetChatBlockRequest fails { proto.Error } {
     let msg = SetChatBlockRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatBlockRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7161,9 +7161,9 @@ pub fn SetChatBlockResponse.encode(msg: SetChatBlockResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetChatBlockResponse.decode(data: [u8], opts: proto.Options) -> SetChatBlockResponse fails { proto.Error } {
+pub fn SetChatBlockResponse.decode(data: [u8], options: proto.Options) -> SetChatBlockResponse fails { proto.Error } {
     let msg = SetChatBlockResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetChatBlockResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7211,9 +7211,9 @@ pub fn CreateGroupRequest.encode(msg: CreateGroupRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CreateGroupRequest.decode(data: [u8], opts: proto.Options) -> CreateGroupRequest fails { proto.Error } {
+pub fn CreateGroupRequest.decode(data: [u8], options: proto.Options) -> CreateGroupRequest fails { proto.Error } {
     let msg = CreateGroupRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CreateGroupRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7246,9 +7246,9 @@ pub fn CreateGroupResponse.encode(msg: CreateGroupResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CreateGroupResponse.decode(data: [u8], opts: proto.Options) -> CreateGroupResponse fails { proto.Error } {
+pub fn CreateGroupResponse.decode(data: [u8], options: proto.Options) -> CreateGroupResponse fails { proto.Error } {
     let msg = CreateGroupResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CreateGroupResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7304,9 +7304,9 @@ pub fn SendContactRequest.encode(msg: SendContactRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendContactRequest.decode(data: [u8], opts: proto.Options) -> SendContactRequest fails { proto.Error } {
+pub fn SendContactRequest.decode(data: [u8], options: proto.Options) -> SendContactRequest fails { proto.Error } {
     let msg = SendContactRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendContactRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7343,9 +7343,9 @@ pub fn SendContactResponse.encode(msg: SendContactResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendContactResponse.decode(data: [u8], opts: proto.Options) -> SendContactResponse fails { proto.Error } {
+pub fn SendContactResponse.decode(data: [u8], options: proto.Options) -> SendContactResponse fails { proto.Error } {
     let msg = SendContactResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendContactResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7391,9 +7391,9 @@ pub fn JoinGroupRequest.encode(msg: JoinGroupRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn JoinGroupRequest.decode(data: [u8], opts: proto.Options) -> JoinGroupRequest fails { proto.Error } {
+pub fn JoinGroupRequest.decode(data: [u8], options: proto.Options) -> JoinGroupRequest fails { proto.Error } {
     let msg = JoinGroupRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     JoinGroupRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7427,9 +7427,9 @@ pub fn JoinGroupResponse.encode(msg: JoinGroupResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn JoinGroupResponse.decode(data: [u8], opts: proto.Options) -> JoinGroupResponse fails { proto.Error } {
+pub fn JoinGroupResponse.decode(data: [u8], options: proto.Options) -> JoinGroupResponse fails { proto.Error } {
     let msg = JoinGroupResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     JoinGroupResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7488,9 +7488,9 @@ pub fn SendImageRequest.encode(msg: SendImageRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendImageRequest.decode(data: [u8], opts: proto.Options) -> SendImageRequest fails { proto.Error } {
+pub fn SendImageRequest.decode(data: [u8], options: proto.Options) -> SendImageRequest fails { proto.Error } {
     let msg = SendImageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendImageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7528,9 +7528,9 @@ pub fn SendImageResponse.encode(msg: SendImageResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendImageResponse.decode(data: [u8], opts: proto.Options) -> SendImageResponse fails { proto.Error } {
+pub fn SendImageResponse.decode(data: [u8], options: proto.Options) -> SendImageResponse fails { proto.Error } {
     let msg = SendImageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendImageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7578,9 +7578,9 @@ pub fn GetMessageImageRequest.encode(msg: GetMessageImageRequest) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn GetMessageImageRequest.decode(data: [u8], opts: proto.Options) -> GetMessageImageRequest fails { proto.Error } {
+pub fn GetMessageImageRequest.decode(data: [u8], options: proto.Options) -> GetMessageImageRequest fails { proto.Error } {
     let msg = GetMessageImageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageImageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7619,9 +7619,9 @@ pub fn GetMessageImageResponse.encode(msg: GetMessageImageResponse) -> std.Vec<u
     w.finish()
 }
 
-pub fn GetMessageImageResponse.decode(data: [u8], opts: proto.Options) -> GetMessageImageResponse fails { proto.Error } {
+pub fn GetMessageImageResponse.decode(data: [u8], options: proto.Options) -> GetMessageImageResponse fails { proto.Error } {
     let msg = GetMessageImageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageImageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7658,9 +7658,9 @@ pub fn GetMessageSoundRequest.encode(msg: GetMessageSoundRequest) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn GetMessageSoundRequest.decode(data: [u8], opts: proto.Options) -> GetMessageSoundRequest fails { proto.Error } {
+pub fn GetMessageSoundRequest.decode(data: [u8], options: proto.Options) -> GetMessageSoundRequest fails { proto.Error } {
     let msg = GetMessageSoundRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageSoundRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7697,9 +7697,9 @@ pub fn GetMessageSoundResponse.encode(msg: GetMessageSoundResponse) -> std.Vec<u
     w.finish()
 }
 
-pub fn GetMessageSoundResponse.decode(data: [u8], opts: proto.Options) -> GetMessageSoundResponse fails { proto.Error } {
+pub fn GetMessageSoundResponse.decode(data: [u8], options: proto.Options) -> GetMessageSoundResponse fails { proto.Error } {
     let msg = GetMessageSoundResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageSoundResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7735,9 +7735,9 @@ pub fn MarkReadRequest.encode(msg: MarkReadRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn MarkReadRequest.decode(data: [u8], opts: proto.Options) -> MarkReadRequest fails { proto.Error } {
+pub fn MarkReadRequest.decode(data: [u8], options: proto.Options) -> MarkReadRequest fails { proto.Error } {
     let msg = MarkReadRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     MarkReadRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7768,9 +7768,9 @@ pub fn MarkReadResponse.encode(msg: MarkReadResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn MarkReadResponse.decode(data: [u8], opts: proto.Options) -> MarkReadResponse fails { proto.Error } {
+pub fn MarkReadResponse.decode(data: [u8], options: proto.Options) -> MarkReadResponse fails { proto.Error } {
     let msg = MarkReadResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     MarkReadResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7799,9 +7799,9 @@ pub fn LogoutRequest.encode(msg: LogoutRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn LogoutRequest.decode(data: [u8], opts: proto.Options) -> LogoutRequest fails { proto.Error } {
+pub fn LogoutRequest.decode(data: [u8], options: proto.Options) -> LogoutRequest fails { proto.Error } {
     let msg = LogoutRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     LogoutRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7830,9 +7830,9 @@ pub fn LogoutResponse.encode(msg: LogoutResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn LogoutResponse.decode(data: [u8], opts: proto.Options) -> LogoutResponse fails { proto.Error } {
+pub fn LogoutResponse.decode(data: [u8], options: proto.Options) -> LogoutResponse fails { proto.Error } {
     let msg = LogoutResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     LogoutResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7861,9 +7861,9 @@ pub fn ShutdownRequest.encode(msg: ShutdownRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ShutdownRequest.decode(data: [u8], opts: proto.Options) -> ShutdownRequest fails { proto.Error } {
+pub fn ShutdownRequest.decode(data: [u8], options: proto.Options) -> ShutdownRequest fails { proto.Error } {
     let msg = ShutdownRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ShutdownRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7892,9 +7892,9 @@ pub fn ShutdownResponse.encode(msg: ShutdownResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ShutdownResponse.decode(data: [u8], opts: proto.Options) -> ShutdownResponse fails { proto.Error } {
+pub fn ShutdownResponse.decode(data: [u8], options: proto.Options) -> ShutdownResponse fails { proto.Error } {
     let msg = ShutdownResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ShutdownResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -7925,9 +7925,9 @@ pub fn GetChatAvatarRequest.encode(msg: GetChatAvatarRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetChatAvatarRequest.decode(data: [u8], opts: proto.Options) -> GetChatAvatarRequest fails { proto.Error } {
+pub fn GetChatAvatarRequest.decode(data: [u8], options: proto.Options) -> GetChatAvatarRequest fails { proto.Error } {
     let msg = GetChatAvatarRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatAvatarRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -7961,9 +7961,9 @@ pub fn GetChatAvatarResponse.encode(msg: GetChatAvatarResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetChatAvatarResponse.decode(data: [u8], opts: proto.Options) -> GetChatAvatarResponse fails { proto.Error } {
+pub fn GetChatAvatarResponse.decode(data: [u8], options: proto.Options) -> GetChatAvatarResponse fails { proto.Error } {
     let msg = GetChatAvatarResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatAvatarResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8002,9 +8002,9 @@ pub fn SendReactionRequest.encode(msg: SendReactionRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendReactionRequest.decode(data: [u8], opts: proto.Options) -> SendReactionRequest fails { proto.Error } {
+pub fn SendReactionRequest.decode(data: [u8], options: proto.Options) -> SendReactionRequest fails { proto.Error } {
     let msg = SendReactionRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendReactionRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8041,9 +8041,9 @@ pub fn SendReactionResponse.encode(msg: SendReactionResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendReactionResponse.decode(data: [u8], opts: proto.Options) -> SendReactionResponse fails { proto.Error } {
+pub fn SendReactionResponse.decode(data: [u8], options: proto.Options) -> SendReactionResponse fails { proto.Error } {
     let msg = SendReactionResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendReactionResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8090,9 +8090,9 @@ pub fn GetChatInfoRequest.encode(msg: GetChatInfoRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetChatInfoRequest.decode(data: [u8], opts: proto.Options) -> GetChatInfoRequest fails { proto.Error } {
+pub fn GetChatInfoRequest.decode(data: [u8], options: proto.Options) -> GetChatInfoRequest fails { proto.Error } {
     let msg = GetChatInfoRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatInfoRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8134,9 +8134,9 @@ pub fn ChatParticipant.encode(msg: ChatParticipant) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ChatParticipant.decode(data: [u8], opts: proto.Options) -> ChatParticipant fails { proto.Error } {
+pub fn ChatParticipant.decode(data: [u8], options: proto.Options) -> ChatParticipant fails { proto.Error } {
     let msg = ChatParticipant {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ChatParticipant.merge_reader(move msg, mut r, data)?
 }
 
@@ -8199,9 +8199,9 @@ pub fn GetChatInfoResponse.encode(msg: GetChatInfoResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetChatInfoResponse.decode(data: [u8], opts: proto.Options) -> GetChatInfoResponse fails { proto.Error } {
+pub fn GetChatInfoResponse.decode(data: [u8], options: proto.Options) -> GetChatInfoResponse fails { proto.Error } {
     let msg = GetChatInfoResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatInfoResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8267,9 +8267,9 @@ pub fn SetTypingRequest.encode(msg: SetTypingRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetTypingRequest.decode(data: [u8], opts: proto.Options) -> SetTypingRequest fails { proto.Error } {
+pub fn SetTypingRequest.decode(data: [u8], options: proto.Options) -> SetTypingRequest fails { proto.Error } {
     let msg = SetTypingRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetTypingRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8300,9 +8300,9 @@ pub fn SetTypingResponse.encode(msg: SetTypingResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetTypingResponse.decode(data: [u8], opts: proto.Options) -> SetTypingResponse fails { proto.Error } {
+pub fn SetTypingResponse.decode(data: [u8], options: proto.Options) -> SetTypingResponse fails { proto.Error } {
     let msg = SetTypingResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetTypingResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8341,9 +8341,9 @@ pub fn CreatePollRequest.encode(msg: CreatePollRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CreatePollRequest.decode(data: [u8], opts: proto.Options) -> CreatePollRequest fails { proto.Error } {
+pub fn CreatePollRequest.decode(data: [u8], options: proto.Options) -> CreatePollRequest fails { proto.Error } {
     let msg = CreatePollRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CreatePollRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8379,9 +8379,9 @@ pub fn CreatePollResponse.encode(msg: CreatePollResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CreatePollResponse.decode(data: [u8], opts: proto.Options) -> CreatePollResponse fails { proto.Error } {
+pub fn CreatePollResponse.decode(data: [u8], options: proto.Options) -> CreatePollResponse fails { proto.Error } {
     let msg = CreatePollResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CreatePollResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8431,9 +8431,9 @@ pub fn VotePollRequest.encode(msg: VotePollRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn VotePollRequest.decode(data: [u8], opts: proto.Options) -> VotePollRequest fails { proto.Error } {
+pub fn VotePollRequest.decode(data: [u8], options: proto.Options) -> VotePollRequest fails { proto.Error } {
     let msg = VotePollRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     VotePollRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8467,9 +8467,9 @@ pub fn VotePollResponse.encode(msg: VotePollResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn VotePollResponse.decode(data: [u8], opts: proto.Options) -> VotePollResponse fails { proto.Error } {
+pub fn VotePollResponse.decode(data: [u8], options: proto.Options) -> VotePollResponse fails { proto.Error } {
     let msg = VotePollResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     VotePollResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8519,9 +8519,9 @@ pub fn SetMessagePinRequest.encode(msg: SetMessagePinRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetMessagePinRequest.decode(data: [u8], opts: proto.Options) -> SetMessagePinRequest fails { proto.Error } {
+pub fn SetMessagePinRequest.decode(data: [u8], options: proto.Options) -> SetMessagePinRequest fails { proto.Error } {
     let msg = SetMessagePinRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetMessagePinRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8553,9 +8553,9 @@ pub fn SetMessagePinResponse.encode(msg: SetMessagePinResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SetMessagePinResponse.decode(data: [u8], opts: proto.Options) -> SetMessagePinResponse fails { proto.Error } {
+pub fn SetMessagePinResponse.decode(data: [u8], options: proto.Options) -> SetMessagePinResponse fails { proto.Error } {
     let msg = SetMessagePinResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SetMessagePinResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8586,9 +8586,9 @@ pub fn ListPinnedMessagesRequest.encode(msg: ListPinnedMessagesRequest) -> std.V
     w.finish()
 }
 
-pub fn ListPinnedMessagesRequest.decode(data: [u8], opts: proto.Options) -> ListPinnedMessagesRequest fails { proto.Error } {
+pub fn ListPinnedMessagesRequest.decode(data: [u8], options: proto.Options) -> ListPinnedMessagesRequest fails { proto.Error } {
     let msg = ListPinnedMessagesRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListPinnedMessagesRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8628,9 +8628,9 @@ pub fn PinnedMessage.encode(msg: PinnedMessage) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PinnedMessage.decode(data: [u8], opts: proto.Options) -> PinnedMessage fails { proto.Error } {
+pub fn PinnedMessage.decode(data: [u8], options: proto.Options) -> PinnedMessage fails { proto.Error } {
     let msg = PinnedMessage {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PinnedMessage.merge_reader(move msg, mut r, data)?
 }
 
@@ -8680,9 +8680,9 @@ pub fn ListPinnedMessagesResponse.encode(msg: ListPinnedMessagesResponse) -> std
     w.finish()
 }
 
-pub fn ListPinnedMessagesResponse.decode(data: [u8], opts: proto.Options) -> ListPinnedMessagesResponse fails { proto.Error } {
+pub fn ListPinnedMessagesResponse.decode(data: [u8], options: proto.Options) -> ListPinnedMessagesResponse fails { proto.Error } {
     let msg = ListPinnedMessagesResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListPinnedMessagesResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8719,9 +8719,9 @@ pub fn PinnedMessagesChanged.encode(msg: PinnedMessagesChanged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PinnedMessagesChanged.decode(data: [u8], opts: proto.Options) -> PinnedMessagesChanged fails { proto.Error } {
+pub fn PinnedMessagesChanged.decode(data: [u8], options: proto.Options) -> PinnedMessagesChanged fails { proto.Error } {
     let msg = PinnedMessagesChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PinnedMessagesChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -8761,9 +8761,9 @@ pub fn TypingChanged.encode(msg: TypingChanged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn TypingChanged.decode(data: [u8], opts: proto.Options) -> TypingChanged fails { proto.Error } {
+pub fn TypingChanged.decode(data: [u8], options: proto.Options) -> TypingChanged fails { proto.Error } {
     let msg = TypingChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     TypingChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -8799,9 +8799,9 @@ pub fn GetParticipantAvatarRequest.encode(msg: GetParticipantAvatarRequest) -> s
     w.finish()
 }
 
-pub fn GetParticipantAvatarRequest.decode(data: [u8], opts: proto.Options) -> GetParticipantAvatarRequest fails { proto.Error } {
+pub fn GetParticipantAvatarRequest.decode(data: [u8], options: proto.Options) -> GetParticipantAvatarRequest fails { proto.Error } {
     let msg = GetParticipantAvatarRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetParticipantAvatarRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8835,9 +8835,9 @@ pub fn GetParticipantAvatarResponse.encode(msg: GetParticipantAvatarResponse) ->
     w.finish()
 }
 
-pub fn GetParticipantAvatarResponse.decode(data: [u8], opts: proto.Options) -> GetParticipantAvatarResponse fails { proto.Error } {
+pub fn GetParticipantAvatarResponse.decode(data: [u8], options: proto.Options) -> GetParticipantAvatarResponse fails { proto.Error } {
     let msg = GetParticipantAvatarResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetParticipantAvatarResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8870,9 +8870,9 @@ pub fn RepairRecentReactionsRequest.encode(msg: RepairRecentReactionsRequest) ->
     w.finish()
 }
 
-pub fn RepairRecentReactionsRequest.decode(data: [u8], opts: proto.Options) -> RepairRecentReactionsRequest fails { proto.Error } {
+pub fn RepairRecentReactionsRequest.decode(data: [u8], options: proto.Options) -> RepairRecentReactionsRequest fails { proto.Error } {
     let msg = RepairRecentReactionsRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RepairRecentReactionsRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -8908,9 +8908,9 @@ pub fn RepairRecentReactionsResponse.encode(msg: RepairRecentReactionsResponse) 
     w.finish()
 }
 
-pub fn RepairRecentReactionsResponse.decode(data: [u8], opts: proto.Options) -> RepairRecentReactionsResponse fails { proto.Error } {
+pub fn RepairRecentReactionsResponse.decode(data: [u8], options: proto.Options) -> RepairRecentReactionsResponse fails { proto.Error } {
     let msg = RepairRecentReactionsResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RepairRecentReactionsResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -8978,9 +8978,9 @@ pub fn Chat.encode(msg: Chat) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Chat.decode(data: [u8], opts: proto.Options) -> Chat fails { proto.Error } {
+pub fn Chat.decode(data: [u8], options: proto.Options) -> Chat fails { proto.Error } {
     let msg = Chat {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Chat.merge_reader(move msg, mut r, data)?
 }
 
@@ -9116,9 +9116,9 @@ pub fn Message.encode(msg: Message) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Message.decode(data: [u8], opts: proto.Options) -> Message fails { proto.Error } {
+pub fn Message.decode(data: [u8], options: proto.Options) -> Message fails { proto.Error } {
     let msg = Message {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Message.merge_reader(move msg, mut r, data)?
 }
 
@@ -9315,9 +9315,9 @@ pub fn Reaction.encode(msg: Reaction) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Reaction.decode(data: [u8], opts: proto.Options) -> Reaction fails { proto.Error } {
+pub fn Reaction.decode(data: [u8], options: proto.Options) -> Reaction fails { proto.Error } {
     let msg = Reaction {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Reaction.merge_reader(move msg, mut r, data)?
 }
 
@@ -9359,9 +9359,9 @@ pub fn ReactionUpdated.encode(msg: ReactionUpdated) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ReactionUpdated.decode(data: [u8], opts: proto.Options) -> ReactionUpdated fails { proto.Error } {
+pub fn ReactionUpdated.decode(data: [u8], options: proto.Options) -> ReactionUpdated fails { proto.Error } {
     let msg = ReactionUpdated {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ReactionUpdated.merge_reader(move msg, mut r, data)?
 }
 
@@ -9412,9 +9412,9 @@ pub fn RecentReactionsRepaired.encode(msg: RecentReactionsRepaired) -> std.Vec<u
     w.finish()
 }
 
-pub fn RecentReactionsRepaired.decode(data: [u8], opts: proto.Options) -> RecentReactionsRepaired fails { proto.Error } {
+pub fn RecentReactionsRepaired.decode(data: [u8], options: proto.Options) -> RecentReactionsRepaired fails { proto.Error } {
     let msg = RecentReactionsRepaired {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RecentReactionsRepaired.merge_reader(move msg, mut r, data)?
 }
 
@@ -9450,9 +9450,9 @@ pub fn ChatMerged.encode(msg: ChatMerged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ChatMerged.decode(data: [u8], opts: proto.Options) -> ChatMerged fails { proto.Error } {
+pub fn ChatMerged.decode(data: [u8], options: proto.Options) -> ChatMerged fails { proto.Error } {
     let msg = ChatMerged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ChatMerged.merge_reader(move msg, mut r, data)?
 }
 
@@ -9483,9 +9483,9 @@ pub fn StickersChanged.encode(msg: StickersChanged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StickersChanged.decode(data: [u8], opts: proto.Options) -> StickersChanged fails { proto.Error } {
+pub fn StickersChanged.decode(data: [u8], options: proto.Options) -> StickersChanged fails { proto.Error } {
     let msg = StickersChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StickersChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -9518,9 +9518,9 @@ pub fn TextContent.encode(msg: TextContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn TextContent.decode(data: [u8], opts: proto.Options) -> TextContent fails { proto.Error } {
+pub fn TextContent.decode(data: [u8], options: proto.Options) -> TextContent fails { proto.Error } {
     let msg = TextContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     TextContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9577,9 +9577,9 @@ pub fn LinkPreview.encode(msg: LinkPreview) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn LinkPreview.decode(data: [u8], opts: proto.Options) -> LinkPreview fails { proto.Error } {
+pub fn LinkPreview.decode(data: [u8], options: proto.Options) -> LinkPreview fails { proto.Error } {
     let msg = LinkPreview {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     LinkPreview.merge_reader(move msg, mut r, data)?
 }
 
@@ -9616,9 +9616,9 @@ pub fn GetLinkPreviewRequest.encode(msg: GetLinkPreviewRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetLinkPreviewRequest.decode(data: [u8], opts: proto.Options) -> GetLinkPreviewRequest fails { proto.Error } {
+pub fn GetLinkPreviewRequest.decode(data: [u8], options: proto.Options) -> GetLinkPreviewRequest fails { proto.Error } {
     let msg = GetLinkPreviewRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetLinkPreviewRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -9650,9 +9650,9 @@ pub fn GetLinkPreviewResponse.encode(msg: GetLinkPreviewResponse) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn GetLinkPreviewResponse.decode(data: [u8], opts: proto.Options) -> GetLinkPreviewResponse fails { proto.Error } {
+pub fn GetLinkPreviewResponse.decode(data: [u8], options: proto.Options) -> GetLinkPreviewResponse fails { proto.Error } {
     let msg = GetLinkPreviewResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetLinkPreviewResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -9728,9 +9728,9 @@ pub fn ImageContent.encode(msg: ImageContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ImageContent.decode(data: [u8], opts: proto.Options) -> ImageContent fails { proto.Error } {
+pub fn ImageContent.decode(data: [u8], options: proto.Options) -> ImageContent fails { proto.Error } {
     let msg = ImageContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ImageContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9799,9 +9799,9 @@ pub fn AttachmentContent.encode(msg: AttachmentContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn AttachmentContent.decode(data: [u8], opts: proto.Options) -> AttachmentContent fails { proto.Error } {
+pub fn AttachmentContent.decode(data: [u8], options: proto.Options) -> AttachmentContent fails { proto.Error } {
     let msg = AttachmentContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     AttachmentContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9846,9 +9846,9 @@ pub fn ContactContent.encode(msg: ContactContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ContactContent.decode(data: [u8], opts: proto.Options) -> ContactContent fails { proto.Error } {
+pub fn ContactContent.decode(data: [u8], options: proto.Options) -> ContactContent fails { proto.Error } {
     let msg = ContactContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ContactContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9881,9 +9881,9 @@ pub fn ContactsContent.encode(msg: ContactsContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ContactsContent.decode(data: [u8], opts: proto.Options) -> ContactsContent fails { proto.Error } {
+pub fn ContactsContent.decode(data: [u8], options: proto.Options) -> ContactsContent fails { proto.Error } {
     let msg = ContactsContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ContactsContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9930,9 +9930,9 @@ pub fn LocationContent.encode(msg: LocationContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn LocationContent.decode(data: [u8], opts: proto.Options) -> LocationContent fails { proto.Error } {
+pub fn LocationContent.decode(data: [u8], options: proto.Options) -> LocationContent fails { proto.Error } {
     let msg = LocationContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     LocationContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -9971,9 +9971,9 @@ pub fn UnsupportedContent.encode(msg: UnsupportedContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn UnsupportedContent.decode(data: [u8], opts: proto.Options) -> UnsupportedContent fails { proto.Error } {
+pub fn UnsupportedContent.decode(data: [u8], options: proto.Options) -> UnsupportedContent fails { proto.Error } {
     let msg = UnsupportedContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     UnsupportedContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -10012,9 +10012,9 @@ pub fn PollOption.encode(msg: PollOption) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PollOption.decode(data: [u8], opts: proto.Options) -> PollOption fails { proto.Error } {
+pub fn PollOption.decode(data: [u8], options: proto.Options) -> PollOption fails { proto.Error } {
     let msg = PollOption {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PollOption.merge_reader(move msg, mut r, data)?
 }
 
@@ -10060,9 +10060,9 @@ pub fn PollVoter.encode(msg: PollVoter) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PollVoter.decode(data: [u8], opts: proto.Options) -> PollVoter fails { proto.Error } {
+pub fn PollVoter.decode(data: [u8], options: proto.Options) -> PollVoter fails { proto.Error } {
     let msg = PollVoter {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PollVoter.merge_reader(move msg, mut r, data)?
 }
 
@@ -10103,9 +10103,9 @@ pub fn PollContent.encode(msg: PollContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PollContent.decode(data: [u8], opts: proto.Options) -> PollContent fails { proto.Error } {
+pub fn PollContent.decode(data: [u8], options: proto.Options) -> PollContent fails { proto.Error } {
     let msg = PollContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PollContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -10157,9 +10157,9 @@ pub fn InteractiveOption.encode(msg: InteractiveOption) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn InteractiveOption.decode(data: [u8], opts: proto.Options) -> InteractiveOption fails { proto.Error } {
+pub fn InteractiveOption.decode(data: [u8], options: proto.Options) -> InteractiveOption fails { proto.Error } {
     let msg = InteractiveOption {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     InteractiveOption.merge_reader(move msg, mut r, data)?
 }
 
@@ -10205,9 +10205,9 @@ pub fn InteractiveContent.encode(msg: InteractiveContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn InteractiveContent.decode(data: [u8], opts: proto.Options) -> InteractiveContent fails { proto.Error } {
+pub fn InteractiveContent.decode(data: [u8], options: proto.Options) -> InteractiveContent fails { proto.Error } {
     let msg = InteractiveContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     InteractiveContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -10250,9 +10250,9 @@ pub fn BotContent.encode(msg: BotContent) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn BotContent.decode(data: [u8], opts: proto.Options) -> BotContent fails { proto.Error } {
+pub fn BotContent.decode(data: [u8], options: proto.Options) -> BotContent fails { proto.Error } {
     let msg = BotContent {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     BotContent.merge_reader(move msg, mut r, data)?
 }
 
@@ -10296,9 +10296,9 @@ pub fn BotPicture.encode(msg: BotPicture) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn BotPicture.decode(data: [u8], opts: proto.Options) -> BotPicture fails { proto.Error } {
+pub fn BotPicture.decode(data: [u8], options: proto.Options) -> BotPicture fails { proto.Error } {
     let msg = BotPicture {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     BotPicture.merge_reader(move msg, mut r, data)?
 }
 
@@ -10335,9 +10335,9 @@ pub fn ConnectionChanged.encode(msg: ConnectionChanged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ConnectionChanged.decode(data: [u8], opts: proto.Options) -> ConnectionChanged fails { proto.Error } {
+pub fn ConnectionChanged.decode(data: [u8], options: proto.Options) -> ConnectionChanged fails { proto.Error } {
     let msg = ConnectionChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ConnectionChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -10372,9 +10372,9 @@ pub fn PairingQr.encode(msg: PairingQr) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn PairingQr.decode(data: [u8], opts: proto.Options) -> PairingQr fails { proto.Error } {
+pub fn PairingQr.decode(data: [u8], options: proto.Options) -> PairingQr fails { proto.Error } {
     let msg = PairingQr {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     PairingQr.merge_reader(move msg, mut r, data)?
 }
 
@@ -10427,9 +10427,9 @@ pub fn SyncStatus.encode(msg: SyncStatus) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SyncStatus.decode(data: [u8], opts: proto.Options) -> SyncStatus fails { proto.Error } {
+pub fn SyncStatus.decode(data: [u8], options: proto.Options) -> SyncStatus fails { proto.Error } {
     let msg = SyncStatus {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SyncStatus.merge_reader(move msg, mut r, data)?
 }
 
@@ -10471,9 +10471,9 @@ pub fn SyncStatusChanged.encode(msg: SyncStatusChanged) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SyncStatusChanged.decode(data: [u8], opts: proto.Options) -> SyncStatusChanged fails { proto.Error } {
+pub fn SyncStatusChanged.decode(data: [u8], options: proto.Options) -> SyncStatusChanged fails { proto.Error } {
     let msg = SyncStatusChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SyncStatusChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -10541,9 +10541,9 @@ pub fn HistoryCoverage.encode(msg: HistoryCoverage) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn HistoryCoverage.decode(data: [u8], opts: proto.Options) -> HistoryCoverage fails { proto.Error } {
+pub fn HistoryCoverage.decode(data: [u8], options: proto.Options) -> HistoryCoverage fails { proto.Error } {
     let msg = HistoryCoverage {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     HistoryCoverage.merge_reader(move msg, mut r, data)?
 }
 
@@ -10586,9 +10586,9 @@ pub fn RequestOlderHistoryRequest.encode(msg: RequestOlderHistoryRequest) -> std
     w.finish()
 }
 
-pub fn RequestOlderHistoryRequest.decode(data: [u8], opts: proto.Options) -> RequestOlderHistoryRequest fails { proto.Error } {
+pub fn RequestOlderHistoryRequest.decode(data: [u8], options: proto.Options) -> RequestOlderHistoryRequest fails { proto.Error } {
     let msg = RequestOlderHistoryRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RequestOlderHistoryRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -10620,9 +10620,9 @@ pub fn RequestOlderHistoryResponse.encode(msg: RequestOlderHistoryResponse) -> s
     w.finish()
 }
 
-pub fn RequestOlderHistoryResponse.decode(data: [u8], opts: proto.Options) -> RequestOlderHistoryResponse fails { proto.Error } {
+pub fn RequestOlderHistoryResponse.decode(data: [u8], options: proto.Options) -> RequestOlderHistoryResponse fails { proto.Error } {
     let msg = RequestOlderHistoryResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RequestOlderHistoryResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -10668,9 +10668,9 @@ pub fn GetChatHistoryCoverageRequest.encode(msg: GetChatHistoryCoverageRequest) 
     w.finish()
 }
 
-pub fn GetChatHistoryCoverageRequest.decode(data: [u8], opts: proto.Options) -> GetChatHistoryCoverageRequest fails { proto.Error } {
+pub fn GetChatHistoryCoverageRequest.decode(data: [u8], options: proto.Options) -> GetChatHistoryCoverageRequest fails { proto.Error } {
     let msg = GetChatHistoryCoverageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatHistoryCoverageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -10702,9 +10702,9 @@ pub fn GetChatHistoryCoverageResponse.encode(msg: GetChatHistoryCoverageResponse
     w.finish()
 }
 
-pub fn GetChatHistoryCoverageResponse.decode(data: [u8], opts: proto.Options) -> GetChatHistoryCoverageResponse fails { proto.Error } {
+pub fn GetChatHistoryCoverageResponse.decode(data: [u8], options: proto.Options) -> GetChatHistoryCoverageResponse fails { proto.Error } {
     let msg = GetChatHistoryCoverageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetChatHistoryCoverageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -10748,9 +10748,9 @@ pub fn GetHistoryOverviewRequest.encode(msg: GetHistoryOverviewRequest) -> std.V
     w.finish()
 }
 
-pub fn GetHistoryOverviewRequest.decode(data: [u8], opts: proto.Options) -> GetHistoryOverviewRequest fails { proto.Error } {
+pub fn GetHistoryOverviewRequest.decode(data: [u8], options: proto.Options) -> GetHistoryOverviewRequest fails { proto.Error } {
     let msg = GetHistoryOverviewRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetHistoryOverviewRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -10789,9 +10789,9 @@ pub fn HistoryOverview.encode(msg: HistoryOverview) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn HistoryOverview.decode(data: [u8], opts: proto.Options) -> HistoryOverview fails { proto.Error } {
+pub fn HistoryOverview.decode(data: [u8], options: proto.Options) -> HistoryOverview fails { proto.Error } {
     let msg = HistoryOverview {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     HistoryOverview.merge_reader(move msg, mut r, data)?
 }
 
@@ -10827,9 +10827,9 @@ pub fn GetHistoryOverviewResponse.encode(msg: GetHistoryOverviewResponse) -> std
     w.finish()
 }
 
-pub fn GetHistoryOverviewResponse.decode(data: [u8], opts: proto.Options) -> GetHistoryOverviewResponse fails { proto.Error } {
+pub fn GetHistoryOverviewResponse.decode(data: [u8], options: proto.Options) -> GetHistoryOverviewResponse fails { proto.Error } {
     let msg = GetHistoryOverviewResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetHistoryOverviewResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -10875,9 +10875,9 @@ pub fn HistoryCoverageChanged.encode(msg: HistoryCoverageChanged) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn HistoryCoverageChanged.decode(data: [u8], opts: proto.Options) -> HistoryCoverageChanged fails { proto.Error } {
+pub fn HistoryCoverageChanged.decode(data: [u8], options: proto.Options) -> HistoryCoverageChanged fails { proto.Error } {
     let msg = HistoryCoverageChanged {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     HistoryCoverageChanged.merge_reader(move msg, mut r, data)?
 }
 
@@ -10937,9 +10937,9 @@ pub fn IntegrityStatus.encode(msg: IntegrityStatus) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn IntegrityStatus.decode(data: [u8], opts: proto.Options) -> IntegrityStatus fails { proto.Error } {
+pub fn IntegrityStatus.decode(data: [u8], options: proto.Options) -> IntegrityStatus fails { proto.Error } {
     let msg = IntegrityStatus {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     IntegrityStatus.merge_reader(move msg, mut r, data)?
 }
 
@@ -10976,9 +10976,9 @@ pub fn GetIntegrityStatusRequest.encode(msg: GetIntegrityStatusRequest) -> std.V
     w.finish()
 }
 
-pub fn GetIntegrityStatusRequest.decode(data: [u8], opts: proto.Options) -> GetIntegrityStatusRequest fails { proto.Error } {
+pub fn GetIntegrityStatusRequest.decode(data: [u8], options: proto.Options) -> GetIntegrityStatusRequest fails { proto.Error } {
     let msg = GetIntegrityStatusRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetIntegrityStatusRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11009,9 +11009,9 @@ pub fn GetIntegrityStatusResponse.encode(msg: GetIntegrityStatusResponse) -> std
     w.finish()
 }
 
-pub fn GetIntegrityStatusResponse.decode(data: [u8], opts: proto.Options) -> GetIntegrityStatusResponse fails { proto.Error } {
+pub fn GetIntegrityStatusResponse.decode(data: [u8], options: proto.Options) -> GetIntegrityStatusResponse fails { proto.Error } {
     let msg = GetIntegrityStatusResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetIntegrityStatusResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11055,9 +11055,9 @@ pub fn RepairLocalCacheRequest.encode(msg: RepairLocalCacheRequest) -> std.Vec<u
     w.finish()
 }
 
-pub fn RepairLocalCacheRequest.decode(data: [u8], opts: proto.Options) -> RepairLocalCacheRequest fails { proto.Error } {
+pub fn RepairLocalCacheRequest.decode(data: [u8], options: proto.Options) -> RepairLocalCacheRequest fails { proto.Error } {
     let msg = RepairLocalCacheRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RepairLocalCacheRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11088,9 +11088,9 @@ pub fn RepairLocalCacheResponse.encode(msg: RepairLocalCacheResponse) -> std.Vec
     w.finish()
 }
 
-pub fn RepairLocalCacheResponse.decode(data: [u8], opts: proto.Options) -> RepairLocalCacheResponse fails { proto.Error } {
+pub fn RepairLocalCacheResponse.decode(data: [u8], options: proto.Options) -> RepairLocalCacheResponse fails { proto.Error } {
     let msg = RepairLocalCacheResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     RepairLocalCacheResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11134,9 +11134,9 @@ pub fn StorageUsageRequest.encode(msg: StorageUsageRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StorageUsageRequest.decode(data: [u8], opts: proto.Options) -> StorageUsageRequest fails { proto.Error } {
+pub fn StorageUsageRequest.decode(data: [u8], options: proto.Options) -> StorageUsageRequest fails { proto.Error } {
     let msg = StorageUsageRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StorageUsageRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11171,9 +11171,9 @@ pub fn StorageBucket.encode(msg: StorageBucket) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StorageBucket.decode(data: [u8], opts: proto.Options) -> StorageBucket fails { proto.Error } {
+pub fn StorageBucket.decode(data: [u8], options: proto.Options) -> StorageBucket fails { proto.Error } {
     let msg = StorageBucket {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StorageBucket.merge_reader(move msg, mut r, data)?
 }
 
@@ -11213,9 +11213,9 @@ pub fn StorageUsageResponse.encode(msg: StorageUsageResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StorageUsageResponse.decode(data: [u8], opts: proto.Options) -> StorageUsageResponse fails { proto.Error } {
+pub fn StorageUsageResponse.decode(data: [u8], options: proto.Options) -> StorageUsageResponse fails { proto.Error } {
     let msg = StorageUsageResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StorageUsageResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11253,9 +11253,9 @@ pub fn ClearMediaCacheRequest.encode(msg: ClearMediaCacheRequest) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn ClearMediaCacheRequest.decode(data: [u8], opts: proto.Options) -> ClearMediaCacheRequest fails { proto.Error } {
+pub fn ClearMediaCacheRequest.decode(data: [u8], options: proto.Options) -> ClearMediaCacheRequest fails { proto.Error } {
     let msg = ClearMediaCacheRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ClearMediaCacheRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11290,9 +11290,9 @@ pub fn ClearMediaCacheResponse.encode(msg: ClearMediaCacheResponse) -> std.Vec<u
     w.finish()
 }
 
-pub fn ClearMediaCacheResponse.decode(data: [u8], opts: proto.Options) -> ClearMediaCacheResponse fails { proto.Error } {
+pub fn ClearMediaCacheResponse.decode(data: [u8], options: proto.Options) -> ClearMediaCacheResponse fails { proto.Error } {
     let msg = ClearMediaCacheResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ClearMediaCacheResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11344,9 +11344,9 @@ pub fn SyncProgress.encode(msg: SyncProgress) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SyncProgress.decode(data: [u8], opts: proto.Options) -> SyncProgress fails { proto.Error } {
+pub fn SyncProgress.decode(data: [u8], options: proto.Options) -> SyncProgress fails { proto.Error } {
     let msg = SyncProgress {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SyncProgress.merge_reader(move msg, mut r, data)?
 }
 
@@ -11380,9 +11380,9 @@ pub fn ChatUpserted.encode(msg: ChatUpserted) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ChatUpserted.decode(data: [u8], opts: proto.Options) -> ChatUpserted fails { proto.Error } {
+pub fn ChatUpserted.decode(data: [u8], options: proto.Options) -> ChatUpserted fails { proto.Error } {
     let msg = ChatUpserted {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ChatUpserted.merge_reader(move msg, mut r, data)?
 }
 
@@ -11428,9 +11428,9 @@ pub fn MessageUpserted.encode(msg: MessageUpserted) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn MessageUpserted.decode(data: [u8], opts: proto.Options) -> MessageUpserted fails { proto.Error } {
+pub fn MessageUpserted.decode(data: [u8], options: proto.Options) -> MessageUpserted fails { proto.Error } {
     let msg = MessageUpserted {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     MessageUpserted.merge_reader(move msg, mut r, data)?
 }
 
@@ -11482,9 +11482,9 @@ pub fn ReceiptUpdated.encode(msg: ReceiptUpdated) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ReceiptUpdated.decode(data: [u8], opts: proto.Options) -> ReceiptUpdated fails { proto.Error } {
+pub fn ReceiptUpdated.decode(data: [u8], options: proto.Options) -> ReceiptUpdated fails { proto.Error } {
     let msg = ReceiptUpdated {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ReceiptUpdated.merge_reader(move msg, mut r, data)?
 }
 
@@ -11523,9 +11523,9 @@ pub fn BackendProblem.encode(msg: BackendProblem) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn BackendProblem.decode(data: [u8], opts: proto.Options) -> BackendProblem fails { proto.Error } {
+pub fn BackendProblem.decode(data: [u8], options: proto.Options) -> BackendProblem fails { proto.Error } {
     let msg = BackendProblem {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     BackendProblem.merge_reader(move msg, mut r, data)?
 }
 
@@ -11567,9 +11567,9 @@ pub fn SendStickerRequest.encode(msg: SendStickerRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendStickerRequest.decode(data: [u8], opts: proto.Options) -> SendStickerRequest fails { proto.Error } {
+pub fn SendStickerRequest.decode(data: [u8], options: proto.Options) -> SendStickerRequest fails { proto.Error } {
     let msg = SendStickerRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendStickerRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11605,9 +11605,9 @@ pub fn SendStickerResponse.encode(msg: SendStickerResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendStickerResponse.decode(data: [u8], opts: proto.Options) -> SendStickerResponse fails { proto.Error } {
+pub fn SendStickerResponse.decode(data: [u8], options: proto.Options) -> SendStickerResponse fails { proto.Error } {
     let msg = SendStickerResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendStickerResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11651,9 +11651,9 @@ pub fn ListStickersRequest.encode(msg: ListStickersRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListStickersRequest.decode(data: [u8], opts: proto.Options) -> ListStickersRequest fails { proto.Error } {
+pub fn ListStickersRequest.decode(data: [u8], options: proto.Options) -> ListStickersRequest fails { proto.Error } {
     let msg = ListStickersRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListStickersRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11702,9 +11702,9 @@ pub fn Sticker.encode(msg: Sticker) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn Sticker.decode(data: [u8], opts: proto.Options) -> Sticker fails { proto.Error } {
+pub fn Sticker.decode(data: [u8], options: proto.Options) -> Sticker fails { proto.Error } {
     let msg = Sticker {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     Sticker.merge_reader(move msg, mut r, data)?
 }
 
@@ -11749,9 +11749,9 @@ pub fn StickerPack.encode(msg: StickerPack) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn StickerPack.decode(data: [u8], opts: proto.Options) -> StickerPack fails { proto.Error } {
+pub fn StickerPack.decode(data: [u8], options: proto.Options) -> StickerPack fails { proto.Error } {
     let msg = StickerPack {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     StickerPack.merge_reader(move msg, mut r, data)?
 }
 
@@ -11790,9 +11790,9 @@ pub fn ListStickersResponse.encode(msg: ListStickersResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListStickersResponse.decode(data: [u8], opts: proto.Options) -> ListStickersResponse fails { proto.Error } {
+pub fn ListStickersResponse.decode(data: [u8], options: proto.Options) -> ListStickersResponse fails { proto.Error } {
     let msg = ListStickersResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListStickersResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11837,9 +11837,9 @@ pub fn SendStickerFromLibraryRequest.encode(msg: SendStickerFromLibraryRequest) 
     w.finish()
 }
 
-pub fn SendStickerFromLibraryRequest.decode(data: [u8], opts: proto.Options) -> SendStickerFromLibraryRequest fails { proto.Error } {
+pub fn SendStickerFromLibraryRequest.decode(data: [u8], options: proto.Options) -> SendStickerFromLibraryRequest fails { proto.Error } {
     let msg = SendStickerFromLibraryRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendStickerFromLibraryRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11875,9 +11875,9 @@ pub fn SendStickerFromLibraryResponse.encode(msg: SendStickerFromLibraryResponse
     w.finish()
 }
 
-pub fn SendStickerFromLibraryResponse.decode(data: [u8], opts: proto.Options) -> SendStickerFromLibraryResponse fails { proto.Error } {
+pub fn SendStickerFromLibraryResponse.decode(data: [u8], options: proto.Options) -> SendStickerFromLibraryResponse fails { proto.Error } {
     let msg = SendStickerFromLibraryResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendStickerFromLibraryResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -11925,9 +11925,9 @@ pub fn GetMessageAttachmentRequest.encode(msg: GetMessageAttachmentRequest) -> s
     w.finish()
 }
 
-pub fn GetMessageAttachmentRequest.decode(data: [u8], opts: proto.Options) -> GetMessageAttachmentRequest fails { proto.Error } {
+pub fn GetMessageAttachmentRequest.decode(data: [u8], options: proto.Options) -> GetMessageAttachmentRequest fails { proto.Error } {
     let msg = GetMessageAttachmentRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageAttachmentRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -11964,9 +11964,9 @@ pub fn GetMessageAttachmentResponse.encode(msg: GetMessageAttachmentResponse) ->
     w.finish()
 }
 
-pub fn GetMessageAttachmentResponse.decode(data: [u8], opts: proto.Options) -> GetMessageAttachmentResponse fails { proto.Error } {
+pub fn GetMessageAttachmentResponse.decode(data: [u8], options: proto.Options) -> GetMessageAttachmentResponse fails { proto.Error } {
     let msg = GetMessageAttachmentResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetMessageAttachmentResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12016,9 +12016,9 @@ pub fn SendAttachmentRequest.encode(msg: SendAttachmentRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn SendAttachmentRequest.decode(data: [u8], opts: proto.Options) -> SendAttachmentRequest fails { proto.Error } {
+pub fn SendAttachmentRequest.decode(data: [u8], options: proto.Options) -> SendAttachmentRequest fails { proto.Error } {
     let msg = SendAttachmentRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendAttachmentRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12058,9 +12058,9 @@ pub fn SendAttachmentResponse.encode(msg: SendAttachmentResponse) -> std.Vec<u8>
     w.finish()
 }
 
-pub fn SendAttachmentResponse.decode(data: [u8], opts: proto.Options) -> SendAttachmentResponse fails { proto.Error } {
+pub fn SendAttachmentResponse.decode(data: [u8], options: proto.Options) -> SendAttachmentResponse fails { proto.Error } {
     let msg = SendAttachmentResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     SendAttachmentResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12108,9 +12108,9 @@ pub fn CallPlaceRequest.encode(msg: CallPlaceRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallPlaceRequest.decode(data: [u8], opts: proto.Options) -> CallPlaceRequest fails { proto.Error } {
+pub fn CallPlaceRequest.decode(data: [u8], options: proto.Options) -> CallPlaceRequest fails { proto.Error } {
     let msg = CallPlaceRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallPlaceRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12143,9 +12143,9 @@ pub fn CallPlaceResponse.encode(msg: CallPlaceResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallPlaceResponse.decode(data: [u8], opts: proto.Options) -> CallPlaceResponse fails { proto.Error } {
+pub fn CallPlaceResponse.decode(data: [u8], options: proto.Options) -> CallPlaceResponse fails { proto.Error } {
     let msg = CallPlaceResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallPlaceResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12179,9 +12179,9 @@ pub fn CallAcceptRequest.encode(msg: CallAcceptRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallAcceptRequest.decode(data: [u8], opts: proto.Options) -> CallAcceptRequest fails { proto.Error } {
+pub fn CallAcceptRequest.decode(data: [u8], options: proto.Options) -> CallAcceptRequest fails { proto.Error } {
     let msg = CallAcceptRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallAcceptRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12212,9 +12212,9 @@ pub fn CallAcceptResponse.encode(msg: CallAcceptResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallAcceptResponse.decode(data: [u8], opts: proto.Options) -> CallAcceptResponse fails { proto.Error } {
+pub fn CallAcceptResponse.decode(data: [u8], options: proto.Options) -> CallAcceptResponse fails { proto.Error } {
     let msg = CallAcceptResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallAcceptResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12245,9 +12245,9 @@ pub fn CallRejectRequest.encode(msg: CallRejectRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallRejectRequest.decode(data: [u8], opts: proto.Options) -> CallRejectRequest fails { proto.Error } {
+pub fn CallRejectRequest.decode(data: [u8], options: proto.Options) -> CallRejectRequest fails { proto.Error } {
     let msg = CallRejectRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallRejectRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12277,9 +12277,9 @@ pub fn CallRejectResponse.encode(msg: CallRejectResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallRejectResponse.decode(data: [u8], opts: proto.Options) -> CallRejectResponse fails { proto.Error } {
+pub fn CallRejectResponse.decode(data: [u8], options: proto.Options) -> CallRejectResponse fails { proto.Error } {
     let msg = CallRejectResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallRejectResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12310,9 +12310,9 @@ pub fn CallHangupRequest.encode(msg: CallHangupRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallHangupRequest.decode(data: [u8], opts: proto.Options) -> CallHangupRequest fails { proto.Error } {
+pub fn CallHangupRequest.decode(data: [u8], options: proto.Options) -> CallHangupRequest fails { proto.Error } {
     let msg = CallHangupRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallHangupRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12342,9 +12342,9 @@ pub fn CallHangupResponse.encode(msg: CallHangupResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallHangupResponse.decode(data: [u8], opts: proto.Options) -> CallHangupResponse fails { proto.Error } {
+pub fn CallHangupResponse.decode(data: [u8], options: proto.Options) -> CallHangupResponse fails { proto.Error } {
     let msg = CallHangupResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallHangupResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12377,9 +12377,9 @@ pub fn CallMuteRequest.encode(msg: CallMuteRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallMuteRequest.decode(data: [u8], opts: proto.Options) -> CallMuteRequest fails { proto.Error } {
+pub fn CallMuteRequest.decode(data: [u8], options: proto.Options) -> CallMuteRequest fails { proto.Error } {
     let msg = CallMuteRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallMuteRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12410,9 +12410,9 @@ pub fn CallMuteResponse.encode(msg: CallMuteResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallMuteResponse.decode(data: [u8], opts: proto.Options) -> CallMuteResponse fails { proto.Error } {
+pub fn CallMuteResponse.decode(data: [u8], options: proto.Options) -> CallMuteResponse fails { proto.Error } {
     let msg = CallMuteResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallMuteResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12445,9 +12445,9 @@ pub fn CallAudioRequest.encode(msg: CallAudioRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallAudioRequest.decode(data: [u8], opts: proto.Options) -> CallAudioRequest fails { proto.Error } {
+pub fn CallAudioRequest.decode(data: [u8], options: proto.Options) -> CallAudioRequest fails { proto.Error } {
     let msg = CallAudioRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallAudioRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12478,9 +12478,9 @@ pub fn CallAudioResponse.encode(msg: CallAudioResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallAudioResponse.decode(data: [u8], opts: proto.Options) -> CallAudioResponse fails { proto.Error } {
+pub fn CallAudioResponse.decode(data: [u8], options: proto.Options) -> CallAudioResponse fails { proto.Error } {
     let msg = CallAudioResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallAudioResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12513,9 +12513,9 @@ pub fn CallVideoRequest.encode(msg: CallVideoRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallVideoRequest.decode(data: [u8], opts: proto.Options) -> CallVideoRequest fails { proto.Error } {
+pub fn CallVideoRequest.decode(data: [u8], options: proto.Options) -> CallVideoRequest fails { proto.Error } {
     let msg = CallVideoRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallVideoRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12546,9 +12546,9 @@ pub fn CallVideoResponse.encode(msg: CallVideoResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallVideoResponse.decode(data: [u8], opts: proto.Options) -> CallVideoResponse fails { proto.Error } {
+pub fn CallVideoResponse.decode(data: [u8], options: proto.Options) -> CallVideoResponse fails { proto.Error } {
     let msg = CallVideoResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallVideoResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12583,9 +12583,9 @@ pub fn CallOffer.encode(msg: CallOffer) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallOffer.decode(data: [u8], opts: proto.Options) -> CallOffer fails { proto.Error } {
+pub fn CallOffer.decode(data: [u8], options: proto.Options) -> CallOffer fails { proto.Error } {
     let msg = CallOffer {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallOffer.merge_reader(move msg, mut r, data)?
 }
 
@@ -12625,9 +12625,9 @@ pub fn CallUpdate.encode(msg: CallUpdate) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallUpdate.decode(data: [u8], opts: proto.Options) -> CallUpdate fails { proto.Error } {
+pub fn CallUpdate.decode(data: [u8], options: proto.Options) -> CallUpdate fails { proto.Error } {
     let msg = CallUpdate {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallUpdate.merge_reader(move msg, mut r, data)?
 }
 
@@ -12664,9 +12664,9 @@ pub fn CallEnded.encode(msg: CallEnded) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallEnded.decode(data: [u8], opts: proto.Options) -> CallEnded fails { proto.Error } {
+pub fn CallEnded.decode(data: [u8], options: proto.Options) -> CallEnded fails { proto.Error } {
     let msg = CallEnded {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallEnded.merge_reader(move msg, mut r, data)?
 }
 
@@ -12701,9 +12701,9 @@ pub fn CallAudio.encode(msg: CallAudio) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallAudio.decode(data: [u8], opts: proto.Options) -> CallAudio fails { proto.Error } {
+pub fn CallAudio.decode(data: [u8], options: proto.Options) -> CallAudio fails { proto.Error } {
     let msg = CallAudio {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallAudio.merge_reader(move msg, mut r, data)?
 }
 
@@ -12740,9 +12740,9 @@ pub fn CallVideo.encode(msg: CallVideo) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn CallVideo.decode(data: [u8], opts: proto.Options) -> CallVideo fails { proto.Error } {
+pub fn CallVideo.decode(data: [u8], options: proto.Options) -> CallVideo fails { proto.Error } {
     let msg = CallVideo {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     CallVideo.merge_reader(move msg, mut r, data)?
 }
 
@@ -12780,9 +12780,9 @@ pub fn ListChatMediaRequest.encode(msg: ListChatMediaRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListChatMediaRequest.decode(data: [u8], opts: proto.Options) -> ListChatMediaRequest fails { proto.Error } {
+pub fn ListChatMediaRequest.decode(data: [u8], options: proto.Options) -> ListChatMediaRequest fails { proto.Error } {
     let msg = ListChatMediaRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListChatMediaRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12822,9 +12822,9 @@ pub fn ListChatMediaResponse.encode(msg: ListChatMediaResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ListChatMediaResponse.decode(data: [u8], opts: proto.Options) -> ListChatMediaResponse fails { proto.Error } {
+pub fn ListChatMediaResponse.decode(data: [u8], options: proto.Options) -> ListChatMediaResponse fails { proto.Error } {
     let msg = ListChatMediaResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ListChatMediaResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12868,9 +12868,9 @@ pub fn ClearChatRequest.encode(msg: ClearChatRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ClearChatRequest.decode(data: [u8], opts: proto.Options) -> ClearChatRequest fails { proto.Error } {
+pub fn ClearChatRequest.decode(data: [u8], options: proto.Options) -> ClearChatRequest fails { proto.Error } {
     let msg = ClearChatRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ClearChatRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12904,9 +12904,9 @@ pub fn ClearChatResponse.encode(msg: ClearChatResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ClearChatResponse.decode(data: [u8], opts: proto.Options) -> ClearChatResponse fails { proto.Error } {
+pub fn ClearChatResponse.decode(data: [u8], options: proto.Options) -> ClearChatResponse fails { proto.Error } {
     let msg = ClearChatResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ClearChatResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -12954,9 +12954,9 @@ pub fn DeleteChatRequest.encode(msg: DeleteChatRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DeleteChatRequest.decode(data: [u8], opts: proto.Options) -> DeleteChatRequest fails { proto.Error } {
+pub fn DeleteChatRequest.decode(data: [u8], options: proto.Options) -> DeleteChatRequest fails { proto.Error } {
     let msg = DeleteChatRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DeleteChatRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -12989,9 +12989,9 @@ pub fn DeleteChatResponse.encode(msg: DeleteChatResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn DeleteChatResponse.decode(data: [u8], opts: proto.Options) -> DeleteChatResponse fails { proto.Error } {
+pub fn DeleteChatResponse.decode(data: [u8], options: proto.Options) -> DeleteChatResponse fails { proto.Error } {
     let msg = DeleteChatResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     DeleteChatResponse.merge_reader(move msg, mut r, data)?
 }
 
@@ -13023,9 +13023,9 @@ pub fn ChatDeleted.encode(msg: ChatDeleted) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn ChatDeleted.decode(data: [u8], opts: proto.Options) -> ChatDeleted fails { proto.Error } {
+pub fn ChatDeleted.decode(data: [u8], options: proto.Options) -> ChatDeleted fails { proto.Error } {
     let msg = ChatDeleted {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     ChatDeleted.merge_reader(move msg, mut r, data)?
 }
 
@@ -13059,9 +13059,9 @@ pub fn GetBotPictureRequest.encode(msg: GetBotPictureRequest) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetBotPictureRequest.decode(data: [u8], opts: proto.Options) -> GetBotPictureRequest fails { proto.Error } {
+pub fn GetBotPictureRequest.decode(data: [u8], options: proto.Options) -> GetBotPictureRequest fails { proto.Error } {
     let msg = GetBotPictureRequest {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetBotPictureRequest.merge_reader(move msg, mut r, data)?
 }
 
@@ -13096,9 +13096,9 @@ pub fn GetBotPictureResponse.encode(msg: GetBotPictureResponse) -> std.Vec<u8> {
     w.finish()
 }
 
-pub fn GetBotPictureResponse.decode(data: [u8], opts: proto.Options) -> GetBotPictureResponse fails { proto.Error } {
+pub fn GetBotPictureResponse.decode(data: [u8], options: proto.Options) -> GetBotPictureResponse fails { proto.Error } {
     let msg = GetBotPictureResponse {}
-    let r = proto.Reader.new(data, opts)?
+    let r = proto.Reader.new(data, options)?
     GetBotPictureResponse.merge_reader(move msg, mut r, data)?
 }
 

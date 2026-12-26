@@ -37,6 +37,9 @@ test "gif_tray: constants, url encoding and search urls match the oracle" {
     assert wf.app.gif_tray.url_encode("AZaz09-_.~") == "AZaz09-_.~"
     assert wf.app.gif_tray.url_encode("a/b?c&d=e") == "a%2Fb%3Fc%26d%3De"
     assert wf.app.gif_tray.url_encode("café") == "caf%C3%A9"
+    assert wf.app.gif_tray.url_encode("😀") == "%F0%9F%98%80"
+    assert wf.app.gif_tray.url_encode("a ñ\t") == "a%20%C3%B1%09"
+    assert wf.app.gif_tray.url_encode("\u{7f}") == "%7F"
     assert wf.app.gif_tray.url_encode("") == ""
 
     assert wf.app.gif_tray.search_url("") == wf.app.gif_tray.TRENDING_URL
@@ -48,7 +51,10 @@ test "gif_tray: constants, url encoding and search urls match the oracle" {
 
 test "gif_tray: cache names, labels and attachment kind" {
     assert wf.app.gif_tray.safe_gif_id("abc-123_x!@#") == "abc-123_x"
+    assert wf.app.gif_tray.safe_gif_id("éñ😀-ABC_123") == "-ABC_123"
+    assert wf.app.gif_tray.safe_gif_id("áéíóú 你好") == ""
     assert wf.app.gif_tray.cache_gif_name("id 1") == "id1.gif"
+    assert wf.app.gif_tray.cache_gif_name("é😀-gif") == "-gif.gif"
     assert wf.app.gif_tray.is_mp4_media("https://x/a.mp4") == true
     assert wf.app.gif_tray.is_mp4_media("https://x/a.gif") == false
     assert wf.app.gif_tray.sendable_gif_file_name("id 1", "https://x/a.mp4") == "id1-full.mp4"

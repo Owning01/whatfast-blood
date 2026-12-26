@@ -680,7 +680,7 @@ test "settings_panel: smoke draw of every section, theme and open dropdown" {
         }
         assert wf.app.settings_panel.open_section_is(section_state, sections[i])
         let view = ui.View.new<wf.app.settings_panel.SettingsMsg>(4096u64, wf.app.settings_panel.PANEL_WIDTH, wf.app.settings_panel.PANEL_HEIGHT)
-        wf.app.settings_panel.draw(section_state, catalog.clone(), mut view)
+        wf.app.settings_panel.draw(section_state, catalog, mut view)
         assert view.node_count() > 30u64
     }
 
@@ -1241,7 +1241,7 @@ test "settings_panel: rich state smoke draw, widths and every update phase" {
             wf.app.settings_panel.update(mut section_state, wf.app.settings_panel.SettingsMsg.ToggleSection { section: sections[i] })
         }
         let view = ui.View.new<wf.app.settings_panel.SettingsMsg>(8192u64, 560.0, 900.0)
-        wf.app.settings_panel.draw_with_width(section_state.clone(), catalog.clone(), 560.0, mut view)
+        wf.app.settings_panel.draw_with_width(section_state.clone(), catalog, 560.0, mut view)
         assert view.node_count() > 30u64
     }
 
@@ -1306,7 +1306,7 @@ test "settings_panel: rich state smoke draw, widths and every update phase" {
         wf.app.settings_panel.update(mut phase_state, wf.app.settings_panel.SettingsMsg.SetUpdateVersion { version: "9.9.9" })
         wf.app.settings_panel.update(mut phase_state, wf.app.settings_panel.SettingsMsg.SetUpdateError { error: "failed detail" })
         let view = ui.View.new<wf.app.settings_panel.SettingsMsg>(8192u64, 440.0, 900.0)
-        wf.app.settings_panel.draw(phase_state, catalog.clone(), mut view)
+        wf.app.settings_panel.draw(phase_state, catalog, mut view)
         assert view.node_count() > 20u64
     }
     // Extra messages and actions do not change state.

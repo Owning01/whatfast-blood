@@ -87,7 +87,7 @@ pub struct TransportError {
 /// is already in use, or a corrupt local database. Everything else (a broken
 /// pipe, a killed process) is transient and may be retried.
 pub fn classify_exit(message: str) -> BridgeExitKind {
-    let lowered: str = std.text.lower(message.clone())
+    let lowered: str = std.text.lower(message)
     if std.text.contains(lowered, "unsupported_protocol")
         || std.text.contains(lowered, "protocol version")
         || std.text.contains(lowered, "profile is already in use")
@@ -103,7 +103,7 @@ pub fn classify_exit(message: str) -> BridgeExitKind {
 
 /// Compose the message that explains a dead sidecar.
 pub fn exit_message(transport_error: str, diagnostics: str, status: std.Option<str>) -> str {
-    let diag: str = std.text.trim(diagnostics.clone())
+    let diag: str = std.text.trim(diagnostics)
     let out: str = "backend transport failed: ${transport_error}"
     if !diag.is_empty() {
         out.push("; diagnostics: ${diag}")
@@ -512,8 +512,8 @@ priv fn accept_incoming(mut client: BackendClient, envelope: Envelope) {
         .Err(err) => {
             client.exited = true
             let diagnostics: str = std.text.from_utf8_lossy(client.diagnostics.view_of())
-            let message: str = exit_message(err.message.clone(), diagnostics, .None)
-            let kind: BridgeExitKind = classify_exit(message.clone())
+            let message: str = exit_message(err.message, diagnostics, .None)
+            let kind: BridgeExitKind = classify_exit(message)
             client.incoming.push(.Exited(BridgeExit { kind: kind, message: message }))
         },
     }
@@ -524,7 +524,7 @@ priv fn queue_exit(mut client: BackendClient, transport_error: str, status: std.
     client.exited = true
     let diagnostics: str = std.text.from_utf8_lossy(client.diagnostics.view_of())
     let message: str = exit_message(transport_error, diagnostics, status)
-    let kind: BridgeExitKind = classify_exit(message.clone())
+    let kind: BridgeExitKind = classify_exit(message)
     client.incoming.push(.Exited(BridgeExit { kind: kind, message: message }))
 }
 
@@ -712,7 +712,7 @@ pub fn BackendClient.kill_now(mut client: BackendClient) needs { std.sys.Process
 priv fn reap_child(move child: std.sys.IoChild) needs { std.sys.Process } {
     let waited: std.Option<std.sys.Exit> = try {
         child.wait_within(SHUTDOWN_GRACE_MS * 1_000_000u64)?
-    } catch { e => .None }
+    } catch { std.sys.IoError { .. } => .None }
     match waited {
         .Some(_) => std.sys.IoChild.abort(move child),
         .None => std.sys.IoChild.abort(move child),
@@ -756,7 +756,7 @@ pub fn BackendClient.shutdown_and_wait(mut client: BackendClient, timeout_ms: u6
             let wait_ms: u64 = if timeout_ms < SHUTDOWN_GRACE_MS { timeout_ms } else { SHUTDOWN_GRACE_MS }
             let waited: std.Option<std.sys.Exit> = try {
                 child.wait_within(wait_ms * 1_000_000u64)?
-            } catch { e => .None }
+            } catch { std.sys.IoError { .. } => .None }
             match waited {
                 .Some(_) => {
                     client.child = .Some(child)

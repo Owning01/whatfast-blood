@@ -37,13 +37,15 @@ pub fn serve(options: Options) -> u8 needs {
     wf.platform.WinPlatform,
 } {
     std.sys.Stdio.eprintln("whatfast mcp ${VERSION} ready for ${options.agent}")
-    let client = Client.new(options.data_dir.clone(), options.backend.clone(), options.agent.clone())
+    let client = Client.new(options.data_dir, options.backend, options.agent)
     let reader = std.io.StdinLineReader.new(std.io.Options.default())
     while true {
         let next: Option<str> = try {
             reader.next_line()?
         } catch {
-            _ => .None,
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+            std.io.TooLong { .. } => .None,
         }
         let .Some(raw) = next else { break }
         let line: str = raw.trim().clone()

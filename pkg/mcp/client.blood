@@ -92,7 +92,7 @@ pub struct Client {
 /// A client for the profile in `data_dir`, ready to start `backend`.
 pub fn Client.new(data_dir: str, backend: str, agent: str) -> Client {
     Client {
-        endpoint: wf.protocol.endpoint(data_dir.clone()),
+        endpoint: wf.protocol.endpoint(data_dir),
         data_dir: data_dir.clone(),
         backend: backend.clone(),
         agent: agent.clone(),
@@ -109,12 +109,13 @@ pub fn Client.new(data_dir: str, backend: str, agent: str) -> Client {
 /// The token the desktop wrote for this harness, when the connection was
 /// made from the application.
 priv fn Client.token(client: Client) -> str needs { std.sys.Fs } {
-    let base: str = std.path.join(client.data_dir.clone(), "agents")
+    let base: str = std.path.join(client.data_dir, "agents")
     let path: str = std.path.join(base, "${client.agent}.token")
     let text: Option<str> = try {
         .Some(std.sys.Fs.read_text(path)?)
     } catch {
-        _ => .None,
+        std.sys.IoError { .. } => .None,
+        std.Malformed { .. } => .None,
     }
     match text {
         .Some(value) => value.trim().clone(),
@@ -125,14 +126,14 @@ priv fn Client.token(client: Client) -> str needs { std.sys.Fs } {
 /// How this agent writes: at the pace of a person, or the instant the model
 /// finished. An agent without a row keeps the prudent pace.
 pub fn Client.pace(client: Client) -> wf.auto.Pace needs { std.sys.Fs } {
-    let path: str = std.path.join(client.data_dir.clone(), "agents.db")
-    if !wf.platform.path_exists(path.clone()) {
+    let path: str = std.path.join(client.data_dir, "agents.db")
+    if !wf.platform.path_exists(path) {
         return wf.auto.Pace.prudent()
     }
     let found: Option<bool> = try {
         let db = wf.auto.open(path)?
         let looked_up: Result<Option<wf.auto.AgentRow>, ()> = try {
-            Result.Ok(wf.auto.agent(mut db, client.agent.clone())?)
+            Result.Ok(wf.auto.agent(mut db, client.agent)?)
         } catch {
             _ => Result.Err(()),
         }
@@ -145,7 +146,23 @@ pub fn Client.pace(client: Client) -> wf.auto.Pace needs { std.sys.Fs } {
             .Err(_) => .None,
         }
     } catch {
-        _ => .None,
+        bsqlite.Error.Io => .None,
+        bsqlite.Error.Truncated => .None,
+        bsqlite.Error.Corrupt => .None,
+        bsqlite.Error.InvalidHeader => .None,
+        bsqlite.Error.Unsupported => .None,
+        bsqlite.Error.Sql { .. } => .None,
+        bsqlite.Error.NotFound => .None,
+        bsqlite.Error.Usage => .None,
+        bsqlite.Error.Ambiguous => .None,
+        bsqlite.Error.IntegerOverflow => .None,
+        bsqlite.Error.ResourceLimit => .None,
+        bsqlite.Error.Full => .None,
+        bsqlite.Error.BrokenPipe => .None,
+        bsqlite.Error.Busy => .None,
+        bsqlite.Error.Constraint => .None,
+        bsqlite.Error.Mismatch => .None,
+        bsqlite.Error.Transaction => .None,
     }
     match found {
         .Some(humanize) => if humanize { wf.auto.Pace.prudent() } else { wf.auto.Pace.instant() },
@@ -205,7 +222,6 @@ pub fn Client.drain_events(mut client: Client) {
 /// message).
 pub fn Client.wait_event(mut client: Client, timeout_ms: u64) -> bool needs {
     std.sys.Clock,
-    std.sys.Stdio,
     wf.platform.WinPlatform,
 } {
     if !client.connected() {
@@ -326,7 +342,7 @@ priv fn Client.try_open_pipe(mut client: Client) -> Result<(), ClientError> need
     std.sys.Stdio,
     wf.platform.WinPlatform,
 } {
-    let name = std.bytes.of_str(client.endpoint.clone())
+    let name = std.bytes.of_str(client.endpoint)
     let id = wf.platform.WinPlatform.wf_win_pipe_connect(name.view_of(), 0)
     if id < 0 {
         if id == -2 {
@@ -361,14 +377,14 @@ priv fn Client.start_process(mut client: Client) -> Result<(), ClientError> need
     std.sys.Stdio,
     wf.platform.WinPlatform,
 } {
-    let log_path: str = std.path.join(client.data_dir.clone(), "backend.log")
+    let log_path: str = std.path.join(client.data_dir, "backend.log")
     let args: Vec<str> = []
     args.push("--stdio")
     args.push("--data-dir")
     args.push(client.data_dir.clone())
     args.push("--log-file")
     args.push(log_path)
-    let id = wf.platform.proc.spawn_args(client.backend.clone(), args, "")
+    let id = wf.platform.proc.spawn_args(client.backend, args, "")
     if id < 0 {
         return .Err(.Unavailable {
             message: "the backend ${client.backend} could not be started",
@@ -419,7 +435,7 @@ priv fn Client.welcome(mut client: Client) -> Result<(), ClientError> needs {
         .Ok(.Error(error)) => .Err(.Remote { code: error.code, message: error.message }),
         .Ok(_) => .Err(.Protocol { message: "the reconnect answered with another result" }),
         .Err(error) => {
-            let text = error.clone().to_text()
+            let text = error.to_text()
             std.sys.Stdio.eprintln("whatfast mcp: the session did not resume: ${text}")
             .Err(error)
         },

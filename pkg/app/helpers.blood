@@ -419,13 +419,12 @@ pub fn avatar_element_of<Msg>(
     pal: wf.app.theme.Palette,
 ) {
     if !avatar_image.is_none() {
-        let clip_st = v.style(ui.Style { radius: size * 0.5 })
         v.row(key, ui.Box {
             w: .Fixed { pt: size }
             h: .Fixed { pt: size }
             align: .Center
             justify: .Center
-            style: clip_st
+            style: v.style(ui.Style { radius: size * 0.5 })
         }) { mut v =>
             v.image("img", ui.Size { w: size, h: size }, avatar_image)
         }
