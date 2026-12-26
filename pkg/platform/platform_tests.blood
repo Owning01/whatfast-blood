@@ -255,3 +255,60 @@ test "path_exists reports the real answer for files and folders" {
         assert !wf.platform.path_exists(std.path.join(dir, "missing/nested.txt"))
     }
 }
+
+test "named pipe server roundtrip" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        if std.os.target() is .Windows {
+            let pid = wf.platform.WinPlatform.wf_win_current_pid()
+            let name = "\\\\.\\pipe\\whatfast-platform-test-${pid}"
+            let name_bytes = std.bytes.of_str(name.clone())
+            let listener = wf.platform.WinPlatform.wf_win_pipe_server_open(name_bytes.view_of())
+            assert listener >= 0
+            let client = wf.platform.WinPlatform.wf_win_pipe_connect(name_bytes.view_of(), 1000)
+            assert client >= 0
+            let conn: i32 = -1
+            let tries: i64 = 0i64
+            while conn < 0 && tries < 200i64 {
+                conn = wf.platform.WinPlatform.wf_win_pipe_server_accept(listener)
+                if conn < 0 {
+                    std.time.sleep(std.time.millis(5i64))
+                    tries += 1i64
+                }
+            }
+            assert conn >= 0
+            let ping = std.bytes.of_str("ping")
+            assert wf.platform.WinPlatform.wf_win_pipe_write(client, ping.view_of()) == 4
+            let in_buf = std.bytes.Bytes.zeroed(64)
+            let in_sl = in_buf.slice_mut(0, 64)
+            let got: i32 = 0
+            let read_tries: i64 = 0i64
+            while got == 0 && read_tries < 200i64 {
+                got = wf.platform.WinPlatform.wf_win_pipe_server_read(conn, mut in_sl)
+                if got == 0 {
+                    std.time.sleep(std.time.millis(5i64))
+                    read_tries += 1i64
+                }
+            }
+            assert got == 4
+            assert std.text.from_utf8_lossy(in_buf.view_range(0, 4)) == "ping"
+            let pong = std.bytes.of_str("pong")
+            assert wf.platform.WinPlatform.wf_win_pipe_server_write(conn, pong.view_of()) == 4
+            let out_buf = std.bytes.Bytes.zeroed(64)
+            let out_sl = out_buf.slice_mut(0, 64)
+            let reply: i32 = 0
+            let out_tries: i64 = 0i64
+            while reply == 0 && out_tries < 200i64 {
+                reply = wf.platform.WinPlatform.wf_win_pipe_read(client, mut out_sl)
+                if reply == 0 {
+                    std.time.sleep(std.time.millis(5i64))
+                    out_tries += 1i64
+                }
+            }
+            assert reply == 4
+            assert std.text.from_utf8_lossy(out_buf.view_range(0, 4)) == "pong"
+            assert wf.platform.WinPlatform.wf_win_pipe_close(client) == 1
+            assert wf.platform.WinPlatform.wf_win_pipe_server_close(conn) == 1
+            assert wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener) == 1
+        }
+    }
+}

@@ -554,6 +554,364 @@ int32_t wf_win_pipe_close(int32_t id) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* named pipe server (local endpoint of agents, `--serve`)                   */
+/* ------------------------------------------------------------------------- */
+
+#define WF_MAX_PIPE_LISTENERS 8
+#define WF_MAX_PIPE_SERVER_CONNS 32
+
+typedef struct {
+    int used;
+    HANDLE h;
+    HANDLE ev;
+    OVERLAPPED ov;
+    wchar_t name[256];
+    int pending;
+    int connected;
+} WfPipeListener;
+
+typedef struct {
+    int used;
+    HANDLE h;
+    HANDLE ev_r;
+    HANDLE ev_w;
+    OVERLAPPED ov_r;
+    OVERLAPPED ov_w;
+    int broken;
+} WfPipeServerConn;
+
+static WfPipeListener g_pipe_listeners[WF_MAX_PIPE_LISTENERS];
+static WfPipeServerConn g_pipe_conns[WF_MAX_PIPE_SERVER_CONNS];
+static SRWLOCK g_pipe_server_lock = SRWLOCK_INIT;
+
+static int wf_pipe_full_path(const uint8_t *name, uint64_t len, wchar_t *out, size_t cap) {
+    if (!name || len == 0 || cap < 16) return -1;
+    wchar_t *w = wf_w_from_utf8(name, len);
+    if (!w) return -1;
+    const wchar_t *prefix = L"\\\\.\\pipe\\";
+    size_t need = wcslen(w);
+    if (wcsncmp(w, prefix, 9) == 0) {
+        if (need >= cap) { free(w); return -1; }
+        lstrcpynW(out, w, (int)cap);
+    } else {
+        if (need + 10u >= cap) { free(w); return -1; }
+        lstrcpynW(out, prefix, (int)cap);
+        size_t plen = wcslen(out);
+        lstrcpynW(out + plen, w, (int)(cap - plen));
+    }
+    free(w);
+    return 0;
+}
+
+static int wf_pipe_listener_arm(WfPipeListener *slot) {
+    if (!slot || slot->name[0] == 0) return -1;
+    if (slot->h && slot->h != INVALID_HANDLE_VALUE) {
+        CancelIoEx(slot->h, &slot->ov);
+        CloseHandle(slot->h);
+    }
+    slot->h = INVALID_HANDLE_VALUE;
+    slot->pending = 0;
+    slot->connected = 0;
+    if (!slot->ev) return -1;
+    HANDLE h = CreateNamedPipeW(slot->name,
+        PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+        PIPE_UNLIMITED_INSTANCES,
+        65536u, 65536u, 0u, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    ResetEvent(slot->ev);
+    memset(&slot->ov, 0, sizeof(slot->ov));
+    slot->ov.hEvent = slot->ev;
+    BOOL ok = ConnectNamedPipe(h, &slot->ov);
+    if (ok) {
+        slot->h = h;
+        slot->connected = 1;
+        slot->pending = 0;
+        return 0;
+    }
+    DWORD err = GetLastError();
+    if (err == ERROR_IO_PENDING) {
+        slot->h = h;
+        slot->pending = 1;
+        slot->connected = 0;
+        return 0;
+    }
+    if (err == ERROR_PIPE_CONNECTED) {
+        slot->h = h;
+        slot->connected = 1;
+        slot->pending = 0;
+        return 0;
+    }
+    CloseHandle(h);
+    return -2;
+}
+
+int32_t wf_win_pipe_server_open(const uint8_t *name, uint64_t len) {
+    if (!name || len == 0) return -1;
+    wchar_t full[256];
+    if (wf_pipe_full_path(name, len, full, sizeof(full) / sizeof(full[0])) != 0) return -1;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    int slot = -1;
+    for (int i = 0; i < WF_MAX_PIPE_LISTENERS; i++) {
+        if (!g_pipe_listeners[i].used) { slot = i; break; }
+    }
+    if (slot < 0) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -2;
+    }
+    WfPipeListener *s = &g_pipe_listeners[slot];
+    memset(s, 0, sizeof(*s));
+    s->h = INVALID_HANDLE_VALUE;
+    lstrcpynW(s->name, full, (int)(sizeof(s->name) / sizeof(s->name[0])));
+    s->ev = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!s->ev) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    int rc = wf_pipe_listener_arm(s);
+    if (rc != 0) {
+        CloseHandle(s->ev);
+        memset(s, 0, sizeof(*s));
+        s->h = INVALID_HANDLE_VALUE;
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return rc;
+    }
+    s->used = 1;
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return slot;
+}
+
+int32_t wf_win_pipe_server_accept(int32_t id) {
+    if (id < 0 || id >= WF_MAX_PIPE_LISTENERS) return -2;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    WfPipeListener *s = &g_pipe_listeners[id];
+    if (!s->used) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -2;
+    }
+    if (!s->h || s->h == INVALID_HANDLE_VALUE) {
+        if (wf_pipe_listener_arm(s) != 0) {
+            ReleaseSRWLockExclusive(&g_pipe_server_lock);
+            return 0;
+        }
+    }
+    if (!s->connected && s->pending) {
+        DWORD got = 0;
+        BOOL ok = GetOverlappedResult(s->h, &s->ov, &got, FALSE);
+        if (ok) {
+            s->connected = 1;
+            s->pending = 0;
+        } else {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_INCOMPLETE) {
+                ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                return 0;
+            }
+            if (err == ERROR_PIPE_CONNECTED) {
+                s->connected = 1;
+                s->pending = 0;
+            } else {
+                // A client that connected and vanished before accept leaves the
+                // instance unusable: arm a fresh listener and poll again later.
+                wf_pipe_listener_arm(s);
+                ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                return 0;
+            }
+        }
+    }
+    if (!s->connected) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return 0;
+    }
+    int cid = -1;
+    for (int i = 0; i < WF_MAX_PIPE_SERVER_CONNS; i++) {
+        if (!g_pipe_conns[i].used) { cid = i; break; }
+    }
+    if (cid < 0) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -3;
+    }
+    WfPipeServerConn *c = &g_pipe_conns[cid];
+    memset(c, 0, sizeof(*c));
+    c->h = s->h;
+    c->ev_r = CreateEventW(NULL, TRUE, FALSE, NULL);
+    c->ev_w = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!c->ev_r || !c->ev_w) {
+        if (c->ev_r) CloseHandle(c->ev_r);
+        if (c->ev_w) CloseHandle(c->ev_w);
+        c->h = INVALID_HANDLE_VALUE;
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    c->used = 1;
+    s->h = INVALID_HANDLE_VALUE;
+    s->pending = 0;
+    s->connected = 0;
+    wf_pipe_listener_arm(s);
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return cid;
+}
+
+int32_t wf_win_pipe_server_read(int32_t id, uint8_t *out, uint64_t cap) {
+    if (id < 0 || id >= WF_MAX_PIPE_SERVER_CONNS) return -2;
+    if (cap == 0) return 0;
+    if (!out) return -2;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    WfPipeServerConn *c = &g_pipe_conns[id];
+    if (!c->used) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -2;
+    }
+    if (c->broken) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    DWORD avail = 0;
+    if (!PeekNamedPipe(c->h, NULL, 0, NULL, &avail, NULL)) {
+        c->broken = 1;
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    if (avail == 0) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return 0;
+    }
+    uint64_t lim = cap > 0x7FFFFFFFull ? 0x7FFFFFFFull : cap;
+    DWORD want = avail > (DWORD)lim ? (DWORD)lim : avail;
+    ResetEvent(c->ev_r);
+    memset(&c->ov_r, 0, sizeof(c->ov_r));
+    c->ov_r.hEvent = c->ev_r;
+    DWORD got = 0;
+    BOOL ok = ReadFile(c->h, out, want, &got, &c->ov_r);
+    if (!ok) {
+        DWORD err = GetLastError();
+        if (err == ERROR_IO_PENDING) {
+            DWORD w = WaitForSingleObject(c->ev_r, 1000u);
+            if (w == WAIT_OBJECT_0) {
+                if (!GetOverlappedResult(c->h, &c->ov_r, &got, FALSE)) {
+                    c->broken = 1;
+                    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                    return -1;
+                }
+            } else {
+                CancelIoEx(c->h, &c->ov_r);
+                c->broken = 1;
+                ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                return -1;
+            }
+        } else {
+            c->broken = 1;
+            ReleaseSRWLockExclusive(&g_pipe_server_lock);
+            return -1;
+        }
+    }
+    if (got == 0) {
+        c->broken = 1;
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return (int32_t)got;
+}
+
+int32_t wf_win_pipe_server_write(int32_t id, const uint8_t *bytes, uint64_t len) {
+    if (id < 0 || id >= WF_MAX_PIPE_SERVER_CONNS) return -2;
+    if (len == 0) return 0;
+    if (!bytes) return -2;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    WfPipeServerConn *c = &g_pipe_conns[id];
+    if (!c->used) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -2;
+    }
+    if (c->broken) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return -1;
+    }
+    size_t off = 0;
+    while (off < (size_t)len) {
+        size_t remain = (size_t)len - off;
+        DWORD chunk = (DWORD)(remain > 0x100000ull ? 0x100000ull : remain);
+        ResetEvent(c->ev_w);
+        memset(&c->ov_w, 0, sizeof(c->ov_w));
+        c->ov_w.hEvent = c->ev_w;
+        DWORD wrote = 0;
+        BOOL ok = WriteFile(c->h, bytes + off, chunk, &wrote, &c->ov_w);
+        if (!ok) {
+            DWORD err = GetLastError();
+            if (err == ERROR_IO_PENDING) {
+                DWORD w = WaitForSingleObject(c->ev_w, 5000u);
+                if (w == WAIT_OBJECT_0) {
+                    if (!GetOverlappedResult(c->h, &c->ov_w, &wrote, FALSE)) {
+                        c->broken = 1;
+                        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                        return -1;
+                    }
+                } else {
+                    CancelIoEx(c->h, &c->ov_w);
+                    c->broken = 1;
+                    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                    return -1;
+                }
+            } else {
+                c->broken = 1;
+                ReleaseSRWLockExclusive(&g_pipe_server_lock);
+                return -1;
+            }
+        }
+        if (wrote == 0) {
+            c->broken = 1;
+            ReleaseSRWLockExclusive(&g_pipe_server_lock);
+            return -1;
+        }
+        off += (size_t)wrote;
+    }
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return (int32_t)(off > 0x7FFFFFFFull ? 0x7FFFFFFFull : off);
+}
+
+int32_t wf_win_pipe_server_close(int32_t id) {
+    if (id < 0 || id >= WF_MAX_PIPE_SERVER_CONNS) return 0;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    WfPipeServerConn *c = &g_pipe_conns[id];
+    if (!c->used) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return 0;
+    }
+    HANDLE h = c->h;
+    if (h && h != INVALID_HANDLE_VALUE) {
+        CancelIoEx(h, NULL);
+        if (!c->broken) DisconnectNamedPipe(h);
+        CloseHandle(h);
+    }
+    if (c->ev_r) CloseHandle(c->ev_r);
+    if (c->ev_w) CloseHandle(c->ev_w);
+    memset(c, 0, sizeof(*c));
+    c->h = INVALID_HANDLE_VALUE;
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return 1;
+}
+
+int32_t wf_win_pipe_server_listener_close(int32_t id) {
+    if (id < 0 || id >= WF_MAX_PIPE_LISTENERS) return 0;
+    AcquireSRWLockExclusive(&g_pipe_server_lock);
+    WfPipeListener *s = &g_pipe_listeners[id];
+    if (!s->used) {
+        ReleaseSRWLockExclusive(&g_pipe_server_lock);
+        return 0;
+    }
+    if (s->h && s->h != INVALID_HANDLE_VALUE) {
+        CancelIoEx(s->h, &s->ov);
+        CloseHandle(s->h);
+    }
+    if (s->ev) CloseHandle(s->ev);
+    memset(s, 0, sizeof(*s));
+    s->h = INVALID_HANDLE_VALUE;
+    ReleaseSRWLockExclusive(&g_pipe_server_lock);
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
 /* stray whatfast-backend processes                                          */
 /* ------------------------------------------------------------------------- */
 
@@ -1694,6 +2052,12 @@ int32_t wf_win_proc_exit_code(int32_t id) { (void)id; return -1; }
 int32_t wf_win_proc_kill(int32_t id) { (void)id; return 0; }
 int32_t wf_win_proc_close(int32_t id) { (void)id; return 0; }
 int32_t wf_win_pipe_connect(const uint8_t *n, uint64_t l, int32_t t) { (void)n;(void)l;(void)t; return -1; }
+int32_t wf_win_pipe_server_open(const uint8_t *n, uint64_t l) { (void)n;(void)l; return -1; }
+int32_t wf_win_pipe_server_accept(int32_t id) { (void)id; return 0; }
+int32_t wf_win_pipe_server_read(int32_t id, uint8_t *o, uint64_t c) { (void)id;(void)o;(void)c; return -1; }
+int32_t wf_win_pipe_server_write(int32_t id, const uint8_t *b, uint64_t l) { (void)id;(void)b;(void)l; return -1; }
+int32_t wf_win_pipe_server_close(int32_t id) { (void)id; return 0; }
+int32_t wf_win_pipe_server_listener_close(int32_t id) { (void)id; return 0; }
 int32_t wf_win_pipe_read(int32_t id, uint8_t *o, uint64_t c) { (void)id;(void)o;(void)c; return -1; }
 int32_t wf_win_pipe_write(int32_t id, const uint8_t *b, uint64_t l) { (void)id;(void)b;(void)l; return -1; }
 int32_t wf_win_pipe_close(int32_t id) { (void)id; return 0; }

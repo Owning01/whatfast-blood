@@ -1,0 +1,288 @@
+namespace wf.wa
+
+// Local endpoint of one profile (port of crates/whatfast-wa/src/socket.rs):
+// the same 4-byte big-endian framed envelopes as the stdio bridge, served on
+// the Windows named pipe derived from the data directory. A local connection
+// is request/response only: events stay on the desktop's stdio bridge, and a
+// connection has to say Hello before it can ask for anything.
+
+pub const LOCAL_CONNECTION_IDLE_CHUNK: u64 = 65_536u64
+
+pub struct EndpointConn {
+    pub pipe: i32 = -1
+    pub buf: std.Vec<u8> = []
+    pub who: Who = .User
+    pub identified: bool = false
+}
+
+pub struct Endpoint {
+    pub listener: i32 = -1
+    pub conns: std.Vec<EndpointConn> = []
+    pub requests: u64 = 0u64
+}
+
+priv struct LocalReply {
+    pub identified: bool = false
+    pub who: Who = .User
+    pub keep: bool = true
+}
+
+/// Takes one request envelope off the head of the connection buffer.
+/// Incomplete frames return .Ok(.None); an invalid length, a malformed
+/// envelope or a non-request frame is an unrecoverable framing error.
+pub fn take_local_frame(mut buf: std.Vec<u8>) -> Result<Option<wf.protocol.Envelope>, str> {
+    if buf.len() < 4u64 {
+        return .Ok(.None)
+    }
+    let length: u64 = (buf[0].to_u64() << 24u64)
+        | (buf[1].to_u64() << 16u64)
+        | (buf[2].to_u64() << 8u64)
+        | buf[3].to_u64()
+    if length == 0u64 || length > wf.protocol.MAX_FRAME_BYTES {
+        return .Err("invalid frame length ${length}")
+    }
+    let consumed: u64 = 4u64 + length
+    if buf.len() < consumed {
+        return .Ok(.None)
+    }
+    let payload: std.Vec<u8> = buf.slice(4u64, consumed)
+    match wf.protocol.decode_envelope(payload.view_of()) {
+        .None => .Err("decode bridge envelope: malformed protobuf"),
+        .Some(envelope) => {
+            let is_request: bool = match envelope.body.clone() {
+                .Some(.Request(_)) => true,
+                _ => false,
+            }
+            if !is_request {
+                return .Err("local frame is not a request")
+            }
+            let rest: std.Vec<u8> = buf.slice(consumed, buf.len())
+            buf.clear()
+            buf.push_bytes(rest.view_of())
+            .Ok(.Some(envelope))
+        },
+    }
+}
+
+/// Opens the local endpoint listener of a profile.
+pub fn local_open(data_dir: str) -> Result<Endpoint, str> needs { wf.platform.WinPlatform } {
+    let name = wf.protocol.endpoint(data_dir.clone())
+    let bytes = std.bytes.of_str(name.clone())
+    let listener = wf.platform.WinPlatform.wf_win_pipe_server_open(bytes.view_of())
+    if listener < 0 {
+        return .Err("the local endpoint ${name} could not be opened (${listener})")
+    }
+    .Ok(Endpoint { listener: listener })
+}
+
+/// Closes every connection and the listening instance.
+pub fn local_close(mut ep: Endpoint) needs { wf.platform.WinPlatform } {
+    for i in 0..ep.conns.len() {
+        let pipe_id = ep.conns[i].pipe
+        if pipe_id >= 0 {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(pipe_id)
+        }
+    }
+    ep.conns.clear()
+    if ep.listener >= 0 {
+        let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(ep.listener)
+        ep.listener = -1
+    }
+}
+
+priv fn write_local_envelope(pipe_id: i32, envelope: wf.protocol.Envelope) -> bool needs { wf.platform.WinPlatform } {
+    let frame: std.Vec<u8> = try {
+        frame_bytes(envelope)?
+    } catch { _ => return false }
+    if frame.len() < 4u64 || frame.len() - 4u64 > wf.protocol.MAX_FRAME_BYTES {
+        return false
+    }
+    let written = wf.platform.WinPlatform.wf_win_pipe_server_write(pipe_id, frame.view_of())
+    if written < 0 {
+        return false
+    }
+    written.to_u64() == frame.len()
+}
+
+priv fn handle_local_envelope(
+    pipe_id: i32,
+    identified: bool,
+    who: Who,
+    mut srv: Server,
+    envelope: wf.protocol.Envelope,
+) -> LocalReply needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Env,
+    wf.platform.WinPlatform,
+} {
+    let request: Option<wf.protocol.RpcRequest_Request> = match envelope.body.clone() {
+        .Some(.Request(rpc)) => rpc.request.clone(),
+        _ => .None,
+    }
+    let is_hello: bool = match request {
+        .Some(.Hello(_)) => true,
+        _ => false,
+    }
+    let reply = LocalReply { identified: identified, who: who.clone(), keep: true }
+    if !is_hello && !identified {
+        let denied = srv_error_envelope(
+            envelope.request_id,
+            "handshake_required".clone(),
+            "Hello must be the first request of a local connection".clone(),
+        )
+        if !write_local_envelope(pipe_id, denied) {
+            reply.keep = false
+        }
+        return reply
+    }
+    if identified {
+        srv.who = who.clone()
+    } else {
+        srv.who = .User
+    }
+    let outgoing = srv.handle(envelope)
+    if is_hello && !identified {
+        reply.who = srv.who.clone()
+        reply.identified = true
+    } else if identified {
+        // Hello never changes the identity of an already identified local
+        // connection, and the shared server state must not keep another
+        // connection's principal between requests.
+        srv.who = who.clone()
+    }
+    let keep = true
+    for item in outgoing {
+        let is_event: bool = match item.body.clone() {
+            .Some(.Event(_)) => true,
+            _ => false,
+        }
+        if !is_event {
+            if !write_local_envelope(pipe_id, item) {
+                keep = false
+                break
+            }
+        }
+    }
+    reply.keep = keep
+    reply
+}
+
+/// Polls the listener and every open connection once. Every complete request
+/// frame is answered on its own connection; events emitted by the server are
+/// dropped because a local connection is request/response only. Returns true
+/// when a connection was accepted, bytes arrived or a request was handled.
+pub fn local_poll(mut ep: Endpoint, mut srv: Server) -> bool needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Env,
+    wf.platform.WinPlatform,
+} {
+    let progressed: bool = false
+    if ep.listener >= 0 {
+        let accepted = wf.platform.WinPlatform.wf_win_pipe_server_accept(ep.listener)
+        if accepted >= 0 {
+            ep.conns.push(EndpointConn { pipe: accepted })
+            progressed = true
+        }
+    }
+    let idx: u64 = 0u64
+    while idx < ep.conns.len() {
+        let pipe_id = ep.conns[idx].pipe
+        let tmp = std.bytes.Bytes.zeroed(LOCAL_CONNECTION_IDLE_CHUNK)
+        let slice = tmp.slice_mut(0u64, LOCAL_CONNECTION_IDLE_CHUNK)
+        let got = wf.platform.WinPlatform.wf_win_pipe_server_read(pipe_id, mut slice)
+        let dead: bool = false
+        if got < 0 {
+            dead = true
+        } else if got > 0 {
+            ep.conns[idx].buf.push_bytes(tmp.view_range(0u64, got.to_u64()))
+            progressed = true
+        }
+        if !dead {
+            let more: bool = true
+            while more {
+                let buf: std.Vec<u8> = ep.conns[idx].buf.clone()
+                let taken = take_local_frame(mut buf)
+                ep.conns[idx].buf = buf
+                match taken {
+                    .Err(_) => {
+                        dead = true
+                        more = false
+                    },
+                    .Ok(.None) => {
+                        more = false
+                    },
+                    .Ok(.Some(envelope)) => {
+                        progressed = true
+                        ep.requests += 1u64
+                        let identified = ep.conns[idx].identified
+                        let who = ep.conns[idx].who.clone()
+                        let reply = handle_local_envelope(pipe_id, identified, who, mut srv, envelope)
+                        ep.conns[idx].identified = reply.identified
+                        ep.conns[idx].who = reply.who
+                        if !reply.keep {
+                            dead = true
+                            more = false
+                        }
+                    },
+                }
+            }
+        }
+        if dead {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(pipe_id)
+            let _ = try { ep.conns.remove(idx)?; true } catch { _ => false }
+        } else {
+            idx += 1u64
+        }
+    }
+    progressed
+}
+
+/// Runs the local endpoint until Shutdown or the optional idle timeout.
+pub fn serve_local(
+    move srv: Server,
+    data_dir: str,
+    log_file: str,
+    idle_exit_secs: Option<u64>,
+) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Env,
+    wf.platform.WinPlatform,
+} {
+    defer Server.close(move srv)
+    let name = wf.protocol.endpoint(data_dir.clone())
+    let opened = local_open(data_dir.clone())
+    let ep = match opened {
+        .Err(message) => {
+            log_line(log_file.clone(), message.clone())
+            return 1u8
+        },
+        .Ok(value) => value,
+    }
+    defer local_close(mut ep)
+    log_line(log_file.clone(), "local endpoint listening on ${name}")
+    let last_activity: i64 = now_ms()
+    loop {
+        let progressed = local_poll(mut ep, mut srv)
+        if srv.shutdown {
+            log_line(log_file.clone(), "shutdown requested on the local endpoint")
+            return 0u8
+        }
+        if progressed {
+            last_activity = now_ms()
+        }
+        match idle_exit_secs {
+            .Some(seconds) => {
+                let idle_ms: i64 = now_ms() - last_activity
+                if idle_ms >= seconds.to_i64() * 1000i64 {
+                    log_line(log_file.clone(), "local endpoint idle for ${seconds}s: exiting")
+                    return 0u8
+                }
+            },
+            .None => (),
+        }
+        std.time.sleep(std.time.millis(2i64))
+    }
+}

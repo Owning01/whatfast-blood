@@ -20,7 +20,7 @@ struct CliArgs {
 }
 
 fn usage() -> str {
-    "${VERSION}\nUsage: whatfast-backend-blood --stdio|--serve --data-dir <dir> [options]\n  --stdio               speak the framed bridge protocol on stdin/stdout\n  --serve               run without desktop pipes\n  --fake-backend        answer every RPC with the fixture backend\n  --demo                seed demo chats when the local store is empty\n  --idle-exit <secs>    exit after being idle for N seconds\n  --data-dir <dir>      profile data directory (chats.db, agents.db, media)\n  --log-file <file>     append diagnostics to a file\n  --proxy <path>        optional whatfast-backend.exe proxy path\n  --version             print the version and exit\n  --help                print this help and exit\n"
+    "${VERSION}\nUsage: whatfast-backend-blood --stdio|--serve --data-dir <dir> [options]\n  --stdio               speak the framed bridge protocol on stdin/stdout\n  --serve               serve the local named pipe endpoint\n  --fake-backend        answer every RPC with the fixture backend\n  --demo                seed demo chats when the local store is empty\n  --idle-exit <secs>    exit after being idle for N seconds\n  --data-dir <dir>      profile data directory (chats.db, agents.db, media)\n  --log-file <file>     append diagnostics to a file\n  --proxy <path>        forward stdio frames to the backend at <path> (with --stdio)\n  --version             print the version and exit\n  --help                print this help and exit\n"
 }
 
 fn parse_u64(text: str) -> Option<u64> {
@@ -121,13 +121,24 @@ fn parse_cli(args: std.Vec<str>) -> (CliArgs, str) {
     (parsed, error)
 }
 
-fn log_line(log_file: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
+/// Appends one timestamped line to the log file in O(1): the file is opened
+/// with OpenHow.Append (O_WRONLY | O_CREAT | O_APPEND) and the line is written
+/// at the end without ever reading the existing content back.
+pub fn log_line(log_file: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
     if log_file.is_empty() { return }
     let stamp = now_ms()
     let line = "[${stamp}] ${text}\n"
-    let old = try { std.sys.Fs.read_text(log_file.clone())? } catch { _ => "" }
-    let combined = "${old}${line}"
-    let _ = try { std.sys.Fs.write(log_file.clone(), std.bytes.of_str(combined))? } catch { _ => () }
+    let line_bytes = std.bytes.of_str(line.clone())
+    let opened: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(log_file.clone(), std.sys.OpenHow.Append)?)
+    } catch { _ => .None }
+    match opened {
+        .Some(fd) => {
+            let _ = try { std.sys.Fs.write_all(fd, line_bytes.view_of())?; true } catch { _ => false }
+            std.sys.Fs.close_quiet(move fd)
+        },
+        .None => (),
+    }
 }
 
 fn say(text: str) needs { std.sys.Stdio } {
@@ -140,7 +151,8 @@ fn err_say(text: str) needs { std.sys.Stdio } {
     let _ = try { std.sys.Stdio.write_err_bytes(bytes.view_of())? } catch { _ => () }
 }
 
-fn run_stdio(mut srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+fn run_stdio(move srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    defer Server.close(move srv)
     loop {
         let incoming: Option<wf.protocol.Envelope> = try {
             .Some(read_frame()?)
@@ -180,7 +192,7 @@ fn run_stdio(mut srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.sy
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Clock.Live } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, wf.platform.WinPlatform } {
         let args = std.os.args()
         let pair = parse_cli(args)
         let cli = pair.0
@@ -202,6 +214,10 @@ pub fn main() -> u8 {
             err_say("--stdio is required\n")
             return 1u8
         }
+        if !cli.proxy.trim().is_empty() && !cli.stdio {
+            err_say("--proxy requires --stdio\n")
+            return 2u8
+        }
         if cli.data_dir.trim().is_empty() {
             err_say("--data-dir is required\n")
             return 1u8
@@ -217,15 +233,19 @@ pub fn main() -> u8 {
         log_line(cli.log_file.clone(), "starting ${VERSION} data_dir=${data_dir} stdio=${cli.stdio} serve=${cli.serve} fake=${cli.fake_backend} demo=${cli.demo}")
         if !cli.proxy.trim().is_empty() {
             log_line(cli.log_file.clone(), "proxy=${cli.proxy}")
+            if cli.fake_backend || cli.demo {
+                log_line(cli.log_file.clone(), "proxy mode: --fake-backend/--demo are not applied in the proxy process; they are not forwarded to the destination")
+            }
+            return proxy_run(cli.proxy.trim().clone(), data_dir.clone(), cli.log_file.clone())
         }
+        let idle_exit: Option<u64> = if cli.has_idle_exit { .Some(cli.idle_exit_secs) } else { .None }
         if cli.fake_backend {
             log_line(cli.log_file.clone(), "mode=fake-backend")
             match try Server.open_fake(data_dir.clone()) {
                 .Ok(srv) => {
-                    if cli.stdio { return run_stdio(mut srv, cli.log_file.clone()) }
-                    log_line(cli.log_file.clone(), "fake-backend ready (no stdio transport)")
-                    Server.close(srv)
-                    return 0u8
+                    if cli.stdio { return run_stdio(move srv, cli.log_file.clone()) }
+                    log_line(cli.log_file.clone(), "serving fake-backend on the local endpoint")
+                    return serve_local(move srv, data_dir.clone(), cli.log_file.clone(), idle_exit)
                 },
                 .Err(_) => {
                     err_say("could not open the fake backend\n")
@@ -240,15 +260,10 @@ pub fn main() -> u8 {
             },
             .Ok(srv) => {
                 if cli.stdio {
-                    return run_stdio(mut srv, cli.log_file.clone())
+                    return run_stdio(move srv, cli.log_file.clone())
                 }
-                log_line(cli.log_file.clone(), "serving in background mode")
-                if cli.has_idle_exit {
-                    log_line(cli.log_file.clone(), "idle exit after ${cli.idle_exit_secs}s")
-                    std.time.sleep(std.time.seconds(cli.idle_exit_secs.to_i64()))
-                }
-                Server.close(srv)
-                0u8
+                log_line(cli.log_file.clone(), "serving on the local endpoint")
+                return serve_local(move srv, data_dir.clone(), cli.log_file.clone(), idle_exit)
             },
         }
     }

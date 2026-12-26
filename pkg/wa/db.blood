@@ -296,6 +296,8 @@ pub fn search_index_sql() -> str {
 
 priv fn db_init(mut raw: bsqlite.Database) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let _ = raw.exec("PRAGMA foreign_keys=ON")?
+    let _ = raw.exec("PRAGMA busy_timeout=5000")?
+    let _ = raw.exec("PRAGMA synchronous=NORMAL")?
     let _ = raw.exec(SCHEMA)?
     // bsqlite 0.0.23 only implements the porter and unicode61 tokenizers of
     // FTS5: its SQL layer refuses tokenize='trigram' with Error.Unsupported.
@@ -477,22 +479,30 @@ priv fn chat_from_row(rs: bsqlite.RowSet, row: u64) -> wf.protocol.Chat needs { 
 }
 
 /// Inserts the conversation and its alias if missing.
-priv fn ensure_chat(mut db: ChatDb, jid: str, preferred: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+priv fn ensure_chat_raw(mut raw: bsqlite.Database, jid: str, preferred: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let pref = if preferred.is_empty() { jid.clone() } else { preferred }
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "INSERT INTO chats(jid,preferred_jid) VALUES(?,?) ON CONFLICT(jid) DO NOTHING",
         [bsqlite.OwnedVal.text(jid), bsqlite.OwnedVal.text(pref.clone())],
     )?
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "INSERT INTO chat_addresses(jid,chat_jid,last_seen_at) VALUES(?,?,?) ON CONFLICT(jid) DO UPDATE SET chat_jid=excluded.chat_jid,last_seen_at=excluded.last_seen_at",
         [bsqlite.OwnedVal.text(pref), bsqlite.OwnedVal.text(jid), bsqlite.OwnedVal.Int(now_ms())],
     )?
 }
 
 pub fn ChatDb.upsert_chat(mut db: ChatDb, chat: wf.protocol.Chat) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let saved = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        upsert_chat_raw(mut tx, chat.clone())?
+        true
+    })?
+    let _ = saved
+}
+
+priv fn upsert_chat_raw(mut raw: bsqlite.Database, chat: wf.protocol.Chat) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     if chat.id.is_empty() { return }
     let preferred = if chat.transport_jid.is_empty() { chat.id.clone() } else { chat.transport_jid.clone() }
-    ensure_chat(mut db, chat.id.clone(), preferred.clone())?
+    ensure_chat_raw(mut raw, chat.id.clone(), preferred.clone())?
     let muted_until = if chat.mute_until_ms > 0i64 {
         chat.mute_until_ms
     } else if chat.muted {
@@ -500,7 +510,7 @@ pub fn ChatDb.upsert_chat(mut db: ChatDb, chat: wf.protocol.Chat) -> () needs { 
     } else {
         0i64
     }
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "UPDATE chats SET preferred_jid=?, name=CASE WHEN ?<>'' THEN ? ELSE name END, unread_count=?, muted_until=?, archived=?, pinned=?, blocked=? WHERE jid=?",
         [
             bsqlite.OwnedVal.text(preferred.clone()),
@@ -515,18 +525,18 @@ pub fn ChatDb.upsert_chat(mut db: ChatDb, chat: wf.protocol.Chat) -> () needs { 
         ],
     )?
     if chat.last_message_timestamp_ms > 0i64 {
-        let _ = db.raw.exec_params(
+        let _ = raw.exec_params(
             "UPDATE chats SET last_message_at=CASE WHEN last_message_at<? THEN ? ELSE last_message_at END WHERE jid=?",
             [bsqlite.OwnedVal.Int(chat.last_message_timestamp_ms), bsqlite.OwnedVal.Int(chat.last_message_timestamp_ms), bsqlite.OwnedVal.text(chat.id.clone())],
         )?
     }
     if !chat.last_message_preview.is_empty() {
-        let _ = db.raw.exec_params(
+        let _ = raw.exec_params(
             "UPDATE chats SET last_message_text=? WHERE jid=?",
             [bsqlite.OwnedVal.text(chat.last_message_preview.clone()), bsqlite.OwnedVal.text(chat.id.clone())],
         )?
     }
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "INSERT INTO contacts(jid,contact_name,push_name,business_name,phone_number,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(jid) DO UPDATE SET contact_name=CASE WHEN excluded.contact_name<>'' THEN excluded.contact_name ELSE contacts.contact_name END, push_name=CASE WHEN excluded.push_name<>'' THEN excluded.push_name ELSE contacts.push_name END, business_name=CASE WHEN excluded.business_name<>'' THEN excluded.business_name ELSE contacts.business_name END, phone_number=CASE WHEN excluded.phone_number<>'' THEN excluded.phone_number ELSE contacts.phone_number END, updated_at=excluded.updated_at",
         [
             bsqlite.OwnedVal.text(preferred),
@@ -576,29 +586,35 @@ pub fn ChatDb.all_chats(mut db: ChatDb) -> std.Vec<wf.protocol.Chat> needs { std
 }
 
 pub fn ChatDb.delete_chat(mut db: ChatDb, chat_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let _ = db.raw.exec_params("DELETE FROM poll_votes WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM polls WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM reactions WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM pinned_messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM history_coverage WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM chat_addresses WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM chat_redirects WHERE new_chat_jid=? OR old_chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(chat_id.clone())])?
-    let changed = db.raw.exec_params("DELETE FROM chats WHERE jid=?", [bsqlite.OwnedVal.text(chat_id)])?
-    changed > 0i64
+    let deleted = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        let _ = tx.exec_params("DELETE FROM poll_votes WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM polls WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM reactions WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM pinned_messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM history_coverage WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM chat_addresses WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM chat_redirects WHERE new_chat_jid=? OR old_chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(chat_id.clone())])?
+        let changed = tx.exec_params("DELETE FROM chats WHERE jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        changed > 0i64
+    })?
+    deleted
 }
 
 pub fn ChatDb.clear_chat(mut db: ChatDb, chat_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let _ = db.raw.exec_params("DELETE FROM poll_votes WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM polls WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM reactions WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM pinned_messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let changed = db.raw.exec_params(
-        "UPDATE chats SET last_message_id='', last_message_text='', last_message_at=0, unread_count=0 WHERE jid=?",
-        [bsqlite.OwnedVal.text(chat_id)],
-    )?
-    changed > 0i64
+    let cleared = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        let _ = tx.exec_params("DELETE FROM poll_votes WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM polls WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM reactions WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM pinned_messages WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let changed = tx.exec_params(
+            "UPDATE chats SET last_message_id='', last_message_text='', last_message_at=0, unread_count=0 WHERE jid=?",
+            [bsqlite.OwnedVal.text(chat_id.clone())],
+        )?
+        changed > 0i64
+    })?
+    cleared
 }
 
 pub fn ChatDb.pin_chat(mut db: ChatDb, chat_id: str, pinned: bool) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -623,9 +639,12 @@ pub fn ChatDb.block_chat(mut db: ChatDb, chat_id: str, blocked: bool) -> bool ne
 
 pub fn ChatDb.mark_read(mut db: ChatDb, chat_id: str, through_message_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let _ = through_message_id
-    let _ = db.raw.exec_params("UPDATE messages SET unread=0 WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
-    let changed = db.raw.exec_params("UPDATE chats SET unread_count=0 WHERE jid=?", [bsqlite.OwnedVal.text(chat_id)])?
-    changed > 0i64
+    let marked = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        let _ = tx.exec_params("UPDATE messages SET unread=0 WHERE chat_jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        let changed = tx.exec_params("UPDATE chats SET unread_count=0 WHERE jid=?", [bsqlite.OwnedVal.text(chat_id.clone())])?
+        changed > 0i64
+    })?
+    marked
 }
 
 // --- messages ----------------------------------------------------------------
@@ -673,8 +692,16 @@ priv fn decode_string_list(text: str) -> std.Vec<str> {
 
 pub fn ChatDb.upsert_message(mut db: ChatDb, message: wf.protocol.Message) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     if message.chat_id.is_empty() || message.id.is_empty() { return false }
-    ensure_chat(mut db, message.chat_id.clone(), message.chat_id.clone())?
-    let existing_rs = db.raw.query_params(
+    let saved = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        upsert_message_raw(mut tx, message.clone())?
+    })?
+    saved
+}
+
+priv fn upsert_message_raw(mut raw: bsqlite.Database, message: wf.protocol.Message) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    if message.chat_id.is_empty() || message.id.is_empty() { return false }
+    ensure_chat_raw(mut raw, message.chat_id.clone(), message.chat_id.clone())?
+    let existing_rs = raw.query_params(
         "SELECT count(*) FROM messages WHERE chat_jid=? AND id=?",
         [bsqlite.OwnedVal.text(message.chat_id.clone()), bsqlite.OwnedVal.text(message.id.clone())],
     )?
@@ -752,7 +779,7 @@ pub fn ChatDb.upsert_message(mut db: ChatDb, message: wf.protocol.Message) -> bo
         _ => (),
     }
     let preview = if !body.is_empty() { body.clone() } else if !image_caption.is_empty() { image_caption.clone() } else { media_caption.clone() }
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "INSERT INTO messages(id,chat_jid,transport_jid,sender_jid,text,timestamp,from_me,status,kind,reply_to_id,reply_to_chat_id,edited_at,revoked,forwarding_score,unread,is_zap,expires_at_ms,image_mime,image_caption,image_local_path,image_direct_path,image_width,image_height,image_animated,media_mime,media_file_name,media_local_path,media_direct_path,media_width,media_height,media_size,media_duration,media_voice,media_animated,media_caption,contacts_json,location_lat,location_lng,location_name,location_address,location_url,location_live,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_jid,id) DO UPDATE SET transport_jid=excluded.transport_jid, sender_jid=excluded.sender_jid, text=excluded.text, timestamp=excluded.timestamp, from_me=excluded.from_me, status=excluded.status, kind=excluded.kind, reply_to_id=excluded.reply_to_id, reply_to_chat_id=excluded.reply_to_chat_id, edited_at=excluded.edited_at, revoked=excluded.revoked, forwarding_score=excluded.forwarding_score, is_zap=excluded.is_zap, expires_at_ms=excluded.expires_at_ms, image_mime=excluded.image_mime, image_caption=excluded.image_caption, image_local_path=excluded.image_local_path, image_direct_path=excluded.image_direct_path, image_width=excluded.image_width, image_height=excluded.image_height, image_animated=excluded.image_animated, media_mime=excluded.media_mime, media_file_name=excluded.media_file_name, media_local_path=excluded.media_local_path, media_direct_path=excluded.media_direct_path, media_width=excluded.media_width, media_height=excluded.media_height, media_size=excluded.media_size, media_duration=excluded.media_duration, media_voice=excluded.media_voice, media_animated=excluded.media_animated, media_caption=excluded.media_caption, contacts_json=excluded.contacts_json, location_lat=excluded.location_lat, location_lng=excluded.location_lng, location_name=excluded.location_name, location_address=excluded.location_address, location_url=excluded.location_url, location_live=excluded.location_live, payload=excluded.payload, unread=CASE WHEN excluded.from_me=1 THEN 0 ELSE messages.unread END",
         [
             bsqlite.OwnedVal.text(message.id.clone()),
@@ -806,7 +833,7 @@ pub fn ChatDb.upsert_message(mut db: ChatDb, message: wf.protocol.Message) -> bo
                 let names: std.Vec<str> = []
                 for option in poll.options { names.push(option.name.clone()) }
                 let options_json = json_string_list(names)
-                let _ = db.raw.exec_params(
+                let _ = raw.exec_params(
                     "INSERT INTO polls(chat_jid,message_id,question,selectable_count,total_voters,options_json,snapshot_at,creator_jid,message_secret) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(chat_jid,message_id) DO UPDATE SET question=excluded.question, selectable_count=excluded.selectable_count, options_json=excluded.options_json, snapshot_at=excluded.snapshot_at",
                     [
                         bsqlite.OwnedVal.text(message.chat_id.clone()),
@@ -825,7 +852,7 @@ pub fn ChatDb.upsert_message(mut db: ChatDb, message: wf.protocol.Message) -> bo
         }
     }
     let unread_add = if unread && !message.from_me { 1i64 } else { 0i64 }
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "UPDATE chats SET last_message_id=CASE WHEN last_message_at<?1 OR (last_message_at=?1 AND last_message_id<?2) THEN ?2 ELSE last_message_id END, last_message_text=CASE WHEN last_message_id=?2 OR last_message_at<?1 OR (last_message_at=?1 AND last_message_id<?2) THEN ?3 ELSE last_message_text END, last_message_at=max(last_message_at,?1), unread_count=unread_count+?4 WHERE jid=?5",
         [
             bsqlite.OwnedVal.Int(message.timestamp_ms),
@@ -835,7 +862,7 @@ pub fn ChatDb.upsert_message(mut db: ChatDb, message: wf.protocol.Message) -> bo
             bsqlite.OwnedVal.text(message.chat_id.clone()),
         ],
     )?
-    let _ = db.raw.exec_params(
+    let _ = raw.exec_params(
         "INSERT INTO storage_health(singleton,last_message_persisted_at) VALUES(1,?) ON CONFLICT(singleton) DO UPDATE SET last_message_persisted_at=max(storage_health.last_message_persisted_at,excluded.last_message_persisted_at)",
         [bsqlite.OwnedVal.Int(now_ms())],
     )?
@@ -1123,11 +1150,14 @@ pub fn ChatDb.count_messages(mut db: ChatDb, chat_id: str) -> u64 needs { std.sy
 }
 
 pub fn ChatDb.delete_message(mut db: ChatDb, chat_id: str, message_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let _ = db.raw.exec_params("DELETE FROM reactions WHERE chat_jid=? AND message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM poll_votes WHERE chat_jid=? AND poll_message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
-    let _ = db.raw.exec_params("DELETE FROM polls WHERE chat_jid=? AND message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
-    let changed = db.raw.exec_params("DELETE FROM messages WHERE chat_jid=? AND id=?", [bsqlite.OwnedVal.text(chat_id), bsqlite.OwnedVal.text(message_id)])?
-    changed > 0i64
+    let deleted = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        let _ = tx.exec_params("DELETE FROM reactions WHERE chat_jid=? AND message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM poll_votes WHERE chat_jid=? AND poll_message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
+        let _ = tx.exec_params("DELETE FROM polls WHERE chat_jid=? AND message_id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
+        let changed = tx.exec_params("DELETE FROM messages WHERE chat_jid=? AND id=?", [bsqlite.OwnedVal.text(chat_id.clone()), bsqlite.OwnedVal.text(message_id.clone())])?
+        changed > 0i64
+    })?
+    deleted
 }
 
 pub fn ChatDb.set_reaction(mut db: ChatDb, chat_id: str, message_id: str, sender_jid: str, emoji: str, from_me: bool) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
@@ -1516,6 +1546,13 @@ pub fn ChatDb.repair_local_cache(mut db: ChatDb) -> wf.protocol.IntegrityStatus 
 pub fn ChatDb.clear_media_paths(mut db: ChatDb) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let changed = db.raw.exec_params("UPDATE messages SET image_local_path='', media_local_path='' WHERE image_local_path<>'' OR media_local_path<>''", [])?
     changed.to_u64()
+}
+
+/// Reads one integer PRAGMA on the open connection (connection-local state).
+pub fn ChatDb.pragma_i64(mut db: ChatDb, pragma: str) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let rs = db.raw.query("PRAGMA ${pragma}")?
+    if rs.len() == 0u64 { return 0i64 }
+    cell_int(rs, 0u64, 0u64)
 }
 
 pub fn ChatDb.meta_get(mut db: ChatDb, key: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {

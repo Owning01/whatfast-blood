@@ -24,6 +24,14 @@ pub shareable extern service WinPlatform {
     fn wf_win_pipe_write(id: i32, bytes: [u8]) -> i32 = "wf_win_pipe_write";
     fn wf_win_pipe_close(id: i32) -> i32 = "wf_win_pipe_close";
 
+    // Local named pipe server (the local endpoint of agents, --serve).
+    fn wf_win_pipe_server_open(name: [u8]) -> i32 = "wf_win_pipe_server_open";
+    fn wf_win_pipe_server_accept(id: i32) -> i32 = "wf_win_pipe_server_accept";
+    fn wf_win_pipe_server_read(id: i32, mut out: [u8]) -> i32 = "wf_win_pipe_server_read";
+    fn wf_win_pipe_server_write(id: i32, bytes: [u8]) -> i32 = "wf_win_pipe_server_write";
+    fn wf_win_pipe_server_close(id: i32) -> i32 = "wf_win_pipe_server_close";
+    fn wf_win_pipe_server_listener_close(id: i32) -> i32 = "wf_win_pipe_server_listener_close";
+
     // Stray whatfast-backend processes.
     fn wf_win_kill_stray_backends() -> i32 = "wf_win_kill_stray_backends";
 
