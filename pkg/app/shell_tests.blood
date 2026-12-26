@@ -1891,6 +1891,573 @@ test "shell: overlays pairing, app lock, dialogs, create group and logout" {
     }
 }
 // ---------------------------------------------------------------------------
+// Overlay host integration (wf.app.overlay_host)
+// ---------------------------------------------------------------------------
+
+test "shell: overlay host bubble clicks route through from_bubble_click" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let chat_id = "c-overlay"
+        let sender = "ana@s.whatsapp.net"
+        let messages: Vec<wf.protocol.Message> = []
+        messages.push(test_msg("m-text", chat_id, sender, "Ana", TEST_NOW_MS, .Text(wf.protocol.TextContent { text: "hola overlay" })))
+
+        let quote_msg = wf.protocol.Message {
+            id: "m-quote".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            reply_to_message_id: "m-text".clone()
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: "respuesta" }))
+        }
+        messages.push(quote_msg)
+
+        let image_msg = wf.protocol.Message {
+            id: "m-img".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                caption: "foto".clone()
+                local_path: "C:/foto.jpg".clone()
+                thumbnail_path: "C:/foto-thumb.jpg".clone()
+            }))
+        }
+        messages.push(image_msg)
+
+        let reaction_list: Vec<wf.protocol.Reaction> = []
+        reaction_list.push(wf.protocol.Reaction { emoji: "🔥".clone(), from_me: false })
+        let reaction_msg = wf.protocol.Message {
+            id: "m-rx".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: "reaccion" }))
+            reactions: reaction_list
+        }
+        messages.push(reaction_msg)
+
+        let poll_options: Vec<wf.protocol.PollOption> = []
+        poll_options.push(wf.protocol.PollOption { name: "A".clone(), vote_count: 0u32 })
+        poll_options.push(wf.protocol.PollOption { name: "B".clone(), vote_count: 0u32 })
+        let poll_msg = wf.protocol.Message {
+            id: "m-poll".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Poll(wf.protocol.PollContent {
+                question: "Elegir".clone()
+                options: poll_options
+                selectable_options_count: 1u32
+            }))
+        }
+        messages.push(poll_msg)
+
+        let interactive_option = wf.protocol.InteractiveOption {
+            id: "opt-1".clone()
+            label: "Si".clone()
+        }
+        let interactive_options: Vec<wf.protocol.InteractiveOption> = []
+        interactive_options.push(interactive_option.clone())
+        let interactive_msg = wf.protocol.Message {
+            id: "m-inter".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Bot".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Interactive(wf.protocol.InteractiveContent {
+                title: "Bot".clone()
+                text: "Elige".clone()
+                options: interactive_options
+                button_text: "Ver".clone()
+            }))
+        }
+        messages.push(interactive_msg)
+
+        let view_once_msg = wf.protocol.Message {
+            id: "m-view".clone()
+            chat_id: chat_id.clone()
+            sender_id: sender.clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Unsupported(wf.protocol.UnsupportedContent {
+                type_name: "view_once".clone()
+                fallback_text: "Ver una vez".clone()
+            }))
+        }
+        messages.push(view_once_msg)
+
+        let chat = wf.protocol.Chat { id: chat_id.clone(), title: "Overlays", kind: .Group }
+        let app = thread_app(chat, messages)
+        app.sync_derived()
+
+        // Aux opens the message menu in the host (not in conversation).
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-text".clone()
+                hit: wf.app.message_view.BubbleHit.Aux { x: 24.0f32, y: 36.0f32 }
+            }
+        })
+        assert app.overlays.message_menu.is_some()
+        assert app.conversation.message_menu.is_none()
+        assert app.last_effect == "message-menu:m-text"
+
+        // Choosing Reply from the host menu starts a reply.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Menu {
+                msg: wf.app.message_actions.MessageMenuMsg.Choose {
+                    action: wf.app.message_actions.MessageAction.Reply
+                }
+            }
+        })
+        assert app.overlays.message_menu.is_none()
+        assert app.last_effect == "message-reply:m-text"
+        match app.conversation.replying_to_message_id.clone() {
+            .Some(id) => assert id == "m-text",
+            .None => assert false,
+        }
+
+        // Sender opens the participant menu; Escape closes it.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-text".clone()
+                hit: wf.app.message_view.BubbleHit.Sender
+            }
+        })
+        assert wf.app.chat_info.ParticipantMenuPanel.is_open(app.overlays.participant_menu.clone())
+        assert app.last_effect == "participant-menu:m-text"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !wf.app.chat_info.ParticipantMenuPanel.is_open(app.overlays.participant_menu.clone())
+        assert app.last_effect == "escape-overlay"
+
+        // Quote jumps to the replied message.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-quote".clone()
+                hit: wf.app.message_view.BubbleHit.Quote
+            }
+        })
+        assert app.last_effect == "scroll-to:m-text"
+        match app.conversation.search_target_message_id.clone() {
+            .Some(id) => assert id == "m-text",
+            .None => assert false,
+        }
+
+        // Image opens the viewer; Escape closes it.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-img".clone()
+                hit: wf.app.message_view.BubbleHit.Image
+            }
+        })
+        assert app.overlays.viewers.image_viewer.is_some()
+        assert app.last_effect == "image-viewer:m-img"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.overlays.viewers.image_viewer.is_none()
+        assert app.last_effect == "escape-overlay"
+
+        // Reaction chip sends the reaction; reaction aux opens the details.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-rx".clone()
+                hit: wf.app.message_view.BubbleHit.Reaction { emoji: "🔥".clone(), from_me: false }
+            }
+        })
+        assert app.last_effect == "reaction-sent"
+        match app.store.message_by_id(chat_id.clone(), "m-rx".clone()) {
+            .Some(message) => {
+                let mine = false
+                for i in 0..message.reactions.len() {
+                    if message.reactions[i].from_me && message.reactions[i].emoji == "🔥" {
+                        mine = true
+                    }
+                }
+                assert mine
+            },
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-rx".clone()
+                hit: wf.app.message_view.BubbleHit.ReactionAux { emoji: "🔥".clone() }
+            }
+        })
+        assert wf.app.chat_info.ReactionDetailsPanel.is_open(app.overlays.reaction_details.clone())
+        assert app.conversation.reaction_details.is_none()
+        assert app.last_effect == "reaction-details-open"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !wf.app.chat_info.ReactionDetailsPanel.is_open(app.overlays.reaction_details.clone())
+        assert app.last_effect == "escape-reaction-details"
+
+        // Poll option votes through the host action.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-poll".clone()
+                hit: wf.app.message_view.BubbleHit.PollOption { index: 0u64, selected: false }
+            }
+        })
+        assert app.last_effect == "poll-vote:m-poll"
+        match app.store.message_by_id(chat_id.clone(), "m-poll".clone()) {
+            .Some(message) => match message.content.clone() {
+                .Some(.Poll(poll)) => assert poll.options[0u64].selected_by_me && !poll.options[1u64].selected_by_me,
+                _ => assert false,
+            },
+            .None => assert false,
+        }
+
+        // Interactive option answers through the host action.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-inter".clone()
+                hit: wf.app.message_view.BubbleHit.InteractiveOption {
+                    index: 0u64
+                    option: interactive_option.clone()
+                    button_text: "Ver".clone()
+                }
+            }
+        })
+        assert app.last_effect == "interactive-answer"
+
+        // View-once click opens the info layer; Escape closes it.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-view".clone()
+                hit: wf.app.message_view.BubbleHit.Click
+            }
+        })
+        assert app.overlays.viewers.view_once_info_open
+        assert app.last_effect == "view-once-info"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.overlays.viewers.view_once_info_open
+        assert app.last_effect == "escape-overlay"
+        app.close()
+    }
+}
+
+test "shell: overlay host layers route messages, escape and host lock" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let chat_id = "c-layers"
+        let messages: Vec<wf.protocol.Message> = []
+        messages.push(test_msg("m-text", chat_id, "ana@s.whatsapp.net", "Ana", TEST_NOW_MS, .Text(wf.protocol.TextContent { text: "hola capas" })))
+        let reaction_list: Vec<wf.protocol.Reaction> = []
+        reaction_list.push(wf.protocol.Reaction { emoji: "👍".clone(), from_me: false })
+        let reaction_msg = wf.protocol.Message {
+            id: "m-rx".clone()
+            chat_id: chat_id.clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: "reaccion" }))
+            reactions: reaction_list
+        }
+        messages.push(reaction_msg)
+        let chat = wf.protocol.Chat { id: chat_id.clone(), title: "Capas", kind: .Group }
+        let app = thread_app(chat, messages)
+        app.sync_derived()
+
+        // Poll composer opens in the host; Escape closes it first.
+        app.apply(wf.app.shell.Msg.Conversation { msg: wf.app.conversation.ConversationMsg.OpenPollComposer })
+        assert app.last_effect == "poll-composer-open"
+        assert app.overlays.poll_composer.is_some()
+        assert !app.conversation.poll_composer_open
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.overlays.poll_composer.is_none()
+        assert app.last_effect == "escape-poll"
+
+        // Forward picker: toggle a chat, confirm, close.
+        let forward_ids: Vec<str> = []
+        forward_ids.push("m-text".clone())
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.OpenForwardPicker { message_ids: forward_ids }
+        })
+        assert app.last_effect == "forward-picker:1"
+        assert app.overlays.forward_picker.is_some()
+        assert app.conversation.forward_picker.is_none()
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Forward {
+                msg: wf.app.message_actions.ForwardMsg.ToggleChat { chat_id: chat_id.clone() }
+            }
+        })
+        assert app.overlays.forward_picker.is_some()
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Forward {
+                msg: wf.app.message_actions.ForwardMsg.Confirm
+            }
+        })
+        assert app.last_effect == "forwarded:1:1"
+        assert app.overlays.forward_picker.is_none()
+        assert app.last_toast == app.catalog.t("Forwarded")
+
+        // Message menu opens with the bubble aux and closes with Escape.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-text".clone()
+                hit: wf.app.message_view.BubbleHit.Aux { x: 12.0f32, y: 18.0f32 }
+            }
+        })
+        assert app.overlays.message_menu.is_some()
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.overlays.message_menu.is_none()
+        assert app.last_effect == "escape-message-menu"
+
+        // Reaction details layer.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.OpenReactionDetails {
+                chat_id: chat_id.clone()
+                message_id: "m-rx".clone()
+                emoji: "👍".clone()
+            }
+        })
+        assert app.last_effect == "reaction-details-open"
+        assert wf.app.chat_info.ReactionDetailsPanel.is_open(app.overlays.reaction_details.clone())
+        assert app.conversation.reaction_details.is_none()
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.last_effect == "escape-reaction-details"
+        assert !wf.app.chat_info.ReactionDetailsPanel.is_open(app.overlays.reaction_details.clone())
+
+        // Attachment bar is mirrored into the conversation and closes with Escape.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.AttachmentBar {
+                msg: wf.app.message_actions.AttachmentMsg.ToggleOpen
+            }
+        })
+        assert app.overlays.attachment_bar.open
+        assert app.conversation.attachment_bar.open
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.overlays.attachment_bar.open
+        assert !app.conversation.attachment_bar.open
+        assert app.last_effect == "escape-attachment"
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.AttachmentBar {
+                msg: wf.app.message_actions.AttachmentMsg.ToggleOpen
+            }
+        })
+        assert app.overlays.attachment_bar.open
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Attachment {
+                msg: wf.app.message_actions.AttachmentMsg.ChooseKind { kind: wf.protocol.AttachmentKind.Document }
+            }
+        })
+        assert !app.overlays.attachment_bar.open
+        assert !app.conversation.attachment_bar.open
+        assert app.last_effect == "choose-attachment"
+
+        // PIN dialog enables app lock; Lock/Ctrl-L path opens the lock screen.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.OpenPinDialog { mode: wf.app.overlays.PinDialogMode.Enable }
+            }
+        })
+        assert app.overlays.overlays.pin_dialog.is_some()
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.ChangePin { text: "1234".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.ChangePinRepeat { text: "1234".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.SubmitPinDialog
+            }
+        })
+        assert app.last_effect == "app-lock-enabled"
+        assert app.overlays.overlays.pin_dialog.is_none()
+        assert !app.overlays.overlays.lock_hash.is_empty()
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.Lock
+            }
+        })
+        assert app.overlays.overlays.locked
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        assert app.last_effect == "lock-key"
+        let lock_keys: Vec<str> = []
+        lock_keys.push("1".clone())
+        lock_keys.push("2".clone())
+        lock_keys.push("3".clone())
+        lock_keys.push("4".clone())
+        lock_keys.push("enter".clone())
+        for i in 0..lock_keys.len() {
+            app.apply(wf.app.shell.Msg.Overlay {
+                msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                    msg: wf.app.overlays.OverlaysMsg.LockKey { key: lock_keys[i].clone() }
+                }
+            })
+        }
+        assert !app.overlays.overlays.locked
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        assert app.last_effect == "lock-key"
+
+        // Pairing refresh through the host and close of the pairing layer.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.PairingRefresh
+            }
+        })
+        assert app.last_effect == "pairing-refresh"
+        assert app.overlays.pairing_open
+        assert app.pairing_requested
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        match app.screens.overlays.pairing.status {
+            .Qr => (),
+            _ => assert false,
+        }
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Close { kind: wf.app.overlay_host.OverlayKind.Pairing }
+        })
+        assert !app.overlays.pairing_open
+        assert app.last_effect == "overlay-close:pairing"
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.close()
+    }
+}
+
+test "shell: overlay host sidebar menus, sound, attachments and light/dark draw" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let chat_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => "",
+        }
+        assert !chat_id.is_empty()
+        app.sync_derived()
+        let v0 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v0)
+        let base_nodes = v0.node_count()
+        assert base_nodes > 20u64
+
+        // Sidebar context menu routes through the host; draws in dark and light.
+        app.apply(wf.app.shell.Msg.Sidebar {
+            msg: wf.app.sidebar.SidebarMsg.OpenContextMenu { chat_id: chat_id.clone(), x: 24.0f32, y: 24.0f32 }
+        })
+        assert app.last_effect == "chat-context-menu"
+        assert app.overlays.chat_context_menu.is_some()
+        let v1 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v1)
+        assert v1.node_count() > base_nodes
+        app.light = true
+        let v2 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v2)
+        assert v2.node_count() > base_nodes
+        app.light = false
+
+        let before_fav = app.sidebar.favorites.contains_str(chat_id.clone())
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.ChatContextPick {
+                action: wf.app.sidebar.ChatContextAction.Favorite
+                chat_id: chat_id.clone()
+            }
+        })
+        assert app.overlays.chat_context_menu.is_none()
+        assert app.last_effect == "favorite-toggled"
+        assert app.sidebar.favorites.contains_str(chat_id.clone()) == !before_fav
+
+        // Clear asks for confirmation in the host; double Escape closes dialog then screen.
+        app.apply(wf.app.shell.Msg.Sidebar {
+            msg: wf.app.sidebar.SidebarMsg.OpenContextMenu { chat_id: chat_id.clone(), x: 24.0f32, y: 24.0f32 }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.ChatContextPick {
+                action: wf.app.sidebar.ChatContextAction.Clear
+                chat_id: chat_id.clone()
+            }
+        })
+        assert app.last_effect == "clear-chat-confirm"
+        assert app.overlays.overlays.confirm_chat_action.is_some()
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.overlays.overlays.confirm_chat_action.is_none()
+        assert app.last_effect == "escape-screen"
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+
+        // Chat menu -> sound submenu -> choose sound persists in settings.
+        app.apply(wf.app.shell.Msg.Sidebar {
+            msg: wf.app.sidebar.SidebarMsg.OpenChatMenu { chat_id: chat_id.clone(), x: 24.0f32, y: 24.0f32 }
+        })
+        assert app.last_effect == "chat-menu"
+        assert app.overlays.chat_menu.is_some()
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.ChatMenuPick {
+                action: wf.app.sidebar.ChatMenuAction.Sound
+                chat_id: chat_id.clone()
+            }
+        })
+        assert app.overlays.chat_menu.is_none()
+        assert app.overlays.chat_sound_menu.is_some()
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.ChooseChatSound {
+                chat_id: chat_id.clone()
+                value: Option<str>.Some("ping".clone())
+            }
+        })
+        assert app.overlays.chat_sound_menu.is_none()
+        assert app.last_effect == "chat-sound-saved"
+        match app.screens.settings.settings.chat_sound(chat_id.clone()) {
+            .Some(sound) => assert sound == "ping",
+            .None => assert false,
+        }
+
+        // Attachment bar is painted by conversation from the mirrored host state.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.AttachmentBar {
+                msg: wf.app.message_actions.AttachmentMsg.ToggleOpen
+            }
+        })
+        assert app.overlays.attachment_bar.open
+        assert app.conversation.attachment_bar.open
+        let v3 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v3)
+        assert v3.node_count() > base_nodes
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Attachment {
+                msg: wf.app.message_actions.AttachmentMsg.Poll
+            }
+        })
+        assert app.overlays.poll_composer.is_some()
+        assert !app.overlays.attachment_bar.open
+        assert !app.conversation.attachment_bar.open
+        assert app.last_effect == "poll-composer-open"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.overlays.poll_composer.is_none()
+        assert app.last_effect == "escape-poll"
+
+        // Pairing screen paints through the host in dark and light palettes.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.PairingRefresh
+            }
+        })
+        assert app.overlays.pairing_open
+        let v4 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v4)
+        assert v4.node_count() > base_nodes
+        app.light = true
+        let v5 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v5)
+        assert v5.node_count() > base_nodes
+        app.light = false
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Close { kind: wf.app.overlay_host.OverlayKind.Pairing }
+        })
+        assert !app.overlays.pairing_open
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Gated real sidecar test (WHATFAST_TEST_REAL_BACKEND=1)
 // ---------------------------------------------------------------------------
 
