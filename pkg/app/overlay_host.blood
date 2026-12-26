@@ -1,0 +1,2968 @@
+namespace wf.app.overlay_host
+
+// Host raiz de overlays (oraculo A12/A10/B3): concentra el estado de los
+// menus, visores, zaps, llamadas, dialogos y confirmaciones que flotan sobre
+// la ventana, los enruta a los `update` reales de cada modulo, respeta el
+// z-order del oraculo (crates/whatfast-ui/src/render/mod.rs:1422-1643) y su
+// orden de Escape (app/navigation.rs:1417-1590 + render/mod.rs:884-1013).
+//
+// El shell guarda un OverlayHostState, arma un OverlayHostCtx por frame con su
+// store/paleta/escala/viewport y llama a `update` con los OverlayMsg que
+// llegan desde `draw` (que emite ui.View<OverlayMsg>). `escape` y
+// `handle_escape` resuelven la tecla Escape en el orden del oraculo.
+//
+// Aproximaciones de ui 0.0.23 (documentadas):
+// - No hay posicionamiento absoluto: los menus flotantes de chat se montan con
+//   columnas alineadas y padding calculado, igual que sidebar.blood.
+// - El AttachmentBar pertenece al composer (el oraculo no lo dibuja en la raiz):
+//   el host guarda su estado y enruta sus mensajes; el shell lo pinta en la
+//   columna del composer con `draw_attachment_bar`. No se dibuja en `draw`.
+// - `render_video_viewer` entrega un Msg sin fraccion para `on_seek`; el host
+//   expone `seek_video` y trata VideoSeek como no-op (sin fraccion).
+// - El album es sin estado (`wf.app.album`): su galeria vive en
+//   `ViewerState.image_viewer` y sus mensajes se enrutan por OverlayMsg.Album.
+
+// ---------------------------------------------------------------------------
+// Tipos
+// ---------------------------------------------------------------------------
+
+/// Capa activa del host. El orden de declaracion no es el z-order: ver
+/// `active_kind` y `draw`.
+@derive(Copy, Eq)
+pub enum OverlayKind {
+    None
+    Pairing
+    AttachmentBar
+    ReactionDetails
+    VideoFullscreen
+    ImageViewer
+    ZapViewer
+    ImageContextMenu
+    ConfirmLogout
+    ConfirmDeleteMessage
+    ConfirmChatAction
+    ViewOnceInfo
+    CreateGroup
+    AvatarViewer
+    ConfirmDeleteStatus
+    ChatContextMenu
+    ParticipantMenu
+    ChatMenu
+    ChatSoundMenu
+    MessageMenu
+    ForwardPicker
+    PollComposer
+    ZapComposer
+    Call
+    PinDialog
+    AppLock
+}
+
+/// Estado completo de todas las capas raiz que coordina el host.
+pub struct OverlayHostState {
+    // message_actions
+    pub message_menu: Option<wf.app.message_actions.MessageMenu> = Option<wf.app.message_actions.MessageMenu>.None
+    pub forward_picker: Option<wf.app.message_actions.ForwardPicker> = Option<wf.app.message_actions.ForwardPicker>.None
+    pub poll_composer: Option<wf.app.message_actions.PollComposerState> = Option<wf.app.message_actions.PollComposerState>.None
+    pub attachment_bar: wf.app.message_actions.AttachmentBar = wf.app.message_actions.AttachmentBar {}
+    // visores: viewers + video (el album es sin estado; ver cabecera)
+    pub viewers: wf.app.viewers.ViewerState = wf.app.viewers.ViewerState.new()
+    pub video_playback: wf.app.video.VideoPlayback = wf.app.video.VideoPlayback.default()
+    pub video_attachment: Option<wf.protocol.AttachmentContent> = Option<wf.protocol.AttachmentContent>.None
+    pub video_dragging: bool = false
+    pub avatar_viewer_image: ui.ImageId = ui.ImageId.none()
+    pub viewer_status: wf.protocol.MessageStatus = wf.protocol.MessageStatus.Unspecified
+    pub viewer_starred: bool = false
+    pub viewer_pinned: bool = false
+    pub image_fit_override: Option<(f32, f32)> = Option<(f32, f32)>.None
+    // zaps
+    pub zaps: wf.app.zaps.ZapState = wf.app.zaps.ZapState {}
+    // llamadas
+    pub calls: wf.app.calls.CallsState = wf.app.calls.CallsState.new()
+    pub call_avatar: ui.ImageId = ui.ImageId.none()
+    // overlays/dialogos
+    pub overlays: wf.app.overlays.OverlaysState = wf.app.overlays.OverlaysState.new()
+    pub pairing_open: bool = false
+    // chat_info
+    pub reaction_details: wf.app.chat_info.ReactionDetailsPanel = wf.app.chat_info.ReactionDetailsPanel.new()
+    pub participant_menu: wf.app.chat_info.ParticipantMenuPanel = wf.app.chat_info.ParticipantMenuPanel.new()
+    // menus de la columna de chats (sidebar)
+    pub chat_context_menu: Option<wf.app.sidebar.ChatContextMenu> = Option<wf.app.sidebar.ChatContextMenu>.None
+    pub chat_menu: Option<wf.app.sidebar.ChatMenu> = Option<wf.app.sidebar.ChatMenu>.None
+    pub chat_sound_menu: Option<wf.app.sidebar.ChatSoundMenu> = Option<wf.app.sidebar.ChatSoundMenu>.None
+}
+
+pub fn OverlayHostState.new() -> OverlayHostState {
+    OverlayHostState {}
+}
+
+/// Capa mas alta (la ultima que el oraculo dibuja) entre las activas.
+pub fn OverlayHostState.active_kind(state: OverlayHostState) -> OverlayKind {
+    if state.overlays.locked {
+        return OverlayKind.AppLock
+    }
+    if state.overlays.pin_dialog.is_some() {
+        return OverlayKind.PinDialog
+    }
+    if state.calls.call.is_some() {
+        return OverlayKind.Call
+    }
+    if state.zaps.composer.is_some() {
+        return OverlayKind.ZapComposer
+    }
+    if state.poll_composer.is_some() {
+        return OverlayKind.PollComposer
+    }
+    if state.forward_picker.is_some() {
+        return OverlayKind.ForwardPicker
+    }
+    if state.message_menu.is_some() {
+        return OverlayKind.MessageMenu
+    }
+    if state.chat_sound_menu.is_some() {
+        return OverlayKind.ChatSoundMenu
+    }
+    if state.chat_menu.is_some() {
+        return OverlayKind.ChatMenu
+    }
+    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+        return OverlayKind.ParticipantMenu
+    }
+    if state.chat_context_menu.is_some() {
+        return OverlayKind.ChatContextMenu
+    }
+    if state.viewers.confirm_delete_status.is_some() {
+        return OverlayKind.ConfirmDeleteStatus
+    }
+    if state.viewers.avatar_viewer.is_some() {
+        return OverlayKind.AvatarViewer
+    }
+    if state.overlays.create_group.is_some() {
+        return OverlayKind.CreateGroup
+    }
+    if state.viewers.view_once_info_open {
+        return OverlayKind.ViewOnceInfo
+    }
+    if state.overlays.confirm_chat_action.is_some() {
+        return OverlayKind.ConfirmChatAction
+    }
+    if state.overlays.confirm_delete_message.is_some() {
+        return OverlayKind.ConfirmDeleteMessage
+    }
+    if state.overlays.confirm_logout_open {
+        return OverlayKind.ConfirmLogout
+    }
+    if state.viewers.image_context_menu.is_some() {
+        return OverlayKind.ImageContextMenu
+    }
+    if state.zaps.viewer.is_some() {
+        return OverlayKind.ZapViewer
+    }
+    if state.viewers.image_viewer.is_some() {
+        return OverlayKind.ImageViewer
+    }
+    if state.viewers.video_fullscreen {
+        return OverlayKind.VideoFullscreen
+    }
+    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+        return OverlayKind.ReactionDetails
+    }
+    if state.pairing_open {
+        return OverlayKind.Pairing
+    }
+    if state.attachment_bar.open {
+        return OverlayKind.AttachmentBar
+    }
+    OverlayKind.None
+}
+
+pub fn OverlayHostState.has_any(state: OverlayHostState) -> bool {
+    state.active_kind() != OverlayKind.None
+}
+
+/// Si la capa indicada bloquea la interaccion con lo que hay debajo.
+pub fn kind_is_modal(kind: OverlayKind) -> bool {
+    match kind {
+        .None => false
+        .AttachmentBar => false
+        .Call => false
+        _ => true
+    }
+}
+
+/// Si alguna capa activa bloquea la interaccion de fondo (no solo la de mas
+/// arriba: un modal debajo de la barra de llamada tambien bloquea).
+pub fn OverlayHostState.is_modal(state: OverlayHostState) -> bool {
+    if state.overlays.locked {
+        return true
+    }
+    if state.overlays.pin_dialog.is_some() {
+        return true
+    }
+    match state.calls.call.clone() {
+        .Some(call) => if call.incoming && call.phase == "incoming" {
+            return true
+        },
+        .None => ()
+    }
+    if state.zaps.composer.is_some() || state.zaps.viewer.is_some() {
+        return true
+    }
+    if state.poll_composer.is_some() || state.forward_picker.is_some() {
+        return true
+    }
+    if state.message_menu.is_some() {
+        return true
+    }
+    if state.chat_sound_menu.is_some() || state.chat_menu.is_some() || state.chat_context_menu.is_some() {
+        return true
+    }
+    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+        return true
+    }
+    if state.viewers.confirm_delete_status.is_some() || state.viewers.avatar_viewer.is_some() {
+        return true
+    }
+    if state.overlays.create_group.is_some() || state.overlays.confirm_chat_action.is_some() {
+        return true
+    }
+    if state.overlays.confirm_delete_message.is_some() || state.overlays.confirm_logout_open {
+        return true
+    }
+    if state.viewers.view_once_info_open || state.viewers.image_context_menu.is_some() {
+        return true
+    }
+    if state.viewers.image_viewer.is_some() || state.viewers.video_fullscreen {
+        return true
+    }
+    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+        return true
+    }
+    if state.pairing_open {
+        return true
+    }
+    false
+}
+
+/// Datos de solo lectura que el shell presta al host en cada llamada.
+pub struct OverlayHostCtx {
+    pub store: wf.model.Store = wf.model.Store.new()
+    pub pal: wf.app.theme.Palette = wf.app.theme.palette_for_id("whatsapp-dark")
+    pub catalog: wf.i18n.Catalog = wf.i18n.Catalog.fallback()
+    pub scale: f32 = 1.0
+    pub viewport_w: f32 = 1200.0
+    pub viewport_h: f32 = 800.0
+    pub now_ms: i64 = 0i64
+    pub tz_offset_min: i32 = 0i32
+    pub images: Map<str, ui.ImageId> = Map.new()
+    pub avatars: Map<str, ui.ImageId> = Map.new()
+    pub connected: bool = false
+    pub favorites: Set<str> = Set.new()
+    pub chat_sounds: Map<str, str> = Map.new()
+    pub pinned_messages: Map<str, Vec<wf.protocol.PinnedMessage>> = Map.new()
+    pub starred: Map<str, Set<str>> = Map.new()
+}
+
+pub fn OverlayHostCtx.new() -> OverlayHostCtx {
+    OverlayHostCtx {}
+}
+
+/// Lo que el host le pide al shell que ejecute (RPC, portapapeles, navegacion,
+/// motores de media). Cada variante es una accion real del oraculo.
+pub enum OverlayAction {
+    None
+    Close { kind: OverlayKind }
+    OpenConfirmDelete { message_ids: Vec<str>, for_everyone: bool }
+    OpenConfirmChatAction { chat_id: str, delete: bool }
+    OpenConfirmDeleteStatus { message_id: str }
+    SendMessageAction {
+        chat_id: str
+        message_id: str
+        text: str
+        action: wf.app.message_actions.MessageAction
+    }
+    ForwardOpened { source_chat_id: str, message_ids: Vec<str> }
+    ForwardToChat {
+        source_chat_id: str
+        message_ids: Vec<str>
+        chat_ids: Vec<str>
+    }
+    ShareText { text: str, chat_ids: Vec<str> }
+    ShareContact { chat_ids: Vec<str> }
+    SendPoll {
+        chat_id: str
+        question: str
+        options: Vec<str>
+        selectable_options_count: u32
+    }
+    OpenPollComposer { chat_id: str }
+    AttachmentChooseFile { kind: wf.protocol.AttachmentKind }
+    AttachmentAction {
+        action: wf.app.message_actions.AttachmentAction
+        chat_id: str
+    }
+    PickEmoji { chat_id: str, message_id: str, emoji: str }
+    Reply { chat_id: str, message_id: str }
+    Edit { chat_id: str, message_id: str }
+    Copy { text: str }
+    CopyNumber { number: str }
+    CopyImage { path: str }
+    Translate { chat_id: str, message_id: str, text: str }
+    Download { chat_id: str, message_id: str }
+    SaveAs { chat_id: str, message_id: str }
+    DownloadGroup { chat_id: str, ids: Vec<str> }
+    SaveViewedAs { path: str, caption: str }
+    OpenWith { path: str }
+    GoToMessage { message_id: str }
+    SearchWeb { caption: str }
+    PinMessage { chat_id: str, message_id: str, pinned: bool }
+    StarMessage { chat_id: str, message_id: str, starred: bool }
+    SelectMessages { chat_id: str, message_id: str }
+    ToggleSelection { ids: Vec<str> }
+    OpenImage { chat_id: str, message_id: str }
+    OpenMessageMenu { chat_id: str, message_id: str }
+    OpenParticipantMenu { chat_id: str, message_id: str }
+    OpenCall { chat_id: str, video: bool, actions: Vec<wf.app.calls.CallAction> }
+    Call { actions: Vec<wf.app.calls.CallAction> }
+    VideoToggle { action: wf.app.video.ToggleAction }
+    VideoSeek { seconds: f32 }
+    VideoMute { muted: bool }
+    Zap { actions: Vec<wf.app.zaps.ZapAction> }
+    DeleteMessage { message_ids: Vec<str>, for_everyone: bool }
+    DeleteChat { chat_id: str }
+    ClearChat { chat_id: str }
+    DeleteStatus { message_id: str }
+    Lock { handled: bool }
+    Unlock
+    Logout
+    EnableAppLock { pin: str }
+    DisableAppLock
+    CreateGroup { subject: str, participant_jids: Vec<str> }
+    CreateGroupCreated { chat: wf.protocol.Chat }
+    CreateGroupFailed { message: str }
+    RefreshPairing
+    HardRestartBackend
+    OpenInfo { chat_id: str }
+    OpenSearch { chat_id: str }
+    ToggleChatPin { chat_id: str }
+    ToggleChatMute { chat_id: str }
+    ToggleChatArchive { chat_id: str }
+    ToggleFavorite { chat_id: str }
+    MarkChatRead { chat_id: str }
+    MarkChatUnread { chat_id: str }
+    ToggleBlocked { chat_id: str }
+    ChooseChatSound { chat_id: str, value: Option<str> }
+    PickChatSoundFile { chat_id: str }
+    OpenChat {
+        chat_id: str
+        participant_id: str
+        phone_number: str
+        name: str
+        message_id: str
+        preview: str
+    }
+    ReplyPrivately {
+        chat_id: str
+        participant_id: str
+        phone_number: str
+        name: str
+        message_id: str
+        preview: str
+    }
+    VotePoll { chat_id: str, message_id: str, options: Vec<str> }
+    AnswerInteractive {
+        chat_id: str
+        message_id: str
+        option: wf.protocol.InteractiveOption
+        button_text: str
+    }
+    OpenSenderMenu { sender_id: str }
+    Toast { message: str }
+}
+
+/// Mensajes que entiende el host: los de cada modulo envueltos (para que
+/// draw_* emita directo sus mensajes reales) mas los eventos propios del host.
+pub enum OverlayMsg {
+    Noop
+    Escape
+    Close { kind: OverlayKind }
+    Toast { message: str }
+    Menu { msg: wf.app.message_actions.MessageMenuMsg }
+    Forward { msg: wf.app.message_actions.ForwardMsg }
+    Poll { msg: wf.app.message_actions.PollMsg }
+    Attachment { msg: wf.app.message_actions.AttachmentMsg }
+    Viewer { msg: wf.app.viewers.ViewerMsg }
+    Zap { msg: wf.app.zaps.ZapMsg }
+    Call { msg: wf.app.calls.CallMsg }
+    Overlays { msg: wf.app.overlays.OverlaysMsg }
+    ParticipantMenu { msg: wf.app.chat_info.ParticipantMenuMsg }
+    ReactionDetails { msg: wf.app.chat_info.ReactionDetailsMsg }
+    Album { msg: wf.app.album.AlbumMsg }
+    VideoClose
+    VideoToggle
+    VideoToggleSmall
+    VideoSeek
+    VideoBack5
+    VideoForward5
+    VideoMute
+    OpenCall { chat_id: str, video: bool }
+    ChatContextPick { action: wf.app.sidebar.ChatContextAction, chat_id: str }
+    ChatMenuPick { action: wf.app.sidebar.ChatMenuAction, chat_id: str }
+    CloseChatContextMenu
+    CloseChatMenu
+    CloseChatSoundMenu
+    ChooseChatSound { chat_id: str, value: Option<str> }
+    ChooseChatSoundFile { chat_id: str }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers internos de consulta
+// ---------------------------------------------------------------------------
+
+priv fn selected_chat_id(ctx: OverlayHostCtx) -> str {
+    match ctx.store.selected_chat_id.clone() {
+        .Some(id) => id
+        .None => ""
+    }
+}
+
+priv fn selected_messages(ctx: OverlayHostCtx) -> Vec<wf.protocol.Message> {
+    let chat_id = selected_chat_id(ctx)
+    if chat_id.is_empty() {
+        let empty: Vec<wf.protocol.Message> = []
+        return empty
+    }
+    ctx.store.messages_for(chat_id)
+}
+
+priv fn is_pinned_ctx(ctx: OverlayHostCtx, chat_id: str, message_id: str) -> bool {
+    match ctx.pinned_messages.lookup_str(chat_id) {
+        .Some(pins) => {
+            for i in 0..pins.len() {
+                if pins[i].message_id == message_id {
+                    return true
+                }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+priv fn is_starred_ctx(ctx: OverlayHostCtx, chat_id: str, message_id: str) -> bool {
+    match ctx.starred.lookup_str(chat_id) {
+        .Some(ids) => ids.contains_str(message_id)
+        .None => false
+    }
+}
+
+priv fn collapse_spaces(text: str) -> str {
+    let words: Vec<str> = []
+    let parts = text.split(" ")
+    for i in 0..parts.len() {
+        let word = parts[i].trim().clone()
+        if !word.is_empty() {
+            words.push(word)
+        }
+    }
+    std.text.join(words, " ")
+}
+
+/// Vista previa de 96 caracteres para el menu de participante (port de
+/// message_preview del oracle).
+priv fn message_preview(message: wf.protocol.Message, catalog: wf.i18n.Catalog) -> str {
+    if message.revoked {
+        return catalog.t("This message was deleted")
+    }
+    let raw = wf.model.message_text(message.clone())
+    let flat = collapse_spaces(raw.trim().clone())
+    if flat.is_empty() {
+        return catalog.t("Media message")
+    }
+    let cut = wf.app.media_downloads.take_chars(flat.clone(), 96u64)
+    if cut == flat {
+        cut
+    } else {
+        "${cut}."
+    }
+}
+
+priv fn local_jid_part(jid: str) -> str {
+    let at = jid.find("@") ?? jid.len()
+    jid[0..at].clone()
+}
+
+// ---------------------------------------------------------------------------
+// Helpers de apertura
+// ---------------------------------------------------------------------------
+
+pub fn open_message_menu(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message_id: str,
+    x: f32,
+    y: f32,
+) -> bool {
+    let message = match ctx.store.message_by_id(chat_id.clone(), message_id.clone()) {
+        .Some(value) => value
+        .None => return false
+    }
+    let messages = ctx.store.messages_for(chat_id.clone())
+    let album_ids = wf.app.album.album_ids_for_message(
+        messages,
+        message_id.clone(),
+        ctx.now_ms,
+        ctx.tz_offset_min,
+    )
+    let album_size = if album_ids.is_empty() { 1u64 } else { album_ids.len() }
+    let pinned = is_pinned_ctx(ctx, chat_id.clone(), message_id.clone())
+    let starred = is_starred_ctx(ctx, chat_id.clone(), message_id.clone())
+    let menu = wf.app.message_actions.MessageMenu.new(
+        chat_id.clone(),
+        message,
+        pinned,
+        starred,
+        ctx.now_ms,
+        ctx.scale,
+        album_size,
+    )
+    menu.at(x, y)
+    state.message_menu = Option<wf.app.message_actions.MessageMenu>.Some(menu)
+    state.attachment_bar.open = false
+    let _ = wf.app.chat_info.update_reaction_details(
+        mut state.reaction_details,
+        wf.app.chat_info.ReactionDetailsMsg.Close,
+    )
+    true
+}
+
+/// Abre el visor de fotos de la conversacion con la galeria de todas las
+/// imagenes del hilo y el album del mensaje (open_chat_image del oracle,
+/// sin tocar disco: incluye toda imagen no revocada con su ruta conocida).
+pub fn open_image_viewer(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message_id: str,
+) -> bool {
+    let messages = ctx.store.messages_for(chat_id.clone())
+    let gallery: Vec<wf.app.viewers.ViewerItem> = []
+    for i in 0..messages.len() {
+        let m = messages[i].clone()
+        if m.is_zap || m.revoked {
+            continue
+        }
+        match m.content.clone() {
+            .Some(.Image(image)) => {
+                let viewer_path = wf.app.album.image_viewer_path(image.clone())
+                let row_path = wf.app.album.image_row_path(image.clone())
+                let path: str = ""
+                if !viewer_path.is_empty() {
+                    path = viewer_path.clone()
+                } else {
+                    let candidates = wf.app.helpers.image_source_candidates(
+                        image.clone(),
+                        row_path.clone(),
+                        viewer_path.clone(),
+                    )
+                    for c in 0..candidates.len() {
+                        if path.is_empty() && !candidates[c].is_empty() {
+                            path = candidates[c].clone()
+                        }
+                    }
+                }
+                if path.is_empty() {
+                    continue
+                }
+                gallery.push(wf.app.viewers.ViewerItem {
+                    message_id: m.id.clone()
+                    path: path
+                    caption: image.caption.clone()
+                    sticker: image.sticker
+                    width: image.width
+                    height: image.height
+                    from_me: m.from_me
+                    sender_name: m.sender_name.trim().clone()
+                    sender_avatar: m.sender_avatar_path.clone()
+                    timestamp_ms: m.timestamp_ms
+                })
+            }
+            _ => ()
+        }
+    }
+    let target_index: u64 = 0u64
+    let found = false
+    for i in 0..gallery.len() {
+        if !found && gallery[i].message_id == message_id {
+            target_index = i
+            found = true
+        }
+    }
+    if !found {
+        return false
+    }
+    let title: str = ""
+    let avatar: str = ""
+    match ctx.store.chat_by_id(chat_id.clone()) {
+        .Some(chat) => {
+            title = chat.title.clone()
+            avatar = chat.avatar_path.clone()
+        }
+        .None => ()
+    }
+    let you = ctx.catalog.t(wf.app.media_downloads.TEXT_YOU)
+    for i in 0..gallery.len() {
+        let item = gallery[i].clone()
+        if item.from_me {
+            item.sender_name = you.clone()
+        } else if item.sender_name.is_empty() {
+            item.sender_name = title.clone()
+        }
+        if item.sender_avatar.is_empty() {
+            item.sender_avatar = avatar.clone()
+        }
+        gallery[i] = item
+    }
+    let album_ids = wf.app.album.album_ids_for_message(
+        messages.clone(),
+        message_id.clone(),
+        ctx.now_ms,
+        ctx.tz_offset_min,
+    )
+    let viewer = wf.app.viewers.ImageViewer {
+        chat_id: chat_id.clone()
+        message_id: message_id.clone()
+        gallery: gallery
+        album_ids: album_ids
+    }
+    viewer.show(target_index)
+    state.viewers.open_image(viewer)
+    state.image_fit_override = Option<(f32, f32)>.None
+    state.viewer_starred = is_starred_ctx(ctx, chat_id.clone(), message_id.clone())
+    state.viewer_pinned = is_pinned_ctx(ctx, chat_id.clone(), message_id.clone())
+    match ctx.store.message_by_id(chat_id.clone(), message_id.clone()) {
+        .Some(m) => state.viewer_status = m.status
+        .None => ()
+    }
+    let _ = wf.app.chat_info.update_reaction_details(
+        mut state.reaction_details,
+        wf.app.chat_info.ReactionDetailsMsg.Close,
+    )
+    true
+}
+
+/// Abre el visor de una pila de Zaps. `exists` lo provee el shell (disco) o
+/// un predicado puro en tests; el host no toca el filesystem.
+pub fn open_zap_viewer(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message_ids: Vec<str>,
+    start: u64,
+    exists: |str| -> bool,
+) -> Vec<wf.app.zaps.ZapAction> {
+    let messages = ctx.store.messages_for(chat_id.clone())
+    let chat = ctx.store.chat_by_id(chat_id.clone())
+    wf.app.zaps.open_viewer(
+        mut state.zaps,
+        chat_id,
+        message_ids,
+        messages,
+        start,
+        ctx.now_ms,
+        chat,
+        exists,
+        ctx.catalog.clone(),
+    )
+}
+
+/// Muestra la tarjeta/barra de una llamada (la llama wf.app.calls al recibir
+/// CallOffer o al marcar).
+pub fn open_call_card(mut state: OverlayHostState, call: wf.app.calls.CallState) {
+    state.calls.call = Option<wf.app.calls.CallState>.Some(call.clone())
+}
+
+pub fn open_incoming_call(
+    mut state: OverlayHostState,
+    chat_id: str,
+    call_id: str,
+    video: bool,
+) {
+    open_call_card(mut state, wf.app.calls.CallState {
+        call_id: call_id.clone()
+        chat_id: chat_id.clone()
+        phase: "incoming".clone()
+        incoming: true
+        video: video
+    })
+}
+
+/// Abre el detalle de reacciones de un emoji (port de open_reaction_details).
+pub fn open_reaction_details(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message_id: str,
+    emoji: str,
+) -> bool {
+    let message = match ctx.store.message_by_id(chat_id.clone(), message_id.clone()) {
+        .Some(value) => value
+        .None => return false
+    }
+    let details = match wf.app.composer.ReactionDetails.new(chat_id.clone(), message, emoji.clone()) {
+        .Some(value) => value
+        .None => return false
+    }
+    let target = wf.app.chat_info.ReactionDetailsState {
+        chat_id: chat_id.clone()
+        message_id: details.message_id.clone()
+        emoji: emoji.clone()
+        reactions: details.reactions.clone()
+    }
+    let _ = wf.app.chat_info.update_reaction_details(
+        mut state.reaction_details,
+        wf.app.chat_info.ReactionDetailsMsg.Open { details: target },
+    )
+    true
+}
+
+/// Abre la ficha de un participante de grupo desde su mensaje.
+pub fn open_participant_menu(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message: wf.protocol.Message,
+    x: f32,
+    y: f32,
+) -> bool {
+    let name = if !message.sender_name.trim().is_empty() {
+        message.sender_name.trim().clone()
+    } else if !message.sender_phone_number.trim().is_empty() {
+        wf.core.phone.format(message.sender_phone_number.trim().clone())
+    } else if !message.sender_id.trim().is_empty() {
+        local_jid_part(message.sender_id.clone())
+    } else {
+        ctx.catalog.t("Unknown contact")
+    }
+    let phone = message.sender_phone_number.trim().clone()
+    let formatted = wf.core.phone.format(phone.clone())
+    let shows_number = !phone.is_empty() && formatted != phone
+    let preview = message_preview(message.clone(), ctx.catalog.clone())
+    let menu = wf.app.chat_info.ParticipantMenuState {
+        chat_id: chat_id.clone()
+        participant_id: message.sender_id.clone()
+        name: name
+        phone_number: phone
+        shows_number: shows_number
+        message_id: message.id.clone()
+        preview: preview
+        x: x
+        y: y
+    }
+    let _ = wf.app.chat_info.update_participant_menu(
+        mut state.participant_menu,
+        wf.app.chat_info.ParticipantMenuMsg.Open { menu: menu },
+    )
+    true
+}
+
+pub fn open_confirm_delete_message(
+    mut state: OverlayHostState,
+    message_ids: Vec<str>,
+    for_everyone: bool,
+    catalog: wf.i18n.Catalog,
+) {
+    if message_ids.is_empty() {
+        return
+    }
+    let target = wf.app.overlays.ConfirmDeleteMessageState {
+        message_ids: message_ids.clone()
+        delete_for_everyone: for_everyone
+    }
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.PromptDeleteMessage { target: target },
+        catalog,
+    )
+}
+
+/// Abre la confirmacion de borrar/vaciar un chat (delete=true borra el chat;
+/// delete=false lo limpia).
+pub fn open_confirm_delete_chat(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    delete: bool,
+) {
+    let title = match ctx.store.chat_by_id(chat_id.clone()) {
+        .Some(chat) => chat.title.clone()
+        .None => ""
+    }
+    let target = wf.app.overlays.ConfirmChatActionState {
+        chat_id: chat_id.clone()
+        title: title
+        delete: delete
+    }
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.PromptChatAction { target: target },
+        ctx.catalog.clone(),
+    )
+}
+
+pub fn open_confirm_delete_status(mut state: OverlayHostState, message_id: str) {
+    let _ = wf.app.viewers.update(
+        mut state.viewers,
+        wf.app.viewers.ViewerMsg.RequestDeleteStatus { message_id: message_id.clone() },
+    )
+}
+
+pub fn open_create_group(mut state: OverlayHostState, catalog: wf.i18n.Catalog) {
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.OpenCreateGroup,
+        catalog,
+    )
+}
+
+pub fn open_pin_dialog(
+    mut state: OverlayHostState,
+    catalog: wf.i18n.Catalog,
+    mode: wf.app.overlays.PinDialogMode,
+) {
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.OpenPinDialog { mode: mode },
+        catalog,
+    )
+}
+
+pub fn open_logout_confirm(mut state: OverlayHostState, catalog: wf.i18n.Catalog) {
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.PromptLogout,
+        catalog,
+    )
+}
+
+/// Copia las credenciales del perfil y bloquea la app si hay hash (oracle:
+/// locked = !app_lock_hash.is_empty()).
+pub fn open_app_lock(mut state: OverlayHostState, salt: str, hash: str) {
+    state.overlays.configure_lock(salt, hash)
+}
+
+/// Fuerza el bloqueo aunque no haya hash configurado (OverlaysMsg.Lock).
+pub fn lock_app(mut state: OverlayHostState, catalog: wf.i18n.Catalog) {
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.Lock,
+        catalog,
+    )
+}
+
+/// Muestra la pantalla de vinculacion esperando el QR.
+pub fn open_pairing(mut state: OverlayHostState, catalog: wf.i18n.Catalog) {
+    state.pairing_open = true
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.PairingRefresh,
+        catalog,
+    )
+}
+
+/// Muestra la pantalla de vinculacion ya con un QR.
+pub fn open_pairing_qr(
+    mut state: OverlayHostState,
+    catalog: wf.i18n.Catalog,
+    code: str,
+    expires_at_ms: i64,
+) {
+    state.pairing_open = true
+    let _ = wf.app.overlays.update(
+        mut state.overlays,
+        wf.app.overlays.OverlaysMsg.PairingQr { code: code.clone(), expires_at_ms: expires_at_ms },
+        catalog,
+    )
+}
+
+/// Abre el dialogo de reenviar uno o varios mensajes.
+pub fn open_forward_picker(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    source_chat_id: str,
+    message_ids: Vec<str>,
+) -> bool {
+    if message_ids.is_empty() {
+        return false
+    }
+    let picker = wf.app.message_actions.ForwardPicker.new_many(source_chat_id, message_ids)
+    picker.set_scale(ctx.scale)
+    picker.set_chats(ctx.store.chats.clone())
+    state.forward_picker = Option<wf.app.message_actions.ForwardPicker>.Some(picker)
+    true
+}
+
+/// Abre el composer de encuesta.
+pub fn open_poll_composer(
+    mut state: OverlayHostState,
+    catalog: wf.i18n.Catalog,
+    scale: f32,
+) {
+    let composer = wf.app.message_actions.PollComposerState.new(catalog)
+    composer.set_scale(scale)
+    state.poll_composer = Option<wf.app.message_actions.PollComposerState>.Some(composer)
+    state.attachment_bar.open = false
+}
+
+/// Abre el visor de video a pantalla completa sobre un adjunto.
+pub fn open_video_fullscreen(
+    mut state: OverlayHostState,
+    chat_id: str,
+    message_id: str,
+    attachment: wf.protocol.AttachmentContent,
+    available: bool,
+    saved_volume: f32,
+    saved_muted: bool,
+) {
+    let key = (chat_id.clone(), message_id.clone())
+    let path = attachment.local_path.clone()
+    let duration = attachment.duration_seconds.to_f32()
+    let playback = wf.app.video.start_session(
+        key,
+        duration,
+        path,
+        available,
+        false,
+        saved_volume,
+        saved_muted,
+    )
+    state.video_attachment = Option<wf.protocol.AttachmentContent>.Some(attachment.clone())
+    state.video_playback = playback
+    state.viewers.video_fullscreen = true
+}
+
+pub fn open_chat_context_menu(
+    mut state: OverlayHostState,
+    store: wf.model.Store,
+    chat_id: str,
+    x: f32,
+    y: f32,
+) -> bool {
+    match store.chat_by_id(chat_id.clone()) {
+        .Some(_chat) => {
+            state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.Some(wf.app.sidebar.ChatContextMenu {
+                chat_id: chat_id.clone()
+                position_x: x
+                position_y: y
+            })
+            state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+            state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn open_chat_menu(
+    mut state: OverlayHostState,
+    store: wf.model.Store,
+    chat_id: str,
+    x: f32,
+    y: f32,
+) -> bool {
+    match store.chat_by_id(chat_id.clone()) {
+        .Some(_chat) => {
+            state.chat_menu = Option<wf.app.sidebar.ChatMenu>.Some(wf.app.sidebar.ChatMenu {
+                chat_id: chat_id.clone()
+                position_x: x
+                position_y: y
+            })
+            state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+            state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn open_chat_sound_menu(
+    mut state: OverlayHostState,
+    store: wf.model.Store,
+    chat_id: str,
+    x: f32,
+    y: f32,
+) -> bool {
+    match store.chat_by_id(chat_id.clone()) {
+        .Some(_chat) => {
+            state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.Some(wf.app.sidebar.ChatSoundMenu {
+                chat_id: chat_id.clone()
+                position_x: x
+                position_y: y
+            })
+            state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+            state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+            true
+        }
+        .None => false
+    }
+}
+
+pub fn seek_video(mut state: OverlayHostState, seconds: f32) -> f32 {
+    let fallback = match state.video_attachment.clone() {
+        .Some(attachment) => attachment.duration_seconds.to_f32()
+        .None => 0.0
+    }
+    let playback = state.video_playback.clone()
+    let target = playback.seek_to(seconds, fallback, true)
+    state.video_playback = playback
+    target
+}
+
+/// Traduce un click de burbuja (wf.app.message_view.BubbleHit) a la capa que
+/// corresponde abrir o a la accion del host, como el oraculo.
+pub fn from_bubble_click(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message: wf.protocol.Message,
+    hit: wf.app.message_view.BubbleHit,
+    x: f32,
+    y: f32,
+) -> OverlayAction {
+    match hit {
+        .Click => {
+            if wf.app.message_view.is_view_once(message.clone()) {
+                state.viewers.view_once_info_open = true
+            }
+            OverlayAction.None
+        }
+        .Aux { x: ax, y: ay } => {
+            if open_message_menu(mut state, ctx, chat_id.clone(), message.id.clone(), ax, ay) {
+                OverlayAction.OpenMessageMenu {
+                    chat_id: chat_id.clone()
+                    message_id: message.id.clone()
+                }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .Sender => {
+            if open_participant_menu(mut state, ctx, chat_id.clone(), message.clone(), x, y) {
+                OverlayAction.OpenParticipantMenu {
+                    chat_id: chat_id.clone()
+                    message_id: message.id.clone()
+                }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .Quote => {
+            if message.reply_to_message_id.is_empty() {
+                OverlayAction.None
+            } else {
+                OverlayAction.GoToMessage { message_id: message.reply_to_message_id.clone() }
+            }
+        }
+        .Image => {
+            if open_image_viewer(mut state, ctx, chat_id.clone(), message.id.clone()) {
+                OverlayAction.OpenImage {
+                    chat_id: chat_id.clone()
+                    message_id: message.id.clone()
+                }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .Reaction { emoji, from_me } => {
+            let wire = if from_me { "".clone() } else { emoji.clone() }
+            OverlayAction.PickEmoji {
+                chat_id: chat_id.clone()
+                message_id: message.id.clone()
+                emoji: wire
+            }
+        }
+        .ReactionAux { emoji } => {
+            let _ = open_reaction_details(mut state, ctx, chat_id.clone(), message.id.clone(), emoji);
+            OverlayAction.None
+        }
+        .PollOption { index, selected } => {
+            let _ = selected
+            let poll = match message.content.clone() {
+                .Some(.Poll(value)) => value
+                _ => return OverlayAction.None
+            }
+            if index >= poll.options.len() {
+                return OverlayAction.None
+            }
+            let option_name = poll.options[index].name.clone()
+            let single = poll.selectable_options_count <= 1u32
+            let desired: Vec<str> = []
+            for i in 0..poll.options.len() {
+                let option = poll.options[i].clone()
+                if option.selected_by_me && (!single || option.name != option_name) {
+                    desired.push(option.name.clone())
+                }
+            }
+            if !poll.options[index].selected_by_me {
+                desired.push(option_name)
+            }
+            OverlayAction.VotePoll {
+                chat_id: chat_id.clone()
+                message_id: message.id.clone()
+                options: desired
+            }
+        }
+        .InteractiveOption { index, option, button_text } => {
+            let _ = index
+            OverlayAction.AnswerInteractive {
+                chat_id: chat_id.clone()
+                message_id: message.id.clone()
+                option: option.clone()
+                button_text: button_text.clone()
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Update
+// ---------------------------------------------------------------------------
+
+priv fn open_forward_for_viewer(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    chat_id: str,
+    message_ids: Vec<str>,
+) -> OverlayAction {
+    let ids = message_ids.clone()
+    let _ = open_forward_picker(mut state, ctx, chat_id.clone(), ids.clone())
+    OverlayAction.ForwardOpened {
+        source_chat_id: chat_id.clone()
+        message_ids: ids
+    }
+}
+
+/// Enruta un OverlayMsg al update real del modulo correspondiente y devuelve
+/// la accion que el shell debe ejecutar.
+pub fn update(
+    mut state: OverlayHostState,
+    move msg: OverlayMsg,
+    ctx: OverlayHostCtx,
+) -> OverlayAction {
+    match move msg {
+        .Noop => OverlayAction.None,
+        .Toast { message } => OverlayAction.Toast { message: message },
+        .Escape => match escape(mut state) {
+            .Some(action) => action
+            .None => OverlayAction.None
+        },
+        .Close { kind } => match close_kind(mut state, kind) {
+            .Some(action) => action
+            .None => OverlayAction.None
+        },
+        .Menu { msg: inner } => {
+            let menu = match state.message_menu.clone() {
+                .Some(value) => value
+                .None => return OverlayAction.None
+            }
+            let result = wf.app.message_actions.update_menu(mut menu, inner)
+            match result {
+                .None => {
+                    state.message_menu = Option<wf.app.message_actions.MessageMenu>.Some(menu)
+                    OverlayAction.None
+                }
+                .Closed => {
+                    state.message_menu = Option<wf.app.message_actions.MessageMenu>.None
+                    OverlayAction.Close { kind: OverlayKind.MessageMenu }
+                }
+                .Chosen { action } => {
+                    state.message_menu = Option<wf.app.message_actions.MessageMenu>.None
+                    handle_message_action(mut state, ctx, menu, action)
+                }
+            }
+        }
+        .Forward { msg: inner } => {
+            let picker = match state.forward_picker.clone() {
+                .Some(value) => value
+                .None => return OverlayAction.None
+            }
+            let result = wf.app.message_actions.update_forward(mut picker, inner)
+            match result {
+                .None => {
+                    state.forward_picker = Option<wf.app.message_actions.ForwardPicker>.Some(picker)
+                    OverlayAction.None
+                }
+                .Some(action) => {
+                    state.forward_picker = Option<wf.app.message_actions.ForwardPicker>.None
+                    let source_chat_id = picker.source_chat_id.clone()
+                    let message_ids = picker.message_ids.clone()
+                    match action {
+                        .Cancel => OverlayAction.Close { kind: OverlayKind.ForwardPicker }
+                        .Forward(chat_ids) => {
+                            if picker.share_contact {
+                                OverlayAction.ShareContact { chat_ids: chat_ids }
+                            } else {
+                                match picker.share_text.clone() {
+                                    .Some(text) => OverlayAction.ShareText { text: text, chat_ids: chat_ids }
+                                    .None => OverlayAction.ForwardToChat {
+                                        source_chat_id: source_chat_id
+                                        message_ids: message_ids
+                                        chat_ids: chat_ids
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Poll { msg: inner } => {
+            let poll = match state.poll_composer.clone() {
+                .Some(value) => value
+                .None => return OverlayAction.None
+            }
+            let result = wf.app.message_actions.update_poll(mut poll, inner)
+            match result {
+                .None => {
+                    state.poll_composer = Option<wf.app.message_actions.PollComposerState>.Some(poll)
+                    OverlayAction.None
+                }
+                .Some(action) => {
+                    state.poll_composer = Option<wf.app.message_actions.PollComposerState>.None
+                    match action {
+                        .Cancel => OverlayAction.Close { kind: OverlayKind.PollComposer }
+                        .Create { question, options, selectable_options_count } => {
+                            let chat_id = selected_chat_id(ctx)
+                            OverlayAction.SendPoll {
+                                chat_id: chat_id
+                                question: question
+                                options: options
+                                selectable_options_count: selectable_options_count
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .Attachment { msg: inner } => {
+            let had_open = state.attachment_bar.open
+            let result = wf.app.message_actions.update_attachment(mut state.attachment_bar, inner)
+            let chat_id = selected_chat_id(ctx)
+            match result {
+                .None => if had_open && !state.attachment_bar.open {
+                    OverlayAction.Close { kind: OverlayKind.AttachmentBar }
+                } else {
+                    OverlayAction.None
+                },
+                .ChooseFile { kind } => OverlayAction.AttachmentChooseFile { kind: kind },
+                .Do { action } => match action {
+                    .Poll => {
+                        open_poll_composer(mut state, ctx.catalog.clone(), ctx.scale)
+                        OverlayAction.OpenPollComposer { chat_id: chat_id }
+                    }
+                    .Send { path, kind } => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Send { path: path, kind: kind }
+                        chat_id: chat_id
+                    }
+                    .Open { path } => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Open { path: path }
+                        chat_id: chat_id
+                    }
+                    .Saved { path } => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Saved { path: path }
+                        chat_id: chat_id
+                    }
+                    .SaveFailed { message } => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.SaveFailed { message: message }
+                        chat_id: chat_id
+                    }
+                    .Failed { message } => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Failed { message: message }
+                        chat_id: chat_id
+                    }
+                    .Photo => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Photo
+                        chat_id: chat_id
+                    }
+                    .Sticker => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Sticker
+                        chat_id: chat_id
+                    }
+                    .MakeSticker => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.MakeSticker
+                        chat_id: chat_id
+                    }
+                    .Contact => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Contact
+                        chat_id: chat_id
+                    }
+                    .Zap => OverlayAction.AttachmentAction {
+                        action: wf.app.message_actions.AttachmentAction.Zap
+                        chat_id: chat_id
+                    }
+                }
+            }
+        }
+        .Viewer { msg: inner } => {
+            let had_avatar = state.viewers.avatar_viewer.is_some()
+            let had_del_status = state.viewers.confirm_delete_status.is_some()
+            let had_video = state.viewers.video_fullscreen
+            let had_image_menu = state.viewers.image_context_menu.is_some()
+            let had_info = state.viewers.viewer_info_open
+            let had_rx = state.viewers.viewer_reactions_open
+            let had_image = state.viewers.image_viewer.is_some()
+            let had_view_once = state.viewers.view_once_info_open
+            let viewer_chat = match state.viewers.image_viewer.clone() {
+                .Some(viewer) => viewer.chat_id.clone()
+                .None => selected_chat_id(ctx)
+            }
+            let action = wf.app.viewers.update(mut state.viewers, inner)
+            match action {
+                .None => {
+                    if had_avatar && state.viewers.avatar_viewer.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.AvatarViewer }
+                    } else if had_del_status && state.viewers.confirm_delete_status.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ConfirmDeleteStatus }
+                    } else if had_view_once && !state.viewers.view_once_info_open {
+                        OverlayAction.Close { kind: OverlayKind.ViewOnceInfo }
+                    } else if had_image_menu && state.viewers.image_context_menu.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ImageContextMenu }
+                    } else if had_image && state.viewers.image_viewer.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ImageViewer }
+                    } else {
+                        OverlayAction.None
+                    }
+                }
+                .ImageOpened => OverlayAction.None,
+                .ImageClosed => OverlayAction.Close { kind: OverlayKind.ImageViewer },
+                .ImageStepped { .. } => OverlayAction.None,
+                .ImageShown { .. } => OverlayAction.None,
+                .Zoomed { .. } => OverlayAction.None,
+                .React { chat_id, message_id, emoji } => OverlayAction.PickEmoji {
+                    chat_id: chat_id
+                    message_id: message_id
+                    emoji: emoji
+                },
+                .Star { chat_id, message_id, starred } => OverlayAction.StarMessage {
+                    chat_id: chat_id
+                    message_id: message_id
+                    starred: starred
+                },
+                .Pin { message_id, pinned } => OverlayAction.PinMessage {
+                    chat_id: if viewer_chat.is_empty() { selected_chat_id(ctx) } else { viewer_chat }
+                    message_id: message_id
+                    pinned: pinned
+                },
+                .Reply { message_id } => OverlayAction.Reply {
+                    chat_id: viewer_chat
+                    message_id: message_id
+                },
+                .Delete { message_id } => {
+                    let ids: Vec<str> = []
+                    ids.push(message_id.clone())
+                    open_confirm_delete_message(mut state, ids.clone(), false, ctx.catalog.clone())
+                    OverlayAction.OpenConfirmDelete {
+                        message_ids: ids
+                        for_everyone: false
+                    }
+                }
+                .Forward { chat_id, message_id } => {
+                    let ids: Vec<str> = []
+                    ids.push(message_id)
+                    open_forward_for_viewer(mut state, ctx, chat_id, ids)
+                }
+                .Download { chat_id, message_id } => OverlayAction.Download {
+                    chat_id: chat_id
+                    message_id: message_id
+                },
+                .Copy { path } => OverlayAction.CopyImage { path: path },
+                .OpenWith { path } => OverlayAction.OpenWith { path: path },
+                .SaveViewedAs { path, caption } => OverlayAction.SaveViewedAs { path: path, caption: caption },
+                .DownloadAlbum { chat_id, ids } => OverlayAction.DownloadGroup { chat_id: chat_id, ids: ids },
+                .GoToMessage { message_id } => OverlayAction.GoToMessage { message_id: message_id },
+                .SearchWeb { caption } => OverlayAction.SearchWeb { caption: caption },
+                .DeleteStatus { message_id } => OverlayAction.DeleteStatus { message_id: message_id },
+                .CloseVideoFullscreen => {
+                    state.viewers.video_fullscreen = false
+                    let playback = state.video_playback.clone()
+                    playback.stop()
+                    state.video_playback = playback
+                    OverlayAction.Close { kind: OverlayKind.VideoFullscreen }
+                }
+                .EscapeHandled => {
+                    if had_avatar && state.viewers.avatar_viewer.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.AvatarViewer }
+                    } else if had_del_status && state.viewers.confirm_delete_status.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ConfirmDeleteStatus }
+                    } else if had_video && !state.viewers.video_fullscreen {
+                        OverlayAction.Close { kind: OverlayKind.VideoFullscreen }
+                    } else if had_image_menu && state.viewers.image_context_menu.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ImageContextMenu }
+                    } else if had_image && state.viewers.image_viewer.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ImageViewer }
+                    } else if had_view_once && !state.viewers.view_once_info_open {
+                        OverlayAction.Close { kind: OverlayKind.ViewOnceInfo }
+                    } else {
+                        // Cerro un panel interno del visor (info o reacciones):
+                        // la capa ImageViewer sigue abierta.
+                        OverlayAction.None
+                    }
+                }
+                .EscapeUnhandled => OverlayAction.None,
+            }
+        }
+        .Zap { msg: inner } => {
+            let playback = state.video_playback.clone()
+            let result = wf.app.zaps.update(
+                mut state.zaps,
+                inner,
+                ctx.now_ms,
+                playback,
+                ctx.catalog.clone(),
+            )
+            if result.actions.is_empty() {
+                OverlayAction.None
+            } else {
+                OverlayAction.Zap { actions: result.actions }
+            }
+        }
+        .Call { msg: inner } => {
+            let actions = wf.app.calls.update(mut state.calls, ctx.store.clone(), inner)
+            OverlayAction.Call { actions: actions }
+        }
+        .OpenCall { chat_id, video } => {
+            let actions: Vec<wf.app.calls.CallAction> = []
+            wf.app.calls.call_place(
+                mut state.calls,
+                ctx.store.clone(),
+                chat_id.clone(),
+                video,
+                mut actions,
+            )
+            OverlayAction.OpenCall { chat_id: chat_id, video: video, actions: actions }
+        }
+        .Overlays { msg: inner } => {
+            let was_locked = state.overlays.locked
+            let had_delete = state.overlays.confirm_delete_message.is_some()
+            let had_chat_action = state.overlays.confirm_chat_action.is_some()
+            let had_logout = state.overlays.confirm_logout_open
+            let had_pin = state.overlays.pin_dialog.is_some()
+            let had_group = state.overlays.create_group.is_some()
+            let action = wf.app.overlays.update(mut state.overlays, inner, ctx.catalog.clone())
+            match action {
+                .None => {
+                    if !was_locked && state.overlays.locked {
+                        OverlayAction.Lock { handled: true }
+                    } else if was_locked && !state.overlays.locked {
+                        OverlayAction.Unlock
+                    } else if had_delete && state.overlays.confirm_delete_message.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ConfirmDeleteMessage }
+                    } else if had_chat_action && state.overlays.confirm_chat_action.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.ConfirmChatAction }
+                    } else if had_logout && !state.overlays.confirm_logout_open {
+                        OverlayAction.Close { kind: OverlayKind.ConfirmLogout }
+                    } else if had_pin && state.overlays.pin_dialog.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.PinDialog }
+                    } else if had_group && state.overlays.create_group.is_none() {
+                        OverlayAction.Close { kind: OverlayKind.CreateGroup }
+                    } else {
+                        OverlayAction.None
+                    }
+                }
+                .RefreshPairing => OverlayAction.RefreshPairing,
+                .HardRestartBackend => OverlayAction.HardRestartBackend,
+                .DeleteMessages { message_ids, for_everyone } => OverlayAction.DeleteMessage {
+                    message_ids: message_ids
+                    for_everyone: for_everyone
+                },
+                .ChatAction { chat_id, delete } => if delete {
+                    OverlayAction.DeleteChat { chat_id: chat_id }
+                } else {
+                    OverlayAction.ClearChat { chat_id: chat_id }
+                },
+                .Logout => OverlayAction.Logout,
+                .EnableAppLock { pin } => OverlayAction.EnableAppLock { pin: pin },
+                .DisableAppLock => OverlayAction.DisableAppLock,
+                .CreateGroup { subject, participant_jids } => OverlayAction.CreateGroup {
+                    subject: subject
+                    participant_jids: participant_jids
+                },
+                .CreateGroupCreated { chat } => OverlayAction.CreateGroupCreated { chat: chat },
+                .CreateGroupFailed { message } => OverlayAction.CreateGroupFailed { message: message },
+                .LockKeyHandled { handled } => OverlayAction.Lock { handled: handled },
+            }
+        }
+        .ParticipantMenu { msg: inner } => {
+            let action = wf.app.chat_info.update_participant_menu(mut state.participant_menu, inner)
+            match action {
+                .None => OverlayAction.None,
+                .Closed => OverlayAction.Close { kind: OverlayKind.ParticipantMenu },
+                .Message { chat_id, participant_id, phone_number, name, message_id, preview } => {
+                    OverlayAction.OpenChat {
+                        chat_id: chat_id
+                        participant_id: participant_id
+                        phone_number: phone_number
+                        name: name
+                        message_id: message_id
+                        preview: preview
+                    }
+                }
+                .ReplyPrivately { chat_id, participant_id, phone_number, name, message_id, preview } => {
+                    OverlayAction.ReplyPrivately {
+                        chat_id: chat_id
+                        participant_id: participant_id
+                        phone_number: phone_number
+                        name: name
+                        message_id: message_id
+                        preview: preview
+                    }
+                }
+                .CopyNumber { number } => OverlayAction.CopyNumber { number: number },
+            }
+        }
+        .ReactionDetails { msg: inner } => {
+            let action = wf.app.chat_info.update_reaction_details(mut state.reaction_details, inner)
+            match action {
+                .None => OverlayAction.None,
+                .Closed => OverlayAction.Close { kind: OverlayKind.ReactionDetails },
+            }
+        }
+        .Album { msg: inner } => {
+            let action = wf.app.album.update(inner)
+            match action {
+                .None => OverlayAction.None,
+                .OpenImage { chat_id, message_id } => {
+                    if open_image_viewer(mut state, ctx, chat_id.clone(), message_id.clone()) {
+                        OverlayAction.OpenImage { chat_id: chat_id, message_id: message_id }
+                    } else {
+                        OverlayAction.None
+                    }
+                }
+                .SaveImage { chat_id, message_id } => OverlayAction.Download {
+                    chat_id: chat_id
+                    message_id: message_id
+                },
+                .DownloadAll { chat_id, ids } => OverlayAction.DownloadGroup { chat_id: chat_id, ids: ids },
+                .OpenMessageMenu { message_id, x, y } => {
+                    let chat_id = selected_chat_id(ctx)
+                    if open_message_menu(mut state, ctx, chat_id.clone(), message_id.clone(), x, y) {
+                        OverlayAction.OpenMessageMenu { chat_id: chat_id, message_id: message_id }
+                    } else {
+                        OverlayAction.None
+                    }
+                }
+                .OpenSenderMenu { sender_id } => {
+                    let chat_id = selected_chat_id(ctx)
+                    let messages = ctx.store.messages_for(chat_id.clone())
+                    let found = false
+                    let message = wf.protocol.Message {}
+                    for i in 0..messages.len() {
+                        if !found && messages[i].sender_id == sender_id {
+                            message = messages[i].clone()
+                            found = true
+                        }
+                    }
+                    if found && open_participant_menu(mut state, ctx, chat_id.clone(), message.clone(), 0.0, 0.0) {
+                        OverlayAction.OpenParticipantMenu { chat_id: chat_id, message_id: message.id.clone() }
+                    } else {
+                        OverlayAction.OpenSenderMenu { sender_id: sender_id }
+                    }
+                }
+                .ScrollToReply { message_id } => OverlayAction.GoToMessage { message_id: message_id },
+                .ClickReaction { chat_id, message_id, emoji, from_me } => {
+                    let wire = if from_me { "" } else { emoji }
+                    OverlayAction.PickEmoji {
+                        chat_id: chat_id
+                        message_id: message_id
+                        emoji: wire
+                    }
+                }
+                .ToggleSelection { ids } => OverlayAction.ToggleSelection { ids: ids },
+            }
+        }
+        .VideoClose => {
+            let was = state.viewers.video_fullscreen
+            state.viewers.video_fullscreen = false
+            let playback = state.video_playback.clone()
+            playback.stop()
+            state.video_playback = playback
+            if was {
+                OverlayAction.Close { kind: OverlayKind.VideoFullscreen }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .VideoToggle | .VideoToggleSmall => {
+            let playback = state.video_playback.clone()
+            match playback.key.clone() {
+                .Some(key) => {
+                    let action = playback.toggle_state(key)
+                    state.video_playback = playback
+                    OverlayAction.VideoToggle { action: action }
+                }
+                .None => {
+                    state.video_playback = playback
+                    OverlayAction.None
+                }
+            }
+        }
+        .VideoSeek => OverlayAction.None,
+        .VideoBack5 => {
+            let fallback = match state.video_attachment.clone() {
+                .Some(attachment) => attachment.duration_seconds.to_f32()
+                .None => 0.0
+            }
+            let playback = state.video_playback.clone()
+            let target = playback.position - 5.0
+            let seconds = playback.seek_to(target, fallback, true)
+            state.video_playback = playback
+            OverlayAction.VideoSeek { seconds: seconds }
+        }
+        .VideoForward5 => {
+            let fallback = match state.video_attachment.clone() {
+                .Some(attachment) => attachment.duration_seconds.to_f32()
+                .None => 0.0
+            }
+            let playback = state.video_playback.clone()
+            let target = playback.position + 5.0
+            let seconds = playback.seek_to(target, fallback, true)
+            state.video_playback = playback
+            OverlayAction.VideoSeek { seconds: seconds }
+        }
+        .VideoMute => {
+            let playback = state.video_playback.clone()
+            playback.muted = !playback.muted
+            let muted = playback.muted
+            state.video_playback = playback
+            OverlayAction.VideoMute { muted: muted }
+        }
+        .ChatContextPick { action, chat_id } => {
+            state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+            match action {
+                .Pin => OverlayAction.ToggleChatPin { chat_id: chat_id },
+                .Mute => OverlayAction.ToggleChatMute { chat_id: chat_id },
+                .Archive => OverlayAction.ToggleChatArchive { chat_id: chat_id },
+                .Favorite => OverlayAction.ToggleFavorite { chat_id: chat_id },
+                .MarkRead => OverlayAction.MarkChatRead { chat_id: chat_id },
+                .MarkUnread => OverlayAction.MarkChatUnread { chat_id: chat_id },
+                .Block => OverlayAction.ToggleBlocked { chat_id: chat_id },
+                .Clear => {
+                    open_confirm_delete_chat(mut state, ctx, chat_id.clone(), false)
+                    OverlayAction.OpenConfirmChatAction { chat_id: chat_id, delete: false }
+                }
+                .Delete => {
+                    open_confirm_delete_chat(mut state, ctx, chat_id.clone(), true)
+                    OverlayAction.OpenConfirmChatAction { chat_id: chat_id, delete: true }
+                }
+            }
+        }
+        .ChatMenuPick { action, chat_id } => {
+            let pos_x = match state.chat_menu.clone() {
+                .Some(menu) => menu.position_x
+                .None => 0.0
+            }
+            let pos_y = match state.chat_menu.clone() {
+                .Some(menu) => menu.position_y
+                .None => 0.0
+            }
+            state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+            match action {
+                .Info => OverlayAction.OpenInfo { chat_id: chat_id },
+                .Search => OverlayAction.OpenSearch { chat_id: chat_id },
+                .Mute => OverlayAction.ToggleChatMute { chat_id: chat_id },
+                .Sound => {
+                    state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.Some(wf.app.sidebar.ChatSoundMenu {
+                        chat_id: chat_id
+                        position_x: pos_x
+                        position_y: pos_y
+                    })
+                    OverlayAction.None
+                }
+                .Favorite => OverlayAction.ToggleFavorite { chat_id: chat_id },
+                .Block => OverlayAction.ToggleBlocked { chat_id: chat_id },
+                .Clear => {
+                    open_confirm_delete_chat(mut state, ctx, chat_id.clone(), false)
+                    OverlayAction.OpenConfirmChatAction { chat_id: chat_id, delete: false }
+                }
+                .Delete => {
+                    open_confirm_delete_chat(mut state, ctx, chat_id.clone(), true)
+                    OverlayAction.OpenConfirmChatAction { chat_id: chat_id, delete: true }
+                }
+            }
+        }
+        .CloseChatContextMenu => {
+            if state.chat_context_menu.is_some() {
+                state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+                OverlayAction.Close { kind: OverlayKind.ChatContextMenu }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .CloseChatMenu => {
+            if state.chat_menu.is_some() {
+                state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+                OverlayAction.Close { kind: OverlayKind.ChatMenu }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .CloseChatSoundMenu => {
+            if state.chat_sound_menu.is_some() {
+                state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+                OverlayAction.Close { kind: OverlayKind.ChatSoundMenu }
+            } else {
+                OverlayAction.None
+            }
+        }
+        .ChooseChatSound { chat_id, value } => OverlayAction.ChooseChatSound {
+            chat_id: chat_id
+            value: value
+        },
+        .ChooseChatSoundFile { chat_id } => {
+            state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+            OverlayAction.PickChatSoundFile { chat_id: chat_id }
+        }
+    }
+}
+
+priv fn handle_message_action(
+    mut state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    menu: wf.app.message_actions.MessageMenu,
+    action: wf.app.message_actions.MessageAction,
+) -> OverlayAction {
+    match action {
+        .Forward => {
+            let ids: Vec<str> = []
+            ids.push(menu.message_id.clone())
+            let _ = open_forward_picker(mut state, ctx, menu.chat_id.clone(), ids.clone())
+            OverlayAction.ForwardOpened {
+                source_chat_id: menu.chat_id.clone()
+                message_ids: ids
+            }
+        }
+        .Delete => {
+            let ids: Vec<str> = []
+            ids.push(menu.message_id.clone())
+            open_confirm_delete_message(mut state, ids.clone(), false, ctx.catalog.clone())
+            OverlayAction.OpenConfirmDelete {
+                message_ids: ids
+                for_everyone: false
+            }
+        }
+        .DeleteForEveryone => {
+            let ids: Vec<str> = []
+            ids.push(menu.message_id.clone())
+            open_confirm_delete_message(mut state, ids.clone(), true, ctx.catalog.clone())
+            OverlayAction.OpenConfirmDelete {
+                message_ids: ids
+                for_everyone: true
+            }
+        }
+        _ => OverlayAction.SendMessageAction {
+            chat_id: menu.chat_id.clone()
+            message_id: menu.message_id.clone()
+            text: menu.text.clone()
+            action: action
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Escape y cierre por capa
+// ---------------------------------------------------------------------------
+
+/// Cierra la capa indicada. Devuelve la accion asociada (Close, o Zap cuando
+/// cerrar el visor de Zaps dispara StopVideo) o None si no estaba abierta.
+pub fn close_kind(mut state: OverlayHostState, kind: OverlayKind) -> Option<OverlayAction> {
+    match kind {
+        .None => Option.None,
+        .Pairing => if state.pairing_open {
+            state.pairing_open = false
+            Option.Some(OverlayAction.Close { kind: OverlayKind.Pairing })
+        } else {
+            Option.None
+        },
+        .AttachmentBar => if state.attachment_bar.open {
+            let _ = wf.app.message_actions.update_attachment(
+                mut state.attachment_bar,
+                wf.app.message_actions.AttachmentMsg.Close,
+            )
+            Option.Some(OverlayAction.Close { kind: OverlayKind.AttachmentBar })
+        } else {
+            Option.None
+        },
+        .ReactionDetails => if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+            let _ = wf.app.chat_info.update_reaction_details(
+                mut state.reaction_details,
+                wf.app.chat_info.ReactionDetailsMsg.Close,
+            )
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ReactionDetails })
+        } else {
+            Option.None
+        },
+        .VideoFullscreen => if state.viewers.video_fullscreen {
+            state.viewers.video_fullscreen = false
+            let playback = state.video_playback.clone()
+            playback.stop()
+            state.video_playback = playback
+            Option.Some(OverlayAction.Close { kind: OverlayKind.VideoFullscreen })
+        } else {
+            Option.None
+        },
+        .ImageViewer => if state.viewers.image_viewer.is_some() {
+            state.viewers.close_image()
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ImageViewer })
+        } else {
+            Option.None
+        },
+        .ZapViewer => if state.zaps.viewer.is_some() {
+            let actions = wf.app.zaps.close_viewer(mut state.zaps)
+            Option.Some(OverlayAction.Zap { actions: actions })
+        } else {
+            Option.None
+        },
+        .ImageContextMenu => if state.viewers.image_context_menu.is_some() {
+            let _ = wf.app.viewers.update(mut state.viewers, wf.app.viewers.ViewerMsg.CloseMenu)
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ImageContextMenu })
+        } else {
+            Option.None
+        },
+        .ConfirmLogout => if state.overlays.confirm_logout_open {
+            state.overlays.confirm_logout_open = false
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmLogout })
+        } else {
+            Option.None
+        },
+        .ConfirmDeleteMessage => if state.overlays.confirm_delete_message.is_some() {
+            state.overlays.confirm_delete_message = Option<wf.app.overlays.ConfirmDeleteMessageState>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmDeleteMessage })
+        } else {
+            Option.None
+        },
+        .ConfirmChatAction => if state.overlays.confirm_chat_action.is_some() {
+            state.overlays.confirm_chat_action = Option<wf.app.overlays.ConfirmChatActionState>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmChatAction })
+        } else {
+            Option.None
+        },
+        .ViewOnceInfo => if state.viewers.view_once_info_open {
+            state.viewers.view_once_info_open = false
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ViewOnceInfo })
+        } else {
+            Option.None
+        },
+        .CreateGroup => if state.overlays.create_group.is_some() {
+            let _ = wf.app.overlays.update(
+                mut state.overlays,
+                wf.app.overlays.OverlaysMsg.CloseCreateGroup,
+                wf.i18n.Catalog.fallback(),
+            )
+            Option.Some(OverlayAction.Close { kind: OverlayKind.CreateGroup })
+        } else {
+            Option.None
+        },
+        .AvatarViewer => if state.viewers.avatar_viewer.is_some() {
+            state.viewers.avatar_viewer = Option<wf.app.viewers.AvatarViewer>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.AvatarViewer })
+        } else {
+            Option.None
+        },
+        .ConfirmDeleteStatus => if state.viewers.confirm_delete_status.is_some() {
+            state.viewers.confirm_delete_status = Option<str>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmDeleteStatus })
+        } else {
+            Option.None
+        },
+        .ChatContextMenu => if state.chat_context_menu.is_some() {
+            state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ChatContextMenu })
+        } else {
+            Option.None
+        },
+        .ParticipantMenu => if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+            let _ = wf.app.chat_info.update_participant_menu(
+                mut state.participant_menu,
+                wf.app.chat_info.ParticipantMenuMsg.Close,
+            )
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ParticipantMenu })
+        } else {
+            Option.None
+        },
+        .ChatMenu => if state.chat_menu.is_some() {
+            state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ChatMenu })
+        } else {
+            Option.None
+        },
+        .ChatSoundMenu => if state.chat_sound_menu.is_some() {
+            state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ChatSoundMenu })
+        } else {
+            Option.None
+        },
+        .MessageMenu => if state.message_menu.is_some() {
+            let menu = match state.message_menu.clone() {
+                .Some(value) => value
+                .None => return Option.None
+            }
+            let _ = wf.app.message_actions.update_menu(
+                mut menu,
+                wf.app.message_actions.MessageMenuMsg.Close,
+            )
+            state.message_menu = Option<wf.app.message_actions.MessageMenu>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.MessageMenu })
+        } else {
+            Option.None
+        },
+        .ForwardPicker => if state.forward_picker.is_some() {
+            state.forward_picker = Option<wf.app.message_actions.ForwardPicker>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ForwardPicker })
+        } else {
+            Option.None
+        },
+        .PollComposer => if state.poll_composer.is_some() {
+            state.poll_composer = Option<wf.app.message_actions.PollComposerState>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.PollComposer })
+        } else {
+            Option.None
+        },
+        .ZapComposer => if state.zaps.composer.is_some() {
+            let _ = wf.app.zaps.close_composer(mut state.zaps)
+            Option.Some(OverlayAction.Close { kind: OverlayKind.ZapComposer })
+        } else {
+            Option.None
+        },
+        .Call => {
+            match state.calls.call.clone() {
+                .Some(_call) => {
+                    let actions: Vec<wf.app.calls.CallAction> = []
+                    actions = wf.app.calls.update(
+                        mut state.calls,
+                        wf.model.Store.new(),
+                        wf.app.calls.CallMsg.Hangup,
+                    )
+                    Option.Some(OverlayAction.Call { actions: actions })
+                }
+                .None => Option.None
+            }
+        }
+        .PinDialog => if state.overlays.pin_dialog.is_some() {
+            state.overlays.pin_dialog = Option<wf.app.overlays.PinDialogState>.None
+            Option.Some(OverlayAction.Close { kind: OverlayKind.PinDialog })
+        } else {
+            Option.None
+        },
+        .AppLock => Option.None,
+    }
+}
+
+/// Escape del oraculo (navigation.rs:1417-1590 + extras globales de
+/// render/mod.rs:884-1013): cierra la primera capa que encuentre en ese orden
+/// y devuelve la accion. Con la app bloqueada no hace nada (el bloqueo se
+/// queda con las teclas).
+pub fn escape(mut state: OverlayHostState) -> Option<OverlayAction> {
+    if state.overlays.locked {
+        return Option.None
+    }
+    if state.viewers.avatar_viewer.is_some() {
+        state.viewers.avatar_viewer = Option<wf.app.viewers.AvatarViewer>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.AvatarViewer })
+    }
+    if state.viewers.confirm_delete_status.is_some() {
+        state.viewers.confirm_delete_status = Option<str>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmDeleteStatus })
+    }
+    if state.overlays.confirm_delete_message.is_some() {
+        state.overlays.confirm_delete_message = Option<wf.app.overlays.ConfirmDeleteMessageState>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmDeleteMessage })
+    }
+    if state.overlays.confirm_chat_action.is_some() {
+        state.overlays.confirm_chat_action = Option<wf.app.overlays.ConfirmChatActionState>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmChatAction })
+    }
+    if state.overlays.confirm_logout_open {
+        state.overlays.confirm_logout_open = false
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ConfirmLogout })
+    }
+    if state.overlays.pin_dialog.is_some() {
+        state.overlays.pin_dialog = Option<wf.app.overlays.PinDialogState>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.PinDialog })
+    }
+    if state.overlays.create_group.is_some() {
+        let _ = wf.app.overlays.update(
+            mut state.overlays,
+            wf.app.overlays.OverlaysMsg.CloseCreateGroup,
+            wf.i18n.Catalog.fallback(),
+        )
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.CreateGroup })
+    }
+    if state.viewers.view_once_info_open {
+        state.viewers.view_once_info_open = false
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ViewOnceInfo })
+    }
+    if state.viewers.video_fullscreen {
+        state.viewers.video_fullscreen = false
+        let playback = state.video_playback.clone()
+        playback.stop()
+        state.video_playback = playback
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.VideoFullscreen })
+    }
+    if state.viewers.image_viewer.is_some() {
+        let had_menu = state.viewers.image_context_menu.is_some()
+        let had_info = state.viewers.viewer_info_open
+        let had_rx = state.viewers.viewer_reactions_open
+        let action = wf.app.viewers.update_escape(mut state.viewers)
+        match action {
+            .CloseVideoFullscreen => {
+                let playback = state.video_playback.clone()
+                playback.stop()
+                state.video_playback = playback
+                return Option.Some(OverlayAction.Close { kind: OverlayKind.VideoFullscreen })
+            }
+            .ImageClosed => return Option.Some(OverlayAction.Close { kind: OverlayKind.ImageViewer }),
+            .EscapeHandled => {
+                if had_menu && state.viewers.image_context_menu.is_none() {
+                    return Option.Some(OverlayAction.Close { kind: OverlayKind.ImageContextMenu })
+                }
+                if had_info && !state.viewers.viewer_info_open {
+                    return Option.Some(OverlayAction.None)
+                }
+                if had_rx && !state.viewers.viewer_reactions_open {
+                    return Option.Some(OverlayAction.None)
+                }
+                if state.viewers.image_viewer.is_none() {
+                    return Option.Some(OverlayAction.Close { kind: OverlayKind.ImageViewer })
+                }
+                return Option.Some(OverlayAction.None)
+            }
+            .EscapeUnhandled => return Option.None,
+            _ => return Option.Some(OverlayAction.Close { kind: OverlayKind.ImageViewer }),
+        }
+    }
+    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+        let _ = wf.app.chat_info.update_reaction_details(
+            mut state.reaction_details,
+            wf.app.chat_info.ReactionDetailsMsg.Close,
+        )
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ReactionDetails })
+    }
+    if state.chat_context_menu.is_some() {
+        state.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ChatContextMenu })
+    }
+    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+        let _ = wf.app.chat_info.update_participant_menu(
+            mut state.participant_menu,
+            wf.app.chat_info.ParticipantMenuMsg.Close,
+        )
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ParticipantMenu })
+    }
+    if state.chat_menu.is_some() {
+        state.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ChatMenu })
+    }
+    if state.chat_sound_menu.is_some() {
+        state.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ChatSoundMenu })
+    }
+    if state.poll_composer.is_some() {
+        state.poll_composer = Option<wf.app.message_actions.PollComposerState>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.PollComposer })
+    }
+    if state.message_menu.is_some() {
+        let menu = match state.message_menu.clone() {
+            .Some(value) => value
+            .None => return Option.None
+        }
+        let _ = wf.app.message_actions.update_menu(mut menu, wf.app.message_actions.MessageMenuMsg.Close)
+        state.message_menu = Option<wf.app.message_actions.MessageMenu>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.MessageMenu })
+    }
+    if state.forward_picker.is_some() {
+        state.forward_picker = Option<wf.app.message_actions.ForwardPicker>.None
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ForwardPicker })
+    }
+    if state.zaps.composer.is_some() {
+        let _ = wf.app.zaps.close_composer(mut state.zaps)
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.ZapComposer })
+    }
+    if state.zaps.viewer.is_some() {
+        let actions = wf.app.zaps.close_viewer(mut state.zaps)
+        return Option.Some(OverlayAction.Zap { actions: actions })
+    }
+    if state.attachment_bar.open {
+        let _ = wf.app.message_actions.update_attachment(
+            mut state.attachment_bar,
+            wf.app.message_actions.AttachmentMsg.Close,
+        )
+        return Option.Some(OverlayAction.Close { kind: OverlayKind.AttachmentBar })
+    }
+    Option.None
+}
+
+/// Aplica Escape y responde si cerro alguna capa (para el shell).
+pub fn handle_escape(mut state: OverlayHostState) -> bool {
+    match escape(mut state) {
+        .Some(_) => true
+        .None => false
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Draw raiz (z-order del oraculo)
+// ---------------------------------------------------------------------------
+
+/// Dibuja todas las capas activas en el orden del oraculo (render/mod.rs:
+/// 1422-1643). pairing es pantalla completa y va primero para que cualquier
+/// dialogo quede encima; el AttachmentBar lo pinta el composer (ver cabecera).
+pub fn draw(
+    mut v: ui.View<OverlayMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+) {
+    let pal = ctx.pal
+    let scale = wf.app.theme.normalize_scale(ctx.scale)
+    let catalog = ctx.catalog.clone()
+    let viewport_w = ctx.viewport_w
+    let viewport_h = ctx.viewport_h
+
+    if state.pairing_open {
+        v.scope(
+            "pairing-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_pairing(
+                    state.overlays.pairing.clone(),
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+        v.scope(
+            "reaction-details-scope",
+            { move m => OverlayMsg.ReactionDetails { msg: move m } },
+            { mut child =>
+                wf.app.chat_info.draw_reaction_details(
+                    mut child,
+                    state.reaction_details.clone(),
+                    ctx.avatars.clone(),
+                    pal,
+                )
+            },
+        )
+    }
+    if state.viewers.video_fullscreen {
+        let attachment = match state.video_attachment.clone() {
+            .Some(value) => value
+            .None => wf.protocol.AttachmentContent { kind: "video".clone() }
+        }
+        wf.app.video.render_video_viewer(
+            mut v,
+            "video-fullscreen",
+            attachment,
+            pal,
+            scale,
+            catalog.clone(),
+            state.video_playback.clone(),
+            viewport_w,
+            viewport_h,
+            state.video_dragging,
+            Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoToggle),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoToggleSmall),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoSeek),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoBack5),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoForward5),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoMute),
+        )
+    }
+    if state.viewers.image_viewer.is_some() {
+        v.scope(
+            "image-viewer-scope",
+            { move m => OverlayMsg.Viewer { msg: move m } },
+            { mut child =>
+                wf.app.viewers.render_image_viewer(
+                    mut child,
+                    state.viewers.clone(),
+                    state.viewer_status,
+                    pal,
+                    catalog.clone(),
+                    scale,
+                    viewport_w,
+                    viewport_h,
+                    ctx.tz_offset_min,
+                    state.viewer_starred,
+                    state.viewer_pinned,
+                    ctx.images.clone(),
+                    state.image_fit_override.clone(),
+                )
+            },
+        )
+    }
+    if state.zaps.viewer.is_some() {
+        v.scope(
+            "zap-viewer-scope",
+            { move m => OverlayMsg.Zap { msg: move m } },
+            { mut child =>
+                wf.app.zaps_render.render_zap_viewer(
+                    mut child,
+                    state.zaps.clone(),
+                    ctx.now_ms,
+                    viewport_w,
+                    viewport_h,
+                    state.video_playback.clone(),
+                    ctx.images.clone(),
+                    pal,
+                    scale,
+                    catalog.clone(),
+                )
+            },
+        )
+    }
+    if state.viewers.image_context_menu.is_some() {
+        v.scope(
+            "image-menu-scope",
+            { move m => OverlayMsg.Viewer { msg: move m } },
+            { mut child =>
+                wf.app.viewers.render_image_menu(
+                    mut child,
+                    state.viewers.clone(),
+                    scale,
+                    viewport_w,
+                    viewport_h,
+                    catalog.clone(),
+                )
+            },
+        )
+    }
+    if state.overlays.confirm_logout_open {
+        v.scope(
+            "logout-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_logout_confirm(scale, pal, catalog.clone(), mut child)
+            },
+        )
+    }
+    if state.overlays.confirm_delete_message.is_some() {
+        let selected = selected_messages(ctx)
+        v.scope(
+            "delete-message-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_confirm_delete_message(
+                    state.overlays.clone(),
+                    selected.clone(),
+                    scale,
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+    if state.overlays.confirm_chat_action.is_some() {
+        v.scope(
+            "chat-action-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_confirm_chat_action(
+                    state.overlays.clone(),
+                    scale,
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+    if state.viewers.view_once_info_open {
+        v.scope(
+            "view-once-info-scope",
+            { move m => OverlayMsg.Viewer { msg: move m } },
+            { mut child =>
+                wf.app.viewers.render_view_once_info(mut child, pal, scale, catalog.clone())
+            },
+        )
+    }
+    if state.overlays.create_group.is_some() {
+        let chats = ctx.store.chats.clone()
+        v.scope(
+            "create-group-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_create_group(
+                    state.overlays.clone(),
+                    chats.clone(),
+                    ctx.connected,
+                    scale,
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+    match state.viewers.avatar_viewer.clone() {
+        .Some(avatar) => {
+            v.scope(
+                "avatar-viewer-scope",
+                { move m => OverlayMsg.Viewer { msg: move m } },
+                { mut child =>
+                    wf.app.viewers.render_avatar_viewer(
+                        mut child,
+                        avatar.clone(),
+                        state.avatar_viewer_image,
+                        viewport_w,
+                        viewport_h,
+                        scale,
+                        catalog.clone(),
+                    )
+                },
+            )
+        }
+        .None => ()
+    }
+    match state.viewers.confirm_delete_status.clone() {
+        .Some(message_id) => {
+            v.scope(
+                "delete-status-scope",
+                { move m => OverlayMsg.Viewer { msg: move m } },
+                { mut child =>
+                    wf.app.viewers.render_confirm_delete_status(
+                        mut child,
+                        message_id.clone(),
+                        pal,
+                        scale,
+                        viewport_w,
+                        catalog.clone(),
+                    )
+                },
+            )
+        }
+        .None => ()
+    }
+    if state.chat_context_menu.is_some() {
+        draw_chat_context_menu(mut v, state.clone(), ctx)
+    }
+    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+        v.scope(
+            "participant-menu-scope",
+            { move m => OverlayMsg.ParticipantMenu { msg: move m } },
+            { mut child =>
+                wf.app.chat_info.draw_participant_menu(
+                    mut child,
+                    state.participant_menu.clone(),
+                    viewport_w,
+                    viewport_h,
+                    pal,
+                    scale,
+                    catalog.clone(),
+                )
+            },
+        )
+    }
+    if state.chat_menu.is_some() {
+        draw_chat_menu(mut v, state.clone(), ctx)
+    }
+    if state.chat_sound_menu.is_some() {
+        draw_chat_sound_menu(mut v, state.clone(), ctx)
+    }
+    match state.message_menu.clone() {
+        .Some(menu) => {
+            v.scope(
+                "message-menu-scope",
+                { move m => OverlayMsg.Menu { msg: move m } },
+                { mut child =>
+                    wf.app.message_actions.draw_menu(mut child, menu.clone(), pal, catalog.clone())
+                },
+            )
+        }
+        .None => ()
+    }
+    match state.forward_picker.clone() {
+        .Some(picker) => {
+            v.scope(
+                "forward-picker-scope",
+                { move m => OverlayMsg.Forward { msg: move m } },
+                { mut child =>
+                    wf.app.message_actions.draw_forward(mut child, picker.clone(), pal, catalog.clone())
+                },
+            )
+        }
+        .None => ()
+    }
+    match state.poll_composer.clone() {
+        .Some(poll) => {
+            let backdrop = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(pal.bg_overlay)
+            })
+            v.stack("poll-composer-layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .Center
+                pad: ui.Insets.all(16.0 * scale)
+                style: backdrop
+            }, { mut v =>
+                v.on_click(OverlayMsg.Close { kind: OverlayKind.PollComposer })
+                v.scope(
+                    "poll-composer-scope",
+                    { move m => OverlayMsg.Poll { msg: move m } },
+                    { mut child =>
+                        wf.app.message_actions.draw_poll(mut child, poll.clone(), pal, catalog.clone())
+                    },
+                )
+            })
+        }
+        .None => ()
+    }
+    if state.zaps.composer.is_some() {
+        v.scope(
+            "zap-composer-scope",
+            { move m => OverlayMsg.Zap { msg: move m } },
+            { mut child =>
+                wf.app.zaps_render.render_zap_composer(
+                    mut child,
+                    state.zaps.clone(),
+                    ctx.images.clone(),
+                    pal,
+                    scale,
+                    catalog.clone(),
+                )
+            },
+        )
+    }
+    match state.calls.call.clone() {
+        .Some(call) => {
+            let store = ctx.store.clone()
+            let call_video = state.calls.call_video.clone()
+            let call_avatar = state.call_avatar
+            let ringing = call.incoming && call.phase == "incoming"
+            let layer_st = v.style(ui.Style { overlay: true, blocks_input: false })
+            let layer_box = if ringing {
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                    style: layer_st
+                }
+            } else {
+                ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Start
+                    pad: ui.Insets { left: 0.0, top: 40.0 * scale, right: 0.0, bottom: 0.0 }
+                    style: layer_st
+                }
+            }
+            let max_card_w = std.f32.min(
+                400.0 * scale,
+                std.f32.max(viewport_w - 24.0, 240.0),
+            )
+            v.stack("call-layer", layer_box, { mut v =>
+                v.scope(
+                    "call-scope",
+                    { move m => OverlayMsg.Call { msg: move m } },
+                    { mut cv =>
+                        cv.col("call-column", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            gap: 8.0 * scale
+                            align: .Center
+                        }, { mut cv =>
+                            if ringing {
+                                wf.app.calls.render_call_card(
+                                    mut cv,
+                                    store.clone(),
+                                    call.clone(),
+                                    call_avatar,
+                                    max_card_w,
+                                    scale,
+                                    catalog.clone(),
+                                )
+                            } else {
+                                wf.app.calls.render_call_bar(
+                                    mut cv,
+                                    store.clone(),
+                                    call.clone(),
+                                    call_video.clone(),
+                                    call_avatar,
+                                    scale,
+                                    catalog.clone(),
+                                )
+                            }
+                            if call.video && (call.phase == "connecting" || call.phase == "active") {
+                                wf.app.calls.render_call_video(
+                                    mut cv,
+                                    "call-video",
+                                    call_video.clone(),
+                                    scale,
+                                    catalog.clone(),
+                                )
+                            }
+                        })
+                    },
+                )
+            })
+        }
+        .None => ()
+    }
+    if state.overlays.pin_dialog.is_some() {
+        v.scope(
+            "pin-dialog-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_pin_dialog(
+                    state.overlays.clone(),
+                    scale,
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+    if state.overlays.locked {
+        v.scope(
+            "app-lock-scope",
+            { move m => OverlayMsg.Overlays { msg: move m } },
+            { mut child =>
+                wf.app.overlays.draw_app_lock(
+                    state.overlays.clone(),
+                    scale,
+                    pal,
+                    catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+    }
+}
+
+/// Monta el host dentro de un View<HostMsg> con un solo scope que mapea
+/// OverlayMsg al mensaje del shell.
+pub fn draw_with<HostMsg>(
+    mut v: ui.View<HostMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+    map_msg: |OverlayMsg| -> HostMsg,
+) {
+    v.scope(
+        "overlay-host-scope",
+        { move m => map_msg(m) },
+        { mut child =>
+            draw(mut child, state, ctx)
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Dibujo del AttachmentBar (lo monta el composer, no la raiz)
+// ---------------------------------------------------------------------------
+
+pub fn draw_attachment_bar(
+    mut v: ui.View<OverlayMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+) {
+    v.scope(
+        "attachment-bar-scope",
+        { move m => OverlayMsg.Attachment { msg: move m } },
+        { mut child =>
+            wf.app.message_actions.draw_attachment_bar(
+                mut child,
+                state.attachment_bar.clone(),
+                ctx.pal,
+                ctx.catalog.clone(),
+            )
+        },
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Draw de los menus de la columna de chats (port de sidebar.blood)
+// ---------------------------------------------------------------------------
+
+priv fn menu_divider(
+    mut v: ui.View<OverlayMsg>,
+    key: str,
+    height: f32,
+    my: f32,
+    mx: f32,
+    color: ui.Color,
+) {
+    let line_st = v.style(ui.Style { bg: .Some(color) })
+    v.col("${key}-wrap", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: mx, top: my, right: mx, bottom: my }
+    }, { mut v =>
+        v.rect("${key}-line", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: height }
+            style: line_st
+        })
+    })
+}
+
+priv fn draw_chat_context_menu(
+    mut v: ui.View<OverlayMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+) {
+    let menu = match state.chat_context_menu.clone() {
+        .Some(value) => value
+        .None => return
+    }
+    let chat = match ctx.store.chat_by_id(menu.chat_id.clone()) {
+        .Some(value) => value
+        .None => return
+    }
+    let pal = ctx.pal
+    let scale = wf.app.theme.normalize_scale(ctx.scale)
+    let catalog = ctx.catalog.clone()
+    let is_favorite = ctx.favorites.contains_str(chat.id.clone())
+    let entries = wf.app.sidebar.context_entries(chat.clone(), is_favorite, catalog)
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .None })
+    let hit_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .None })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(pal.bg_elevated)
+        border: .Some(pal.fg_muted.with_alpha(0.22))
+        border_w: 1.0
+        radius: 8.0 * scale
+        pad: ui.Insets { left: 0.0, top: wf.app.sidebar.MENU_PAD_Y * scale, right: 0.0, bottom: wf.app.sidebar.MENU_PAD_Y * scale }
+        shadow_blur: 18.0 * scale
+        shadow_dy: 6.0 * scale
+        shadow_alpha: 0.28
+    })
+    let width = wf.app.sidebar.MENU_WIDTH * scale
+    let height = wf.app.sidebar.context_menu_height(entries.len(), scale)
+    let margin = wf.app.sidebar.MENU_MARGIN * scale
+    let view_w = v.width()
+    let view_h = v.height()
+    let mut_left = std.f32.min(menu.position_x, view_w - width - margin)
+    if mut_left < margin {
+        mut_left = margin
+    }
+    let mut_top = std.f32.min(menu.position_y, view_h - height - margin)
+    if mut_top < margin {
+        mut_top = margin
+    }
+    let chat_id = chat.id.clone()
+    v.stack("chat-context-menu-layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: layer_st
+    }) { mut v =>
+        v.col("chat-context-backdrop", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: hit_st
+        }) { mut v =>
+            v.on_click(OverlayMsg.Close { kind: OverlayKind.ChatContextMenu })
+        }
+        v.col("chat-context-origin", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: mut_left, top: mut_top, right: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            v.col("chat-context-menu-panel", ui.Box {
+                w: .Fixed { pt: width }
+                h: .Hug
+                style: panel_st
+            }) { mut v =>
+                for i in 0..entries.len() {
+                    let entry = entries[i].clone()
+                    if entry.separator {
+                        menu_divider(
+                            mut v,
+                            "context-sep-${i}",
+                            1.0,
+                            4.0 * scale,
+                            8.0 * scale,
+                            pal.fg_muted.with_alpha(0.22),
+                        )
+                    } else {
+                        let action = entry.action
+                        let color = if wf.app.sidebar.context_is_danger(action) { pal.danger } else { pal.fg }
+                        let shown = wf.app.uix.ellipsize_chars(entry.label.clone(), 34u64)
+                        let row_st = v.style(ui.Style {
+                            bg: .None
+                            hover_bg: .Some(pal.bg_hover)
+                            pressed_bg: .Some(pal.bg_hover)
+                        })
+                        let lbl_st = v.style(wf.app.theme.text_style(13.0 * scale, color))
+                        let click_id = chat_id.clone()
+                        v.row("chat-context-item-${i}", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            gap: wf.app.sidebar.MENU_ITEM_GAP * scale
+                            pad: ui.Insets.xy(wf.app.sidebar.MENU_ITEM_PAD_X * scale, wf.app.sidebar.CONTEXT_ITEM_PAD_Y * scale)
+                            style: row_st
+                        }) { mut v =>
+                            v.on_click(OverlayMsg.ChatContextPick { action: action, chat_id: click_id.clone() })
+                            wf.app.uix.icon_view(mut v, "ic", wf.app.sidebar.MENU_ICON_SIZE * scale, entry.icon, color, 1.7)
+                            v.text("label", shown.clone(), lbl_st)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_chat_menu(
+    mut v: ui.View<OverlayMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+) {
+    let menu = match state.chat_menu.clone() {
+        .Some(value) => value
+        .None => return
+    }
+    let chat = match ctx.store.chat_by_id(menu.chat_id.clone()) {
+        .Some(value) => value
+        .None => return
+    }
+    let pal = ctx.pal
+    let scale = wf.app.theme.normalize_scale(ctx.scale)
+    let catalog = ctx.catalog.clone()
+    let is_favorite = ctx.favorites.contains_str(chat.id.clone())
+    let entries = wf.app.sidebar.chat_menu_entries(chat.clone(), is_favorite, catalog)
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .None })
+    let hit_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .None })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(pal.bg_elevated)
+        border: .Some(pal.fg_muted.with_alpha(0.22))
+        border_w: 1.0
+        radius: 8.0 * scale
+        pad: ui.Insets { left: 0.0, top: wf.app.sidebar.MENU_PAD_Y * scale, right: 0.0, bottom: wf.app.sidebar.MENU_PAD_Y * scale }
+        shadow_blur: 18.0 * scale
+        shadow_dy: 6.0 * scale
+        shadow_alpha: 0.28
+    })
+    let width = wf.app.sidebar.MENU_WIDTH * scale
+    let height = wf.app.sidebar.chat_menu_height(entries.len(), scale)
+    let margin = wf.app.sidebar.MENU_MARGIN * scale
+    let view_w = v.width()
+    let view_h = v.height()
+    let mut_left = std.f32.min(menu.position_x, view_w - width - margin)
+    if mut_left < margin {
+        mut_left = margin
+    }
+    let mut_top = std.f32.min(menu.position_y, view_h - height - margin)
+    if mut_top < margin {
+        mut_top = margin
+    }
+    let chat_id = chat.id.clone()
+    v.stack("chat-menu-layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: layer_st
+    }) { mut v =>
+        v.col("chat-menu-backdrop", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: hit_st
+        }) { mut v =>
+            v.on_click(OverlayMsg.Close { kind: OverlayKind.ChatMenu })
+        }
+        v.col("chat-menu-origin", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: mut_left, top: mut_top, right: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            v.col("chat-menu-panel", ui.Box {
+                w: .Fixed { pt: width }
+                h: .Hug
+                style: panel_st
+            }) { mut v =>
+                for i in 0..entries.len() {
+                    let entry = entries[i].clone()
+                    let action = entry.action
+                    let color = if wf.app.sidebar.chat_menu_is_danger(action) { pal.danger } else { pal.fg }
+                    let shown = wf.app.uix.ellipsize_chars(entry.label.clone(), 34u64)
+                    let row_st = v.style(ui.Style {
+                        bg: .None
+                        hover_bg: .Some(pal.bg_hover)
+                        pressed_bg: .Some(pal.bg_hover)
+                    })
+                    let lbl_st = v.style(wf.app.theme.text_style(13.0 * scale, color))
+                    let click_id = chat_id.clone()
+                    v.row("chat-menu-item-${i}", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        align: .Center
+                        gap: wf.app.sidebar.MENU_ITEM_GAP * scale
+                        pad: ui.Insets.xy(wf.app.sidebar.MENU_ITEM_PAD_X * scale, wf.app.sidebar.MENU_ITEM_PAD_Y * scale)
+                        style: row_st
+                    }) { mut v =>
+                        v.on_click(OverlayMsg.ChatMenuPick { action: action, chat_id: click_id.clone() })
+                        wf.app.uix.icon_view(mut v, "ic", wf.app.sidebar.MENU_ICON_SIZE * scale, entry.icon, color, 1.7)
+                        v.text("label", shown.clone(), lbl_st)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_chat_sound_menu(
+    mut v: ui.View<OverlayMsg>,
+    state: OverlayHostState,
+    ctx: OverlayHostCtx,
+) {
+    let menu = match state.chat_sound_menu.clone() {
+        .Some(value) => value
+        .None => return
+    }
+    let chat = match ctx.store.chat_by_id(menu.chat_id.clone()) {
+        .Some(value) => value
+        .None => return
+    }
+    let pal = ctx.pal
+    let scale = wf.app.theme.normalize_scale(ctx.scale)
+    let catalog = ctx.catalog.clone()
+    let stored = ctx.chat_sounds.lookup_str(chat.id.clone())
+    let chosen = wf.app.sidebar.parse_sound_choice(stored.clone())
+    let rows = wf.app.sidebar.sound_choices(stored, catalog.clone())
+    let file_label = wf.app.sidebar.sound_file_label(chosen.clone(), catalog.clone())
+    let file_active = match chosen {
+        .Some(.File(_name)) => true
+        _ => false
+    }
+    let layer_st = v.style(ui.Style { overlay: true, blocks_input: false, bg: .None })
+    let hit_st = v.style(ui.Style { overlay: true, blocks_input: true, bg: .None })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(pal.bg_elevated)
+        border: .Some(pal.fg_muted.with_alpha(0.22))
+        border_w: 1.0
+        radius: 8.0 * scale
+        pad: ui.Insets { left: 0.0, top: wf.app.sidebar.MENU_PAD_Y * scale, right: 0.0, bottom: wf.app.sidebar.MENU_PAD_Y * scale }
+        shadow_blur: 18.0 * scale
+        shadow_dy: 6.0 * scale
+        shadow_alpha: 0.28
+    })
+    let width = wf.app.sidebar.MENU_WIDTH * scale
+    let margin = wf.app.sidebar.MENU_MARGIN * scale
+    let view_w = v.width()
+    let view_h = v.height()
+    let mut_left = std.f32.min(menu.position_x, view_w - width - margin)
+    if mut_left < margin {
+        mut_left = margin
+    }
+    let mut_top = std.f32.min(menu.position_y, view_h - wf.app.sidebar.SOUND_MENU_TOP_MARGIN * scale)
+    if mut_top < margin {
+        mut_top = margin
+    }
+    let chat_id = chat.id.clone()
+    v.stack("chat-sound-layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: layer_st
+    }) { mut v =>
+        v.col("chat-sound-backdrop", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: hit_st
+        }) { mut v =>
+            v.on_click(OverlayMsg.Close { kind: OverlayKind.ChatSoundMenu })
+        }
+        v.col("chat-sound-origin", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: mut_left, top: mut_top, right: 0.0, bottom: 0.0 }
+        }) { mut v =>
+            v.scroll("chat-sound-rows", ui.Box {
+                w: .Fixed { pt: width }
+                max_h: view_h - wf.app.sidebar.MENU_VIEWPORT_PAD * scale
+                style: panel_st
+            }) { mut v =>
+                for i in 0..rows.len() {
+                    let row = rows[i].clone()
+                    let active = row.active
+                    let color = if active { pal.accent } else { pal.fg }
+                    let row_st = v.style(ui.Style {
+                        bg: .None
+                        hover_bg: .Some(pal.bg_hover)
+                        pressed_bg: .Some(pal.bg_hover)
+                    })
+                    let lbl_st = v.style(wf.app.theme.semi_style(13.0 * scale, color))
+                    let hint_st = v.style(wf.app.theme.text_style(11.0 * scale, if active { pal.accent } else { pal.fg_muted }))
+                    let value = row.value.clone()
+                    let click_id = chat_id.clone()
+                    v.row("chat-sound-${row.key}", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        align: .Center
+                        gap: wf.app.sidebar.MENU_ITEM_GAP * scale
+                        pad: ui.Insets.xy(wf.app.sidebar.MENU_ITEM_PAD_X * scale, wf.app.sidebar.MENU_ITEM_PAD_Y * scale)
+                        style: row_st
+                    }) { mut v =>
+                        v.on_click(OverlayMsg.ChooseChatSound { chat_id: click_id.clone(), value: value.clone() })
+                        v.row("check-slot", ui.Box {
+                            w: .Fixed { pt: 16.0 * scale }
+                            h: .Hug
+                            align: .Center
+                        }) { mut v =>
+                            if active {
+                                wf.app.uix.icon_view(mut v, "check", 14.0 * scale, wf.app.icons.Icon.Check, color, 1.8)
+                            }
+                        }
+                        v.text("sound-label", row.label.clone(), lbl_st)
+                        if active {
+                            v.text("sound-current", catalog.t("Current"), hint_st)
+                        }
+                    }
+                }
+                let file_color = if file_active { pal.accent } else { pal.fg }
+                let file_st = v.style(ui.Style {
+                    bg: .None
+                    hover_bg: .Some(pal.bg_hover)
+                    pressed_bg: .Some(pal.bg_hover)
+                })
+                let file_txt = v.style(wf.app.theme.semi_style(13.0 * scale, file_color))
+                let file_shown = wf.app.uix.ellipsize_chars(file_label.clone(), 30u64)
+                let file_chat = chat_id.clone()
+                v.row("chat-sound-file", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    align: .Center
+                    gap: wf.app.sidebar.MENU_ITEM_GAP * scale
+                    pad: ui.Insets.xy(wf.app.sidebar.MENU_ITEM_PAD_X * scale, wf.app.sidebar.MENU_ITEM_PAD_Y * scale)
+                    style: file_st
+                }) { mut v =>
+                    v.on_click(OverlayMsg.ChooseChatSoundFile { chat_id: file_chat.clone() })
+                    v.row("check-slot", ui.Box {
+                        w: .Fixed { pt: 16.0 * scale }
+                        h: .Hug
+                    }) { mut v => () }
+                    v.text("file-label", file_shown.clone(), file_txt)
+                }
+            }
+        }
+    }
+}
