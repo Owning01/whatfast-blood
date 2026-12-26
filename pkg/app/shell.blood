@@ -2625,6 +2625,9 @@ priv fn App.screen_context(app: App) -> wf.app.screens.ScreenContext {
     ctx.participant_count = count
     ctx.group_chat_id = selected_id
     ctx.group_is_group = is_group
+    ctx.sidebar_width = app.sidebar.sidebar_width
+    ctx.playback = Option<wf.app.video.VideoPlayback>.Some(app.video.clone())
+    ctx.zap_playback = app.video.clone()
     ctx
 }
 
@@ -2744,6 +2747,7 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
         },
         .Settings { msg } => {
             app.apply_settings_msg(msg)
+            app.sync_nav_from_screens()
         },
         .ChatInfo { msg } => {
             let panel = app.chat_info.clone()
@@ -3047,6 +3051,20 @@ priv fn App.handle_screen_action(mut app: App, action: wf.app.screens.ScreenActi
                 .Closed => app.last_effect = "quick-ask-closed".clone(),
                 .Submit { request } => {
                     app.last_effect = "quick-ask-submit:${request.agent}".clone()
+                    let rpc_req = wf.protocol.RpcRequest_Request.AgentAsk(wf.protocol.AgentAskRequest {
+                        agent_id: request.agent.clone()
+                        chat_id: request.chat_id.clone()
+                        question: request.question.clone()
+                        context: []
+                    })
+                    if app.real_mode {
+                        let _ = app.real_send_request(
+                            rpc_req,
+                            wf.app.rpc.PendingRequest.AgentAsk { chat_id: request.chat_id.clone() },
+                        )
+                    } else {
+                        let _ = rpc_req
+                    }
                     app.push_toast(app.catalog.t("Thinking..."))
                 },
                 .Cancelled => {
@@ -3677,6 +3695,12 @@ priv fn App.handle_overlays_action(mut app: App, action: wf.app.overlays.Overlay
                     wf.app.rpc.PendingRequest.Logout,
                 )
             } else {
+                app.leave_conversation()
+                app.store.clear_account_state()
+                app.loaded_chat = ""
+                app.recent_chat_ids = []
+                app.statuses_loaded = false
+                app.channels_loaded = false
                 app.push_toast(app.catalog.t("Logged out"))
             }
             app.sync_derived()
@@ -3763,6 +3787,7 @@ priv fn App.handle_overlays_action(mut app: App, action: wf.app.overlays.Overlay
             let screens = app.screens.clone()
             let _ = screens.close()
             app.screens = screens
+            let _ = app.select_chat(chat.id.clone())
             app.last_effect = "group-created".clone()
             app.push_toast(app.catalog.t("Group created"))
             app.sync_derived()
@@ -3874,14 +3899,13 @@ priv fn App.handle_sidebar_action(mut app: App, action: wf.app.sidebar.SidebarAc
             app.handle_chat_info_action(info_action)
         },
         .ToggleFavorite { chat_id, favorite } => {
-            let favorites = app.sidebar.favorites.clone()
-            if favorite {
-                favorites.insert(chat_id.clone())
+            // sidebar.update ya aplico toggle_favorite; aca solo se registra
+            // el efecto (el oraculo pide SaveFavorites).
+            app.last_effect = if favorite {
+                "favorite-on:${chat_id}".clone()
             } else {
-                let _ = favorites.remove(chat_id.clone())
+                "favorite-off:${chat_id}".clone()
             }
-            app.sidebar.favorites = favorites.clone()
-            app.last_effect = "favorite-toggled".clone()
         },
         .ClearChat { chat_id } => {
             let title = match app.store.chat_by_id(chat_id.clone()) {
@@ -3916,7 +3940,7 @@ priv fn App.handle_sidebar_action(mut app: App, action: wf.app.sidebar.SidebarAc
             })
         },
         .MarkAllRead => {
-            app.store.mark_all_read()
+            // sidebar.update ya llamo store.mark_all_read().
             app.last_effect = "mark-all-read".clone()
             app.sync_derived()
         },
@@ -4078,7 +4102,7 @@ priv fn App.handle_conversation_action(mut app: App, action: wf.app.conversation
         },
         .EmojiPanel { msg } => {
             let emoji = app.conversation.emoji_panel.clone()
-            let emoji_action = wf.app.emoji_panel.update(mut emoji, msg)
+            let emoji_action = wf.app.emoji_panel.update(mut emoji, msg.clone())
             app.conversation.emoji_panel = emoji
             match emoji_action {
                 .Picked { emoji } => {
@@ -4302,22 +4326,58 @@ priv fn App.handle_chat_info_action(mut app: App, action: wf.app.chat_info.ChatI
         },
         .ToggleFavorite { chat_id } => {
             let favorites = app.sidebar.favorites.clone()
-            let _ = wf.model.toggle_favorite(mut favorites, chat_id)
+            let _ = wf.model.toggle_favorite(mut favorites, chat_id.clone())
             app.sidebar.favorites = favorites
+            app.last_effect = "favorite-toggled".clone()
         },
         .ClearChat { chat_id } => {
-            app.store.clear_chat_messages(chat_id)
+            let title = match app.store.chat_by_id(chat_id.clone()) {
+                .Some(chat) => chat_title(chat)
+                .None => "",
+            }
+            app.last_effect = "clear-chat-confirm".clone()
+            let screens = app.screens.clone()
+            let _ = wf.app.overlays.update(
+                mut screens.overlays,
+                wf.app.overlays.OverlaysMsg.PromptChatAction {
+                    target: wf.app.overlays.ConfirmChatActionState {
+                        chat_id: chat_id.clone()
+                        title: title
+                        delete: false
+                    }
+                },
+                app.catalog.clone(),
+            )
+            screens.open(wf.app.screens.ScreenKind.Overlays)
+            app.screens = screens
         },
         .DeleteChat { chat_id } => {
-            let _ = app.store.remove_chat(chat_id.clone())
-            if app.loaded_chat == chat_id {
-                app.loaded_chat = ""
+            let title = match app.store.chat_by_id(chat_id.clone()) {
+                .Some(chat) => chat_title(chat)
+                .None => "",
             }
+            app.last_effect = "delete-chat-confirm".clone()
+            let screens = app.screens.clone()
+            let _ = wf.app.overlays.update(
+                mut screens.overlays,
+                wf.app.overlays.OverlaysMsg.PromptChatAction {
+                    target: wf.app.overlays.ConfirmChatActionState {
+                        chat_id: chat_id.clone()
+                        title: title
+                        delete: true
+                    }
+                },
+                app.catalog.clone(),
+            )
+            screens.open(wf.app.screens.ScreenKind.Overlays)
+            app.screens = screens
         },
         .OpenContact { participant_id } => {
             app.select_contact(participant_id)
         },
-        .Closed => {},
+        .Closed => {
+            app.last_effect = "chat-info-closed".clone()
+        },
         .None => {},
     }
 }
@@ -4402,16 +4462,12 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
             app.last_effect = "status-plain-text".clone()
         },
         .DeleteRemote { message_id } => {
-            let groups = app.screens.statuses.groups.clone()
-            let _ = wf.app.statuses.delete_status_from_groups(mut groups, message_id)
-            app.screens.statuses.groups = groups
-            app.last_effect = "status-deleted".clone()
+            // statuses.update ya quito el estado local y limpio el visor;
+            // aca solo se registra el efecto del host.
+            app.last_effect = "status-deleted:${message_id}".clone()
         },
         .RetryUpload { message_id } => {
-            let state = app.screens.statuses.clone()
-            let attempts = wf.app.statuses.upload_attempts(state.clone(), message_id.clone())
-            state.upload_retries.insert(message_id.clone(), attempts + 1u32)
-            app.screens.statuses = state
+            // retry_upload ya marco Pending y subio el contador.
             app.last_effect = "status-retry:${message_id}".clone()
         },
         .TrimVideo { path, max_seconds } => {
@@ -4420,22 +4476,14 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
             app.push_toast(app.catalog.t("Video trimmed"))
         },
         .StopVideo => {
-            let state = app.screens.statuses.clone()
-            wf.app.statuses.StatusVideoState.stop(mut state.video)
-            app.screens.statuses = state
+            // statuses.update ya detuvo el reproductor de estados.
             app.last_effect = "status-video-stop".clone()
         },
         .VideoPlay { message_id, path } => {
-            let state = app.screens.statuses.clone()
-            let key = wf.app.statuses.status_video_key(state.clone(), message_id.clone())
-            let duration = wf.app.statuses.status_video_duration(state.groups.clone(), message_id.clone())
-            let resolved_path = if path.trim().is_empty() {
-                wf.app.statuses.status_video_path(state.groups.clone(), message_id.clone())
-            } else {
-                path.clone()
+            // statuses.update ya hizo toggle_play del video de estados.
+            if !path.trim().is_empty() {
+                app.last_export_path = path.clone()
             }
-            wf.app.statuses.StatusVideoState.toggle_play(mut state.video, key, duration, resolved_path)
-            app.screens.statuses = state
             app.last_effect = "status-video-play:${message_id}".clone()
         },
         .VideoSave { message_id, path } => {
@@ -4444,39 +4492,22 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
             app.push_toast(app.catalog.t("Video saved"))
         },
         .VideoExpand { message_id } => {
-            let state = app.screens.statuses.clone()
-            let key = wf.app.statuses.status_video_key(state.clone(), message_id.clone())
-            let duration = wf.app.statuses.status_video_duration(state.groups.clone(), message_id.clone())
-            let resolved_path = wf.app.statuses.status_video_path(state.groups.clone(), message_id.clone())
-            wf.app.statuses.StatusVideoState.expand(mut state.video, key, duration, resolved_path)
-            app.screens.statuses = state
-            app.last_effect = "status-video-expand".clone()
+            // statuses.update ya expandio el visor de video.
+            app.last_effect = "status-video-expand:${message_id}".clone()
         },
         .VideoCollapse => {
-            let state = app.screens.statuses.clone()
-            wf.app.statuses.StatusVideoState.collapse(mut state.video)
-            app.screens.statuses = state
+            // statuses.update ya colapso el visor de video.
             app.last_effect = "status-video-collapse".clone()
         },
         .VideoSeek { message_id } => {
-            let state = app.screens.statuses.clone()
-            let key = wf.app.statuses.status_video_key(state.clone(), message_id.clone())
-            let duration = wf.app.statuses.status_video_duration(state.groups.clone(), message_id.clone())
-            let resolved_path = wf.app.statuses.status_video_path(state.groups.clone(), message_id.clone())
-            wf.app.statuses.StatusVideoState.ensure(mut state.video, key, duration, resolved_path)
-            app.screens.statuses = state
+            // statuses.update ya aseguro la sesion y el seek.
             app.last_effect = "status-video-seek:${message_id}".clone()
         },
         .VideoMute => {
-            let state = app.screens.statuses.clone()
-            wf.app.statuses.StatusVideoState.toggle_mute(mut state.video)
-            app.screens.statuses = state
             app.last_effect = "status-video-mute".clone()
         },
         .VideoVolume { volume } => {
-            let state = app.screens.statuses.clone()
-            wf.app.statuses.StatusVideoState.set_volume(mut state.video, volume)
-            app.screens.statuses = state
+            let _ = volume
             app.last_effect = "status-video-volume".clone()
         },
     }
@@ -4488,17 +4519,30 @@ priv fn App.handle_channel_action(mut app: App, action: wf.app.newsletters.Newsl
         .LoadPosts { jid } => app.load_newsletter_posts_rpc(jid),
         .Subscribe { key } => app.subscribe_newsletter_rpc(key),
         .Unsubscribe { jid } => {
-            let kept: Vec<wf.protocol.Newsletter> = []
-            for i in 0..app.screens.newsletters.newsletters.len() {
-                let item = app.screens.newsletters.newsletters[i].clone()
-                if item.jid != jid {
-                    kept.push(item)
+            if app.real_mode {
+                match move app.backend {
+                    .Real(client) => {
+                        let _ = client.request_unsubscribe_newsletter(jid.clone())
+                        app.backend = .Real(client)
+                    },
+                    .Fake(fake) => {
+                        app.backend = .Fake(fake)
+                    },
                 }
             }
-            app.screens.newsletters.newsletters = kept.clone()
-            app.store.set_newsletters(kept)
+            let state = app.screens.newsletters.clone()
+            let _ = wf.app.newsletters.update(
+                mut state,
+                wf.app.newsletters.NewsletterMsg.Unsubscribed { jid: jid.clone() },
+            )
+            app.screens.newsletters = state.clone()
+            app.store.set_newsletters(state.newsletters.clone())
+            app.last_effect = "newsletter-unsubscribed:${jid}".clone()
         },
-        .CreatedLocal { .. } => {},
+        .CreatedLocal { jid } => {
+            app.last_effect = "newsletter-created:${jid}".clone()
+            app.push_toast(app.catalog.t("Channel created"))
+        },
         .None => {},
     }
 }
@@ -5826,10 +5870,68 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
             return
         }
     }
-    // Enter sends the composer draft from anywhere on the window; Escape
-    // closes the topmost overlay.
-    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
-    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
+    // Blocked: the lock screen swallows every key (digits, backspace,
+    // enter, escape) and covers the whole window.
+    if app.screens.overlays.locked {
+        draw_lock_keys(mut v)
+        v.scope(
+            "lock-scope",
+            { move m => Msg.Screen { msg: wf.app.screens.ScreenMsg.Overlays { msg: move m } } },
+            { mut child =>
+                wf.app.overlays.draw_app_lock(
+                    app.screens.overlays.clone(),
+                    scale,
+                    pal,
+                    app.catalog.clone(),
+                    mut child,
+                )
+            },
+        )
+        return
+    }
+    // Global shortcuts of app/main_boot.blood plus Enter (send/commit) and
+    // Escape (close topmost layer).
+    draw_shortcuts(mut v)
+    let vw = v.width()
+    let vh = v.height()
+    let selected_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id
+        .None => "",
+    }
+    let compact = !app.screens.settings.settings.split_view && vw < COMPACT_VIEWPORT_WIDTH * scale
+    let active = app.screens.active.clone()
+    let effective = match active.clone() {
+        .Some(kind) => Option<wf.app.screens.ScreenKind>.Some(kind),
+        .None => if app.nav != .Chats {
+            Option<wf.app.screens.ScreenKind>.Some(screen_kind_for_nav(app.nav))
+        } else {
+            Option<wf.app.screens.ScreenKind>.None
+        },
+    }
+    let inline_kind: Option<wf.app.screens.ScreenKind> = match effective.clone() {
+        .Some(kind) => if kind.is_inline() {
+            Option<wf.app.screens.ScreenKind>.Some(kind)
+        } else {
+            Option<wf.app.screens.ScreenKind>.None
+        },
+        .None => Option<wf.app.screens.ScreenKind>.None,
+    }
+    let page_kind: Option<wf.app.screens.ScreenKind> = match effective.clone() {
+        .Some(kind) => if kind.uses_page_header() {
+            Option<wf.app.screens.ScreenKind>.Some(kind)
+        } else {
+            Option<wf.app.screens.ScreenKind>.None
+        },
+        .None => Option<wf.app.screens.ScreenKind>.None,
+    }
+    let overlay_kind: Option<wf.app.screens.ScreenKind> = match active.clone() {
+        .Some(kind) => if kind.is_overlay() {
+            Option<wf.app.screens.ScreenKind>.Some(kind)
+        } else {
+            Option<wf.app.screens.ScreenKind>.None
+        },
+        .None => Option<wf.app.screens.ScreenKind>.None,
+    }
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, { mut v =>
         v.row("root-body", ui.Box { w: .Fill, h: .Fill }, { mut v =>
@@ -5845,168 +5947,467 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
                     )
                 },
             )
-            match app.nav {
-                .Chats => {
-                    match app.screens.active.clone() {
-                        .Some(kind) => {
-                            if wf.app.screens.ScreenKind.is_overlay(kind) {
-                                draw_chats(mut v, app, pal, scale)
-                            } else {
-                                draw_screen_kind(mut v, kind, app)
-                            }
-                        },
-                        .None => draw_chats(mut v, app, pal, scale),
-                    }
-                },
-                _ => draw_screen_view(mut v, app),
+            match page_kind.clone() {
+                .Some(kind) => draw_screen_kind(mut v, kind, app),
+                .None => draw_chat_layout(
+                    mut v,
+                    app,
+                    pal,
+                    scale,
+                    vw,
+                    vh,
+                    inline_kind.clone(),
+                    compact,
+                    !selected_id.is_empty(),
+                ),
             }
         })
-        // Overlay screens (command palette, quick ask, emoji, overlays,
-        // shortcuts, dev stats) float over the chats view.
-        if app.nav == .Chats {
-            match app.screens.active.clone() {
-                .Some(kind) => {
-                    if wf.app.screens.ScreenKind.is_overlay(kind) {
-                        draw_screen_kind(mut v, kind, app)
-                    }
-                },
-                .None => (),
-            }
+        // Legacy ChatInfo opens as a centered modal on narrow viewports.
+        if app.chat_info.is_open() && !wf.app.screens.chat_info_is_docked(vw) {
+            draw_chat_info_modal(mut v, app, pal, scale)
         }
+        // Overlay screens (command palette, quick ask, emoji, overlays,
+        // shortcuts, dev stats, calls, zaps, chat info/members) float over
+        // the chats view.
+        match overlay_kind.clone() {
+            .Some(kind) => draw_screen_kind(mut v, kind, app),
+            .None => (),
+        }
+        // Toasts host on top of everything.
+        draw_toasts(mut v, app, pal, scale)
     })
 }
 
-priv fn draw_chats(
+/// Registra Enter/Escape y la tabla completa de atajos globales del oraculo
+/// (main_boot.key_bindings), despachando Msg.KeyAction -> handle_key_action.
+priv fn draw_shortcuts(mut v: ui.View<Msg>) {
+    v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
+    v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
+    let bindings = wf.app.main_boot.key_bindings()
+    for i in 0..bindings.len() {
+        let binding = bindings[i].clone()
+        if binding.key == "escape" {
+            continue
+        }
+        match parse_binding_key(binding.key.clone()) {
+            .Some(pair) => {
+                let key = pair.0
+                let mods = pair.1
+                v.key(key, mods, Msg.KeyAction { action: binding.action.clone() })
+            },
+            .None => (),
+        }
+    }
+}
+
+/// Teclas de la pantalla de bloqueo: digitos, backspace, enter y escape se
+/// entregan a OverlaysMsg.LockKey (overlays.blood:lock_key).
+priv fn draw_lock_keys(mut v: ui.View<Msg>) {
+    let digits: Vec<str> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    for d in 0..digits.len() {
+        let key = digits[d].clone()
+        v.key(
+            ui.KeyIn.Char { ch: 48u32 + d.to_u32() },
+            ui.Mods {},
+            Msg.Screen {
+                msg: wf.app.screens.ScreenMsg.Overlays {
+                    msg: wf.app.overlays.OverlaysMsg.LockKey { key: key.clone() }
+                }
+            },
+        )
+    }
+    v.key(
+        ui.KeyIn.Backspace,
+        ui.Mods {},
+        Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "backspace".clone() }
+            }
+        },
+    )
+    v.key(
+        ui.KeyIn.Enter,
+        ui.Mods {},
+        Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "enter".clone() }
+            }
+        },
+    )
+    v.key(
+        ui.KeyIn.Escape,
+        ui.Mods {},
+        Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "escape".clone() }
+            }
+        },
+    )
+}
+
+/// True si la vista inline tiene panel derecho (Statuses, Channels,
+/// Newsletters y Agents; Archive no).
+priv fn inline_has_panel(kind: wf.app.screens.ScreenKind) -> bool {
+    match kind {
+        .Statuses => true
+        .Channels => true
+        .Newsletters => true
+        .Agents => true
+        _ => false,
+    }
+}
+
+/// Layout principal (oraculo render/mod.rs): riel + columna izquierda
+/// (sidebar o vista inline) + conversacion (con riel de pestanas y mini
+/// reproductor) + panel derecho (dock de ChatInfo/Members o panel inline).
+priv fn draw_chat_layout(
     mut v: ui.View<Msg>,
     app: App,
     pal: wf.app.theme.Palette,
     scale: f32,
-) needs { std.sys.Fs } {
-    let sidebar_shown = !app.sidebar.sidebar_hidden
-    if sidebar_shown {
-        v.scope(
-            "sidebar-scope",
-            { move m => Msg.Sidebar { msg: move m } },
-            { mut child =>
-                wf.app.sidebar.draw(
-                    mut child,
-                    app.sidebar.clone(),
-                    app.store.clone(),
-                    Map.new(),
-                    pal,
-                    app.catalog.clone(),
+    vw: f32,
+    vh: f32,
+    inline_kind: Option<wf.app.screens.ScreenKind>,
+    compact: bool,
+    has_selected: bool,
+) needs { std.sys.Fs, wf.platform.WinPlatform } {
+    let ctx = app.screen_context()
+    let rail_w = wf.app.navrail.column_width(scale)
+    let selected_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id
+        .None => "",
+    }
+    // Columna izquierda: vista inline (ancho sidebar/chat list) o sidebar.
+    let left_w = match inline_kind.clone() {
+        .Some(kind) => {
+            let width = if kind == wf.app.screens.ScreenKind.Agents {
+                wf.app.theme.CHAT_LIST_WIDTH * scale
+            } else {
+                wf.app.screens.inline_column_width(ctx.clone())
+            }
+            v.scope(
+                "screens-scope",
+                { move m => Msg.Screen { msg: move m } },
+                { mut child =>
+                    let _ = wf.app.screens.draw_inline(
+                        mut child,
+                        kind,
+                        app.screens.clone(),
+                        ctx.clone(),
+                    )
+                },
+            )
+            width
+        },
+        .None => {
+            let shown = wf.app.sidebar.sidebar_shows(
+                app.sidebar.sidebar_hidden,
+                compact,
+                has_selected,
+            )
+            if shown {
+                v.scope(
+                    "sidebar-scope",
+                    { move m => Msg.Sidebar { msg: move m } },
+                    { mut child =>
+                        wf.app.sidebar.draw(
+                            mut child,
+                            app.sidebar.clone(),
+                            app.store.clone(),
+                            Map.new(),
+                            pal,
+                            app.catalog.clone(),
+                        )
+                    },
                 )
-            },
-        )
+                wf.app.sidebar.sidebar_width_for(app.sidebar.clone(), vw)
+                    * wf.app.navrail.normalized_scale(scale)
+            } else {
+                0.0
+            }
+        },
     }
     let chat_info_open = app.chat_info.is_open()
     let chat_is_group = match app.store.selected_chat() {
         .Some(chat) => match chat.kind {
-            .Group => true,
+            .Group => true
             _ => false,
         },
         .None => false,
     }
+    let chat_info_docked = wf.app.screens.chat_info_is_docked(vw)
+    let chat_info_dock = chat_info_open && chat_info_docked
     let members_open = !chat_info_open && app.members.is_open() && chat_is_group
-    let rail_w = wf.app.navrail.column_width(scale)
-    let side_w = if sidebar_shown {
-        wf.app.sidebar.column_width(app.sidebar.clone())
-    } else {
-        0.0
-    }
-    let chat_info_w = if chat_info_open {
+    let dock_w = if chat_info_dock {
         wf.app.chat_info.PANEL_WIDTH * scale
-    } else {
-        0.0
-    }
-    let members_w = if members_open {
+    } else if members_open {
         wf.app.members.PANEL_WIDTH * scale
     } else {
         0.0
     }
-    let conv_w = std.f32.max(WINDOW_W - rail_w - side_w - chat_info_w - members_w, 240.0)
-    let conv_h = std.f32.max(WINDOW_H, 1.0)
+    let inline_panel = match inline_kind.clone() {
+        .Some(kind) => inline_has_panel(kind)
+        .None => false,
+    }
+    let inline_panel_fixed = match inline_kind.clone() {
+        .Some(kind) => if kind == wf.app.screens.ScreenKind.Statuses {
+            300.0 * scale
+        } else {
+            0.0
+        },
+        .None => 0.0,
+    }
+    let conv_w = if inline_panel && inline_panel_fixed <= 0.0 {
+        std.f32.max((vw - rail_w - left_w) * 0.5, 240.0)
+    } else {
+        std.f32.max(vw - rail_w - left_w - dock_w - inline_panel_fixed, 240.0)
+    }
+    let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
+    let show_tabs = app.tabs.tabs.len() > 1u64
+    let tabs_h = if show_tabs { 36.0 * scale } else { 0.0 }
+    let conv_h = std.f32.max(vh - tabs_h, 1.0)
+    let mini_model = wf.app.mini_player.resolve(
+        app.store.selected_chat_id.clone(),
+        app.voice.clone(),
+        app.video.clone(),
+        app.store.chats.clone(),
+        now_u64,
+    )
+    let bar_w = std.f32.max(conv_w - 32.0 * scale, 80.0)
+    v.col("conversation-column", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        if show_tabs {
+            v.col("tabs-host", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: tabs_h }
+            }, { mut v =>
+                v.scope(
+                    "tabs-scope",
+                    { move m => Msg.Tabs { msg: move m } },
+                    { mut child =>
+                        wf.app.tabs.draw(
+                            mut child,
+                            app.tabs.clone(),
+                            pal,
+                            app.catalog.clone(),
+                            now_u64,
+                        )
+                    },
+                )
+            })
+        }
+        v.stack("conversation-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            v.scope(
+                "conversation-scope",
+                { move m => Msg.Conversation { msg: move m } },
+                { mut child =>
+                    wf.app.conversation.draw(
+                        mut child,
+                        app.conversation.clone(),
+                        app.store.clone(),
+                        pal,
+                        scale,
+                        conv_w,
+                        conv_h,
+                        app.catalog.clone(),
+                    )
+                },
+            )
+            match mini_model.clone() {
+                .Some(model) => {
+                    v.col("mini-player-host", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        justify: .End
+                        align: .Center
+                        pad: ui.Insets {
+                            left: 16.0 * scale
+                            top: 0.0
+                            right: 16.0 * scale
+                            bottom: 12.0 * scale
+                        }
+                    }, { mut v =>
+                        v.scope(
+                            "mini-player-scope",
+                            { move m => Msg.MiniPlayer { msg: move m } },
+                            { mut child =>
+                                wf.app.mini_player.draw(
+                                    model.clone(),
+                                    app.catalog.clone(),
+                                    pal,
+                                    scale,
+                                    bar_w,
+                                    mut child,
+                                )
+                            },
+                        )
+                    })
+                },
+                .None => (),
+            }
+        })
+    })
+    if inline_panel {
+        let kind = match inline_kind.clone() {
+            .Some(k) => k
+            .None => wf.app.screens.ScreenKind.Statuses,
+        }
+        v.scope(
+            "screens-panel-scope",
+            { move m => Msg.Screen { msg: move m } },
+            { mut child =>
+                let _ = wf.app.screens.draw_inline_panel(
+                    mut child,
+                    kind,
+                    app.screens.clone(),
+                    ctx.clone(),
+                )
+            },
+        )
+    } else if chat_info_dock {
+        draw_legacy_chat_info(mut v, app, pal, scale)
+    } else if members_open {
+        draw_legacy_members(mut v, app, pal, scale, chat_is_group)
+    }
+}
+
+priv fn draw_legacy_chat_info(
+    mut v: ui.View<Msg>,
+    app: App,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+) {
+    let selected_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id
+        .None => "",
+    }
     v.scope(
-        "conversation-scope",
-        { move m => Msg.Conversation { msg: move m } },
+        "chat-info-scope",
+        { move m => Msg.ChatInfo { msg: move m } },
         { mut child =>
-            wf.app.conversation.draw(
+            let chat_opt = app.store.selected_chat()
+            let messages: Vec<wf.protocol.Message> = if selected_id.is_empty() {
+                []
+            } else {
+                app.store.messages_for(selected_id.clone())
+            }
+            let favorite = if selected_id.is_empty() {
+                false
+            } else {
+                app.sidebar.favorites.contains_str(selected_id.clone())
+            }
+            wf.app.chat_info.draw(
                 mut child,
-                app.conversation.clone(),
-                app.store.clone(),
+                app.chat_info.clone(),
+                chat_opt,
+                app.store.chats.clone(),
+                messages,
+                favorite,
+                ui.ImageId.none(),
+                Map.new(),
                 pal,
                 scale,
-                conv_w,
-                conv_h,
+                app.tz_offset_min,
                 app.catalog.clone(),
             )
         },
     )
+}
+
+priv fn draw_legacy_members(
+    mut v: ui.View<Msg>,
+    app: App,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    chat_is_group: bool,
+) {
     let selected_id = match app.store.selected_chat_id.clone() {
-        .Some(id) => id,
+        .Some(id) => id
         .None => "",
     }
-    if chat_info_open {
-        v.scope(
-            "chat-info-scope",
-            { move m => Msg.ChatInfo { msg: move m } },
-            { mut child =>
-                let chat_opt = app.store.selected_chat()
-                let messages: Vec<wf.protocol.Message> = if selected_id.is_empty() {
-                    []
-                } else {
-                    app.store.messages_for(selected_id.clone())
-                }
-                let favorite = if selected_id.is_empty() {
-                    false
-                } else {
-                    app.sidebar.favorites.contains_str(selected_id.clone())
-                }
-                wf.app.chat_info.draw(
-                    mut child,
-                    app.chat_info.clone(),
-                    chat_opt,
-                    app.store.chats.clone(),
-                    messages,
-                    favorite,
-                    ui.ImageId.none(),
-                    Map.new(),
-                    pal,
-                    scale,
-                    app.tz_offset_min,
-                    app.catalog.clone(),
-                )
-            },
-        )
-    } else if members_open {
-        v.scope(
-            "members-scope",
-            { move m => Msg.Members { msg: move m } },
-            { mut child =>
-                let participants: Option<Vec<wf.protocol.ChatParticipant>> = .None
-                let count: u32 = 0u32
-                match app.store.group_info_by_chat.lookup_str(selected_id.clone()) {
-                    .Some(info) => {
-                        participants = .Some(info.participants.clone())
-                        count = info.participant_count
-                    },
-                    .None => (),
-                }
-                wf.app.members.draw(
-                    mut child,
-                    app.members.clone(),
-                    selected_id.clone(),
-                    chat_is_group,
-                    participants,
-                    count,
-                    Map.new(),
-                    pal,
-                    scale,
-                    app.catalog.clone(),
-                )
-            },
-        )
+    v.scope(
+        "members-scope",
+        { move m => Msg.Members { msg: move m } },
+        { mut child =>
+            let participants: Option<Vec<wf.protocol.ChatParticipant>> = .None
+            let count: u32 = 0u32
+            match app.store.group_info_by_chat.lookup_str(selected_id.clone()) {
+                .Some(info) => {
+                    participants = .Some(info.participants.clone())
+                    count = info.participant_count
+                },
+                .None => (),
+            }
+            wf.app.members.draw(
+                mut child,
+                app.members.clone(),
+                selected_id.clone(),
+                chat_is_group,
+                participants,
+                count,
+                Map.new(),
+                pal,
+                scale,
+                app.catalog.clone(),
+            )
+        },
+    )
+}
+
+priv fn draw_chat_info_modal(
+    mut v: ui.View<Msg>,
+    app: App,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+) {
+    let scrim_st = v.style(ui.Style { bg: .Some(pal.bg_overlay) })
+    v.row("chat-info-modal-host", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        style: scrim_st
+    }, { mut v =>
+        draw_legacy_chat_info(mut v, app, pal, scale)
+    })
+}
+
+priv fn draw_toasts(
+    mut v: ui.View<Msg>,
+    app: App,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+) {
+    if app.toasts.is_empty() {
+        return
     }
+    v.col("toast-host", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .End
+        justify: .End
+        gap: 8.0 * scale
+        pad: ui.Insets.all(16.0 * scale)
+    }, { mut v =>
+        for i in 0..app.toasts.len() {
+            let text = app.toasts[i].clone()
+            let toast_st = v.style(ui.Style {
+                bg: .Some(pal.bg_elevated)
+                border: .Some(pal.border)
+                border_w: 1.0
+                radius: 8.0 * scale
+                pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
+            })
+            let text_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg))
+            v.row("toast", ui.Box {
+                w: .Hug
+                h: .Hug
+                max_w: 420.0 * scale
+                style: toast_st
+            }, { mut v =>
+                v.text("toast-text", text.clone(), text_st)
+            })
+        }
+    })
 }
 
 priv fn draw_screen_view(mut v: ui.View<Msg>, app: App) needs { wf.platform.WinPlatform } {

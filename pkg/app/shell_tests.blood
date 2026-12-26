@@ -932,6 +932,965 @@ test "shell: every view draws in dark and light themes" {
 }
 
 // ---------------------------------------------------------------------------
+// Cableado del shell: atajos globales, tabs, mini reproductor, escape,
+// overlays, ajustes, estados, ticks y layouts reales.
+// ---------------------------------------------------------------------------
+
+test "shell: every main_boot key binding parses to a key and modifiers" {
+    let bindings = wf.app.main_boot.key_bindings()
+    assert bindings.len() == 39u64
+    for i in 0..bindings.len() {
+        let binding = bindings[i].clone()
+        match wf.app.shell.parse_binding_key(binding.key.clone()) {
+            .Some(pair) => {
+                let _ = pair
+            },
+            .None => assert false,
+        }
+    }
+    match wf.app.shell.parse_binding_key("ctrl-shift-tab") {
+        .Some(pair) => {
+            match pair.0 {
+                ui.KeyIn.Tab => (),
+                _ => assert false,
+            }
+            assert pair.1.ctrl
+            assert pair.1.shift
+            assert !pair.1.cmd
+            assert !pair.1.opt
+        },
+        .None => assert false,
+    }
+    match wf.app.shell.parse_binding_key("cmd-k") {
+        .Some(pair) => {
+            match pair.0 {
+                ui.KeyIn.Char { ch } => assert ch == 107u32,
+                _ => assert false,
+            }
+            assert pair.1.cmd
+            assert !pair.1.ctrl
+            assert !pair.1.shift
+        },
+        .None => assert false,
+    }
+    match wf.app.shell.parse_binding_key("alt-down") {
+        .Some(pair) => {
+            match pair.0 {
+                ui.KeyIn.Down => (),
+                _ => assert false,
+            }
+            assert pair.1.opt
+            assert !pair.1.ctrl
+        },
+        .None => assert false,
+    }
+    match wf.app.shell.parse_binding_key("f6") {
+        .Some(pair) => {
+            match pair.0 {
+                ui.KeyIn.F { n } => assert n == 6u8,
+                _ => assert false,
+            }
+            assert !pair.1.ctrl && !pair.1.shift && !pair.1.cmd && !pair.1.opt
+        },
+        .None => assert false,
+    }
+    match wf.app.shell.parse_binding_key("ctrl-/") {
+        .Some(pair) => {
+            match pair.0 {
+                ui.KeyIn.Char { ch } => assert ch == 47u32,
+                _ => assert false,
+            }
+            assert pair.1.ctrl
+        },
+        .None => assert false,
+    }
+    assert wf.app.shell.parse_binding_key("nope") is .None
+    let keys: Vec<str> = ["ctrl-f".clone(), "cmd-k".clone()]
+    assert wf.app.shell.list_has_str(keys.clone(), "cmd-k")
+    assert !wf.app.shell.list_has_str(keys.clone(), "ctrl-z")
+}
+
+test "shell: keyboard actions drive navigation, overlays and focus" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleStates })
+        assert app.nav == wf.app.shell.Nav.Statuses
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Statuses)
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleStates })
+        assert app.nav == wf.app.shell.Nav.Chats
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleChannels })
+        assert app.nav == wf.app.shell.Nav.Channels
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleAgents })
+        assert app.nav == wf.app.shell.Nav.Agents
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleArchived })
+        assert app.nav == wf.app.shell.Nav.Archive
+        assert app.sidebar.filter == wf.app.sidebar.SidebarFilter.Archived
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenSettingsAction })
+        assert app.nav == wf.app.shell.Nav.Settings
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenSettingsAction })
+        assert app.nav == wf.app.shell.Nav.Chats
+
+        // Overlay screens toggle with their shortcut and close with Escape.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleShortcutsHelp })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        assert app.last_effect == "escape-screen"
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenCommandPalette })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.CommandPalette)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.CommandPalette)
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenDevStats })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.DevStats)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.DevStats)
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenQuickAsk })
+        assert app.last_effect == "quick-ask-open"
+        assert app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        let qa = app.screens.quick_ask.clone()
+        qa.chat_id = Option<str>.Some("chat-0".clone())
+        qa.agent = Option<str>.Some("agent-1".clone())
+        qa.question = "resumime".clone()
+        app.screens.quick_ask = qa
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.QuickAsk { msg: wf.app.quick_ask.QuickAskMsg.Ask }
+        })
+        assert app.last_effect == "quick-ask-submit:agent-1"
+        assert app.last_toast == app.catalog.t("Thinking...")
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenQuickAsk })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenQuickAsk })
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+
+        // Focus search uses the in-chat search when a conversation is open.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.FocusSearch })
+        assert app.conversation.chat_search_open
+        assert app.last_effect == "focus-chat-search"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.chat_search_open
+        assert app.last_effect == "escape-chat-search"
+        app.leave_conversation()
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.FocusSearch })
+        assert app.sidebar.focus_search
+        assert app.last_effect == "focus-search"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.sidebar.focus_search
+
+        // Scroll shortcuts.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ScrollToTopAction })
+        assert app.message_scroll_px > 0.0f32
+        assert app.conversation.messages_scrolled_up
+        let scrolled = app.message_scroll_px
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.PageUpMessages })
+        assert app.message_scroll_px > scrolled
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.PageDownMessages })
+        assert app.message_scroll_px == scrolled
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ScrollToBottomAction })
+        assert app.message_scroll_px == 0.0f32
+        assert !app.conversation.messages_scrolled_up
+
+        // Adjacent chats and recent switcher.
+        assert app.select_chat("chat-1")
+        let first_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => "",
+        }
+        assert !first_id.is_empty()
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.SelectNextChat })
+        let second_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => "",
+        }
+        assert !second_id.is_empty()
+        assert second_id != first_id
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.SelectPreviousChat })
+        match app.store.selected_chat_id.clone() {
+            .Some(id) => assert id == first_id,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CycleRecentChat })
+        assert app.chat_switcher.is_some()
+        assert app.sidebar.switcher.is_some()
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CycleRecentChatReverse })
+        assert app.chat_switcher.is_some()
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.chat_switcher.is_none()
+        assert app.sidebar.switcher.is_none()
+        assert !app.store.selected_chat_id.is_none()
+
+        // Focus zones and zoom.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.FocusComposerAction })
+        assert app.last_effect == "focus-composer"
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CyclePaneFocus })
+        assert app.last_effect == "focus-zone-navrail"
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CyclePaneFocusReverse })
+        assert app.last_effect == "focus-zone-composer"
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ZoomInAction })
+        let zoomed = app.screens.settings.settings.ui_scale
+        assert zoomed > wf.model.DEFAULT_UI_SCALE
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ZoomOutAction })
+        assert app.screens.settings.settings.ui_scale < zoomed
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ZoomResetAction })
+        assert app.screens.settings.settings.ui_scale == wf.model.DEFAULT_UI_SCALE
+
+        // Lock without a PIN points to Settings; with a PIN it locks.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.LockAppAction })
+        assert app.nav == wf.app.shell.Nav.Settings
+        assert app.screens.overlays.lock_hash.is_empty()
+        assert !app.last_toast.is_empty()
+        let overlays = app.screens.overlays.clone()
+        overlays.lock_salt = "salt".clone()
+        overlays.lock_hash = "hash".clone()
+        app.screens.overlays = overlays
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.LockAppAction })
+        assert app.screens.overlays.locked
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.close()
+    }
+}
+
+test "shell: tabs and mini player drive chat selection and playback" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        assert app.tabs.tabs.len() == 1u64
+        let first_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => "",
+        }
+        assert !first_id.is_empty()
+        let other_id = if first_id != "chat-1" { "chat-1".clone() } else { "chat-2".clone() }
+        assert app.select_chat(other_id.clone())
+        assert app.tabs.tabs.len() == 2u64
+        app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Select { chat_id: first_id.clone() } })
+        match app.store.selected_chat_id.clone() {
+            .Some(id) => assert id == first_id,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Close { chat_id: first_id.clone() } })
+        assert std.text.contains(app.last_effect.clone(), "closed")
+        assert app.recent_chat_ids.len() == 1u64
+        match app.store.selected_chat_id.clone() {
+            .Some(id) => assert id == other_id,
+            .None => assert false,
+        }
+        assert !app.toasts.is_empty()
+        app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Add })
+        assert app.last_effect == "tab-add"
+        assert app.sidebar.focus_search
+
+        assert app.select_chat(first_id.clone())
+        let voice = app.voice.clone()
+        voice.key = Option<(str, str)>.Some((other_id.clone(), "m1".clone()))
+        voice.paused = false
+        voice.speed = 1.0f32
+        voice.base = 0.0f32
+        voice.clock_ms = app.now_ms.to_u64()
+        voice.duration = 10.0f32
+        voice.waiting = false
+        voice.session = 7u64
+        voice.path = "E:/tmp/voice.ogg".clone()
+        app.voice = voice
+        app.sync_derived()
+        let now_u64 = app.now_ms.to_u64()
+        match wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) {
+            .Some(model) => {
+                assert model.chat_id == other_id
+                assert model.is_voice
+            },
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.TogglePlay { is_voice: true } })
+        assert app.voice.paused
+        assert app.last_effect == "mini-player"
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.TogglePlay { is_voice: true } })
+        assert !app.voice.paused
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.CycleSpeed { is_voice: true, speed: 2.0f32 } })
+        assert app.voice.speed == 2.0f32
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.SelectChat { chat_id: other_id.clone() } })
+        assert app.last_effect == "mini-player"
+        match app.store.selected_chat_id.clone() {
+            .Some(id) => assert id == other_id,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.Stop { is_voice: true } })
+        assert app.voice.key.is_none()
+
+        let video = app.video.clone()
+        video.key = Option<(str, str)>.Some((first_id.clone(), "v1".clone()))
+        video.path = "clip.mp4".clone()
+        video.active = true
+        video.playing = false
+        video.duration = 10.0f32
+        video.position = 0.0f32
+        app.video = video
+        app.sync_derived()
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.TogglePlay { is_voice: false } })
+        assert app.video.playing
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.CycleSpeed { is_voice: false, speed: 2.0f32 } })
+        assert app.last_effect == "mini-video-speed-2.0"
+        app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.Stop { is_voice: false } })
+        assert !app.video.active
+        app.close()
+    }
+}
+
+test "shell: escape unwinds switcher, video, screens and conversation layers" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CycleRecentChat })
+        assert app.chat_switcher.is_some()
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.chat_switcher.is_none()
+        assert app.last_effect == "escape-switcher"
+
+        let st = app.screens.statuses.clone()
+        st.video.expanded = true
+        app.screens.statuses = st
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.statuses.video.expanded
+        assert app.last_effect == "escape-status-video"
+
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleShortcutsHelp })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        assert app.last_effect == "escape-screen"
+
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenQuickAsk })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        assert app.last_effect == "escape-screen"
+
+        app.conversation.editing_message_id = Option<str>.Some("m1".clone())
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.conversation.editing_message_id.is_none()
+        assert app.last_effect == "escape-edit"
+
+        app.conversation.poll_composer_open = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.poll_composer_open
+        assert app.last_effect == "escape-poll"
+
+        app.conversation.emoji_panel.open = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.emoji_panel.open
+        assert app.last_effect == "escape-emoji"
+
+        app.conversation.sticker_tray_open = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.sticker_tray_open
+        assert app.last_effect == "escape-stickers"
+
+        app.conversation.gif_tray_open = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.gif_tray_open
+        assert app.last_effect == "escape-gifs"
+
+        app.conversation.replying_to_message_id = Option<str>.Some("m1".clone())
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.conversation.replying_to_message_id.is_none()
+        assert app.last_effect == "escape-reply"
+
+        app.apply(wf.app.shell.Msg.Conversation { msg: wf.app.conversation.ConversationMsg.OpenChatSearch })
+        assert app.conversation.chat_search_open
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.chat_search_open
+        assert app.last_effect == "escape-chat-search"
+
+        app.conversation.search_overlay_open = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.conversation.search_overlay_open
+        assert app.last_effect == "escape-search"
+
+        app.sidebar.focus_search = true
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.sidebar.focus_search
+        assert app.last_effect == "escape-search-focus"
+        app.close()
+    }
+}
+
+test "shell: escape navigates home and leaves compact conversations" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Settings })
+        assert app.nav == wf.app.shell.Nav.Settings
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.nav == wf.app.shell.Nav.Chats
+        assert app.last_effect == "escape-screen"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.last_effect == "escape-none"
+
+        app.viewport_w = 600.0f32
+        app.sync_derived()
+        assert app.conversation.compact
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.store.selected_chat_id.is_none()
+        assert app.loaded_chat.is_empty()
+        assert app.last_effect == "escape-leave"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.last_effect == "escape-none"
+        app.close()
+    }
+}
+
+test "shell: settings messages apply every host flag" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetAppearance { light: true } })
+        assert app.light
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetUiScale { scale: 1.2f32 } })
+        assert app.screens.settings.settings.ui_scale > 1.0f32
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetLanguage { code: "en".clone() } })
+        assert app.screens.settings.settings.language == "en"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetBatterySaver { enabled: true } })
+        assert app.conversation.battery_saver
+        assert app.last_effect == "battery-saver-on"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetAutostart { enabled: true } })
+        assert app.last_effect == "autostart-on"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetDoNotDisturb { enabled: true } })
+        assert app.last_effect == "dnd-on"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetReducedMotion { enabled: true } })
+        assert app.last_effect == "motion-reduced"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetSounds { enabled: false } })
+        assert !app.screens.settings.settings.sounds_enabled
+        assert app.last_effect == "sounds-off"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetChatWallpaper { relative: "wall.jpg".clone() } })
+        assert app.last_effect == "wallpaper-changed"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetStatusesGallery { enabled: true } })
+        assert app.screens.statuses.gallery
+        assert app.last_effect == "statuses-gallery-changed"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetCheckUpdates { enabled: false } })
+        assert app.last_effect == "updates-off"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestTestNotification })
+        assert app.last_effect == "test-notification"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestChooseWallpaper })
+        assert app.last_effect == "choose-wallpaper-requested"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestChooseDownloadDir })
+        assert app.last_effect == "choose-download-dir-requested"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SearchQuery { query: "tema".clone() } })
+        assert app.last_effect == "settings-search"
+        assert app.screens.settings.search == "tema"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestBackup })
+        assert app.last_effect.starts_with("backup-")
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.OpenAutoreply })
+        assert app.last_effect == "open-autoreply"
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Autoreply)
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.OpenShortcuts })
+        assert app.last_effect == "shortcuts-requested"
+        assert app.screens.is_open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RefreshProfiles })
+        assert app.last_effect.starts_with("profiles-refreshed:")
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.ExportTxt })
+        assert app.last_effect.starts_with("export")
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.ExportJson })
+        assert app.last_effect.starts_with("export")
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.ExportHtml })
+        assert app.last_effect.starts_with("export")
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RefreshMediaCache })
+        assert app.last_effect == "media-cache-refresh"
+        app.apply(wf.app.shell.Msg.Settings {
+            msg: wf.app.settings_panel.SettingsMsg.SetStorageUsage {
+                usage: wf.protocol.StorageUsageResponse { total_files: 3u32 }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.ClearMediaCache })
+        assert app.last_effect == "media-cache-clear"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.CheckStorageHealth })
+        assert app.last_effect == "storage-health-check"
+        assert !app.screens.settings.integrity_checking
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RepairStorage })
+        assert app.last_effect == "storage-repair"
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestLogout })
+        assert app.last_effect == "logout-requested"
+        assert app.screens.settings.logout_pending
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.StartUpdateCheck })
+        assert app.last_effect == "update-check"
+        assert app.screens.settings.update_phase == wf.app.state.UpdatePhase.UpToDate
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetUpdatePhase { phase: wf.app.state.UpdatePhase.Available } })
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.StartUpdateDownload })
+        assert app.last_effect == "update-download"
+        assert app.screens.settings.update_phase == wf.app.state.UpdatePhase.Ready
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.InstallUpdate })
+        assert app.last_effect == "update-install"
+        assert app.screens.settings.update_phase == wf.app.state.UpdatePhase.Idle
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.Close })
+        assert app.nav == wf.app.shell.Nav.Chats
+        app.close()
+    }
+}
+
+priv fn shell_status_message(
+    id: str,
+    sender_id: str,
+    sender_name: str,
+    text: str,
+    ts: i64,
+    status: wf.protocol.MessageStatus,
+) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: "status@broadcast"
+        sender_id: sender_id.clone()
+        sender_name: sender_name.clone()
+        timestamp_ms: ts
+        status: status.clone()
+        content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: text.clone() }))
+    }
+}
+
+priv fn shell_status_group(
+    sender_id: str,
+    sender_name: str,
+    messages: Vec<wf.protocol.Message>,
+) -> wf.protocol.StatusGroup {
+    wf.protocol.StatusGroup {
+        sender_id: sender_id.clone()
+        sender_name: sender_name.clone()
+        sender_phone_number: ""
+        messages: messages.clone()
+    }
+}
+
+test "shell: status actions mutate once, flush seen and drive video" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let now = app.now_ms
+        let failed_msgs: Vec<wf.protocol.Message> = []
+        failed_msgs.push(shell_status_message(
+            "status-failed-1".clone(),
+            "me@s.whatsapp.net".clone(),
+            "You".clone(),
+            "fallo".clone(),
+            now - 1000i64,
+            wf.protocol.MessageStatus.Failed,
+        ))
+        let fresh_msgs: Vec<wf.protocol.Message> = []
+        fresh_msgs.push(shell_status_message(
+            "status-fresh-1".clone(),
+            "ana@s.whatsapp.net".clone(),
+            "Ana".clone(),
+            "hola".clone(),
+            now - 500i64,
+            wf.protocol.MessageStatus.Sent,
+        ))
+        let groups: Vec<wf.protocol.StatusGroup> = []
+        groups.push(shell_status_group("me@s.whatsapp.net".clone(), "You".clone(), failed_msgs.clone()))
+        groups.push(shell_status_group("ana@s.whatsapp.net".clone(), "Ana".clone(), fresh_msgs.clone()))
+        let st = app.screens.statuses.clone()
+        st.groups = groups.clone()
+        st.seen_dirty = false
+        st.upload_retries = Map.new()
+        app.screens.statuses = st
+
+        // RetryUpload marks Pending and counts once (update + handler).
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.RetryUpload { message_id: "status-failed-1".clone() } }
+        })
+        assert app.screens.statuses.groups[0u64].messages[0u64].status is .Pending
+        assert wf.app.statuses.upload_attempts(app.screens.statuses.clone(), "status-failed-1".clone()) == 1u32
+        assert app.last_effect == "status-retry:status-failed-1"
+
+        // OpenViewer marks seen; the handler flushes it once.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.OpenViewer {
+                    group_index: 1u64
+                    sender_id: "ana@s.whatsapp.net".clone()
+                    initial_message: Option<u64>.None
+                }
+            }
+        })
+        assert app.screens.statuses.strip.viewer.is_some()
+        assert !app.screens.statuses.seen_dirty
+        assert app.last_effect == "status-seen-saved"
+
+        // SaveSettings from SetGallery persists into the settings state.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.SetGallery { enabled: true } }
+        })
+        assert app.screens.settings.settings.statuses_gallery
+        assert app.last_effect == "status-settings-saved"
+
+        // Video play/expand/seek/mute/volume/stop delegate to update once.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.VideoPlay { message_id: "status-fresh-1".clone(), path: "clip.mp4".clone() }
+            }
+        })
+        assert app.screens.statuses.video.playback.active
+        assert app.last_export_path == "clip.mp4"
+        assert app.last_effect == "status-video-play:status-fresh-1"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.VideoExpand { message_id: "status-fresh-1".clone() }
+            }
+        })
+        assert app.screens.statuses.video.expanded
+        assert app.last_effect == "status-video-expand:status-fresh-1"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.VideoMute }
+        })
+        assert app.last_effect == "status-video-mute"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.VideoSetVolume { volume: 0.5f32 } }
+        })
+        assert app.last_effect == "status-video-volume"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.VideoSeekTo { message_id: "status-fresh-1".clone(), fraction: 0.5f32 }
+            }
+        })
+        assert app.last_effect == "status-video-seek:status-fresh-1"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.VideoCollapse }
+        })
+        assert !app.screens.statuses.video.expanded
+        assert app.last_effect == "status-video-collapse"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.StopVideo }
+        })
+        assert !app.screens.statuses.video.playback.active
+        assert app.last_effect == "status-video-stop"
+
+        // Delete removes the status once and reports the remote delete.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.RequestDelete { message_id: "status-fresh-1".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ConfirmDelete }
+        })
+        assert app.last_effect == "status-deleted:status-fresh-1"
+        assert wf.app.statuses.message_location(app.screens.statuses.groups.clone(), "status-fresh-1".clone()) is .None
+        app.close()
+    }
+}
+
+test "shell: pump ticks clock, debounces drafts and auto-locks" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let future = 4_000_000_000_000i64
+        app.now_ms = future
+        app.sync_derived()
+        app.apply(wf.app.shell.Msg.DraftChanged { text: "borrador".clone() })
+        assert app.draft == "borrador"
+        assert app.draft_save_due_ms == future + wf.app.shell.DRAFT_SAVE_DEBOUNCE_MS
+        assert app.drafts_saved_count == 0u64
+        app.now_ms = future + 100i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.drafts_saved_count == 0u64
+        assert app.last_status_tick_ms == future + 100i64
+        app.now_ms = future + 500i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.drafts_saved_count == 1u64
+        assert app.draft_saved_text == "borrador"
+        assert app.last_effect == "drafts-saved"
+        app.now_ms = future + 900i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.drafts_saved_count == 1u64
+
+        // A playing voice note clears when the clock reaches its duration.
+        let voice = app.voice.clone()
+        voice.key = Option<(str, str)>.Some(("chat-1".clone(), "m1".clone()))
+        voice.paused = false
+        voice.waiting = false
+        voice.base = 0.0f32
+        voice.duration = 1.0f32
+        voice.clock_ms = app.now_ms.to_u64()
+        app.voice = voice
+        app.sync_derived()
+        app.now_ms = app.now_ms + 2000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.voice.key.is_none()
+
+        // Idle auto-lock after the configured minutes.
+        let settings = app.screens.settings.settings.clone()
+        settings.auto_lock_minutes = 5u32
+        app.screens.settings.settings = settings
+        let overlays = app.screens.overlays.clone()
+        overlays.lock_salt = "salt".clone()
+        overlays.lock_hash = "hash".clone()
+        overlays.locked = false
+        app.screens.overlays = overlays
+        app.last_activity_ms = app.now_ms
+        app.now_ms = app.now_ms + 5i64 * 60i64 * 1000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.screens.overlays.locked
+        app.close()
+    }
+}
+
+test "shell: compact layout, tabs and mini player draw at real viewports" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.viewport_w = 700.0f32
+        app.sync_derived()
+        assert app.conversation.compact
+        app.viewport_w = 1000.0f32
+        app.sync_derived()
+        assert !app.conversation.compact
+        app.viewport_w = 700.0f32
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetSplitView { enabled: true } })
+        assert !app.conversation.compact
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.SetSplitView { enabled: false } })
+        assert app.conversation.compact
+
+        app.viewport_w = 1200.0f32
+        app.sync_derived()
+        assert app.select_chat("chat-1")
+        assert app.tabs.tabs.len() >= 2u64
+        let voice = app.voice.clone()
+        voice.key = Option<(str, str)>.Some(("chat-0".clone(), "m1".clone()))
+        voice.paused = false
+        voice.speed = 1.0f32
+        voice.base = 0.0f32
+        voice.clock_ms = app.now_ms.to_u64()
+        voice.duration = 10.0f32
+        voice.waiting = false
+        app.voice = voice
+        app.sync_derived()
+        let now_u64 = app.now_ms.to_u64()
+        match wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) {
+            .Some(model) => assert model.chat_id == "chat-0",
+            .None => assert false,
+        }
+        let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v)
+        assert v.node_count() > 20u64
+
+        app.viewport_w = 700.0f32
+        app.sync_derived()
+        let vc = ui.View.new<wf.app.shell.Msg>(512u64, 700.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut vc)
+        assert vc.node_count() > 10u64
+
+        // Inline screens (with and without right panel) draw in the chat layout.
+        app.viewport_w = 1200.0f32
+        app.sync_derived()
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Statuses })
+        let vs = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut vs)
+        assert vs.node_count() > 10u64
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Channels })
+        let vch = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut vch)
+        assert vch.node_count() > 10u64
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Archive })
+        let va = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut va)
+        assert va.node_count() > 10u64
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Chats })
+
+        // The lock screen swallows keys and draws its own overlay.
+        let overlays = app.screens.overlays.clone()
+        overlays.lock_salt = "salt".clone()
+        overlays.lock_hash = "hash".clone()
+        overlays.locked = true
+        app.screens.overlays = overlays
+        let vl = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut vl)
+        assert vl.node_count() > 10u64
+        app.close()
+    }
+}
+
+test "shell: overlays pairing, app lock, dialogs, create group and logout" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.PairingRefresh }
+        })
+        assert app.last_effect == "pairing-refresh"
+        assert app.pairing_requested
+        match app.screens.overlays.pairing.status {
+            .Qr => (),
+            _ => assert false,
+        }
+        assert app.screens.overlays.pairing.qr_code == "2@whatfast-blood-demo-pairing-qr,demo,1"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.BackendRestart }
+        })
+        assert app.last_effect == "backend-restarted"
+        assert !app.screens.overlays.backend_restarting
+
+        // Enable App Lock through the PIN dialog (validation, mismatch, ok).
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.OpenPinDialog { mode: wf.app.overlays.PinDialogMode.Enable }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ChangePin { text: "12".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.SubmitPinDialog }
+        })
+        assert app.screens.overlays.pin_dialog.is_some()
+        assert app.screens.overlays.lock_hash.is_empty()
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ChangePin { text: "1234".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ChangePinRepeat { text: "4321".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.SubmitPinDialog }
+        })
+        assert app.screens.overlays.pin_dialog.is_some()
+        assert app.screens.overlays.lock_hash.is_empty()
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ChangePinRepeat { text: "1234".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.SubmitPinDialog }
+        })
+        assert app.screens.overlays.pin_dialog.is_none()
+        assert !app.screens.overlays.locked
+        assert !app.screens.overlays.lock_hash.is_empty()
+        assert !app.screens.overlays.lock_salt.is_empty()
+        assert app.screens.settings.settings.app_lock_hash == app.screens.overlays.lock_hash
+        assert app.last_effect == "app-lock-enabled"
+
+        // Lock, type keys, backspace, unlock with the PIN.
+        app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.LockAppAction })
+        assert app.screens.overlays.locked
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "9".clone() } }
+        })
+        assert app.screens.overlays.pin_buffer == "9"
+        assert app.last_effect == "lock-key"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "backspace".clone() } }
+        })
+        assert app.screens.overlays.pin_buffer.is_empty()
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "1".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "2".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "3".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "4".clone() } }
+        })
+        assert app.screens.overlays.pin_buffer == "1234"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.LockKey { key: "enter".clone() } }
+        })
+        assert !app.screens.overlays.locked
+        assert app.screens.overlays.pin_buffer.is_empty()
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+
+        // Chat info favorite toggles once and asks overlays for clear/delete.
+        let chat_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => "",
+        }
+        assert !chat_id.is_empty()
+        let before_fav = app.sidebar.favorites.contains_str(chat_id.clone())
+        app.apply(wf.app.shell.Msg.ChatInfo { msg: wf.app.chat_info.ChatInfoMsg.ToggleFavorite { chat_id: chat_id.clone() } })
+        assert app.sidebar.favorites.contains_str(chat_id.clone()) == !before_fav
+        assert app.last_effect == "favorite-toggled"
+        app.apply(wf.app.shell.Msg.ChatInfo { msg: wf.app.chat_info.ChatInfoMsg.ClearChat { chat_id: chat_id.clone() } })
+        assert app.last_effect == "clear-chat-confirm"
+        match app.screens.overlays.confirm_chat_action.clone() {
+            .Some(confirm) => assert !confirm.delete && confirm.chat_id == chat_id,
+            .None => assert false,
+        }
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.screens.overlays.confirm_chat_action.is_none()
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+
+        // Confirm deleting one message in the selected chat.
+        let msgs = app.store.messages_for(chat_id.clone())
+        assert !msgs.is_empty()
+        let msg_id = msgs[0u64].id.clone()
+        let before_count = msgs.len()
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.PromptDeleteMessage {
+                    target: wf.app.overlays.ConfirmDeleteMessageState.single(msg_id.clone(), false)
+                }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.ConfirmDeleteMessage { for_everyone: false }
+            }
+        })
+        assert app.last_effect == "messages-deleted:1"
+        assert app.store.messages_for(chat_id.clone()).len() == before_count - 1u64
+
+        // Prompt delete chat, confirm, then create a group through fake RPC.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.PromptChatAction {
+                    target: wf.app.overlays.ConfirmChatActionState {
+                        chat_id: chat_id.clone()
+                        title: "Borrar".clone()
+                        delete: true
+                    }
+                }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ConfirmChatAction }
+        })
+        assert app.last_effect == "chat-deleted"
+        match app.store.chat_by_id(chat_id.clone()) {
+            .Some(_chat) => assert false,
+            .None => (),
+        }
+        assert app.store.selected_chat_id.is_none()
+
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.OpenCreateGroup }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ChangeGroupName { text: "Equipo".clone() } }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "ana@s.whatsapp.net".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.SubmitCreateGroup }
+        })
+        assert app.last_effect == "group-created"
+        assert app.screens.overlays.create_group.is_none()
+        match app.store.selected_chat() {
+            .Some(chat) => assert chat.title == "Equipo",
+            .None => assert false,
+        }
+        assert app.last_toast == app.catalog.t("Group created")
+
+        // Logout clears the account state in fake mode.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.PromptLogout }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Overlays { msg: wf.app.overlays.OverlaysMsg.ConfirmLogout }
+        })
+        assert app.last_effect == "logout"
+        assert app.store.chats.is_empty()
+        assert app.store.selected_chat_id.is_none()
+        assert app.recent_chat_ids.is_empty()
+        assert app.last_toast == app.catalog.t("Logged out")
+        app.close()
+    }
+}
+// ---------------------------------------------------------------------------
 // Gated real sidecar test (WHATFAST_TEST_REAL_BACKEND=1)
 // ---------------------------------------------------------------------------
 
