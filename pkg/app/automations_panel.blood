@@ -925,8 +925,83 @@ pub fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
 // Dibujo (ui.View)
 // ---------------------------------------------------------------------------
 
-priv fn kit_theme(pal: wf.app.theme.Palette) -> ui.tokens.Theme {
-    if pal.is_dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+// Controles propios con la paleta de WhatsApp (sin ui.kit).
+
+@derive(Copy, Eq, std.Show)
+pub enum ControlKind { Primary, Secondary, Ghost, Danger }
+
+/// Colores (fondo, texto, hover, borde) de un boton con la paleta real.
+pub fn control_button_colors(
+    kind: ControlKind,
+    pal: wf.app.theme.Palette,
+) -> (ui.Color, ui.Color, ui.Color, ui.Color) {
+    match kind {
+        .Primary => (pal.accent, pal.accent_fg, pal.accent_hover, ui.Color.clear()),
+        .Secondary => (pal.bg_elevated, pal.fg, pal.bg_hover, pal.border),
+        .Ghost => (ui.Color.clear(), pal.fg, pal.bg_hover, ui.Color.clear()),
+        .Danger => (
+            pal.danger.with_alpha(0.14),
+            pal.danger,
+            pal.danger.with_alpha(0.24),
+            pal.danger.with_alpha(0.35),
+        ),
+    }
+}
+
+pub fn control_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: ControlKind,
+    disabled: bool,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let (bg, fg, hover, border) = control_button_colors(kind, pal)
+    let bordered = match kind {
+        .Secondary => true,
+        .Danger => true,
+        _ => false,
+    }
+    let border_w = if bordered { 1.0 } else { 0.0 }
+    let radius = 6.0 * scale
+    let pad = ui.Insets.xy(8.0 * scale, 4.0 * scale)
+    let h: ui.Sizing = .Fixed { pt: 26.0 * scale }
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(bg)
+            border: if bordered { .Some(border) } else { .None }
+            border_w: border_w
+            radius: radius
+            pad: pad
+            opacity: 0.45
+        })
+        let txt = v.style(ui.Style {
+            font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+            color: .Some(fg)
+        })
+        v.row(key, ui.Box { w: .Hug, h: h, align: .Center, style: st }, |mut v| {
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, .Hug, .Hug, txt)
+        })
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        color: .Some(fg)
+        border: if bordered { .Some(border) } else { .None }
+        border_w: border_w
+        radius: radius
+        pad: pad
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, h, st, move msg)
 }
 
 priv fn field_spec(
@@ -992,7 +1067,6 @@ priv fn draw_form(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
-    theme: ui.tokens.Theme,
 ) {
     let form_st = v.style(ui.Style {
         border: .Some(pal.border)
@@ -1033,18 +1107,7 @@ priv fn draw_form(
                         .Some(id) => id == choice.id,
                         .None => false,
                     }
-                    ui.kit.button(
-                        mut v,
-                        "automation-agent-${i}",
-                        choice.name.clone(),
-                        ui.kit.ButtonStyle {
-                            kind: if selected { .Primary } else { .Secondary }
-                            size: .Sm
-                            radius: 6.0
-                        },
-                        theme,
-                        AutomationsMsg.SetAgent { agent: choice.id.clone() },
-                    )
+                    control_button(mut v, "automation-agent-${i}", choice.name.clone(), if selected { ControlKind.Primary } else { ControlKind.Secondary }, false, pal, scale, AutomationsMsg.SetAgent { agent: choice.id.clone() })
                 }
             })
         }
@@ -1081,18 +1144,7 @@ priv fn draw_form(
                             .Once => catalog.t("Once"),
                             .Every => catalog.t("Every"),
                         }
-                        ui.kit.button(
-                            mut v,
-                            "automation-kind-${i}",
-                            label.clone(),
-                            ui.kit.ButtonStyle {
-                                kind: if active { .Primary } else { .Secondary }
-                                size: .Sm
-                                radius: 6.0
-                            },
-                            theme,
-                            AutomationsMsg.SetKind { kind: value },
-                        )
+                        control_button(mut v, "automation-kind-${i}", label.clone(), if active { ControlKind.Primary } else { ControlKind.Secondary }, false, pal, scale, AutomationsMsg.SetKind { kind: value })
                     }
                 })
             })
@@ -1107,18 +1159,7 @@ priv fn draw_form(
                             .Draft => catalog.t("Draft"),
                             .Send => catalog.t("Send"),
                         }
-                        ui.kit.button(
-                            mut v,
-                            "automation-output-${i}",
-                            label.clone(),
-                            ui.kit.ButtonStyle {
-                                kind: if active { .Primary } else { .Secondary }
-                                size: .Sm
-                                radius: 6.0
-                            },
-                            theme,
-                            AutomationsMsg.SetOutput { output: value },
-                        )
+                        control_button(mut v, "automation-output-${i}", label.clone(), if active { ControlKind.Primary } else { ControlKind.Secondary }, false, pal, scale, AutomationsMsg.SetOutput { output: value })
                     }
                 })
             })
@@ -1197,27 +1238,8 @@ priv fn draw_form(
                     hint_st,
                 )
             })
-            ui.kit.button(
-                mut v,
-                "automation-save",
-                catalog.t("Save task"),
-                ui.kit.ButtonStyle {
-                    kind: .Primary
-                    size: .Sm
-                    radius: 6.0
-                    disabled: saving || agents_empty
-                },
-                theme,
-                AutomationsMsg.Save,
-            )
-            ui.kit.button(
-                mut v,
-                "automation-cancel",
-                catalog.t("Cancel"),
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 },
-                theme,
-                AutomationsMsg.CloseForm,
-            )
+            control_button(mut v, "automation-save", catalog.t("Save task"), ControlKind.Primary, saving || agents_empty, pal, scale, AutomationsMsg.Save)
+            control_button(mut v, "automation-cancel", catalog.t("Cancel"), ControlKind.Secondary, false, pal, scale, AutomationsMsg.CloseForm)
         })
     })
 }
@@ -1230,7 +1252,6 @@ priv fn draw_task(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
-    theme: ui.tokens.Theme,
 ) needs { wf.platform.WinPlatform } {
     let agent = match wf.agents.by_id(task.agent_id.clone()) {
         .Some(spec) => spec.name.clone(),
@@ -1307,22 +1328,8 @@ priv fn draw_task(
                 gap: 6.0 * scale
                 align: .Center
             }, { mut v =>
-                ui.kit.button(
-                    mut v,
-                    "automation-pause-${index}",
-                    pause_label.clone(),
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 },
-                    theme,
-                    AutomationsMsg.PauseTask { id: id, paused: !paused },
-                )
-                ui.kit.button(
-                    mut v,
-                    "automation-remove-${index}",
-                    catalog.t("Delete"),
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 },
-                    theme,
-                    AutomationsMsg.RemoveTask { id: id },
-                )
+                control_button(mut v, "automation-pause-${index}", pause_label.clone(), ControlKind.Secondary, false, pal, scale, AutomationsMsg.PauseTask { id: id, paused: !paused })
+                control_button(mut v, "automation-remove-${index}", catalog.t("Delete"), ControlKind.Secondary, false, pal, scale, AutomationsMsg.RemoveTask { id: id })
             })
         })
     })
@@ -1337,7 +1344,6 @@ pub fn draw(
     catalog: wf.i18n.Catalog,
     now: i64,
 ) needs { wf.platform.WinPlatform } {
-    let theme = kit_theme(pal)
     let snapshot = state.clone()
     let tasks = snapshot.schedules.clone()
     let count: u64 = tasks.len()
@@ -1370,17 +1376,10 @@ pub fn draw(
                 v.text("automations-title", catalog.t("Automations"), title_st)
                 v.text("automations-count", count_label.clone(), muted_st)
             })
-            ui.kit.button(
-                mut v,
-                "automation-new",
-                catalog.t("New task"),
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 },
-                theme,
-                AutomationsMsg.ToggleForm {
+            control_button(mut v, "automation-new", catalog.t("New task"), ControlKind.Secondary, false, pal, scale, AutomationsMsg.ToggleForm {
                     fallback: []
                     default_chat: default_chat.clone()
-                },
-            )
+                })
         })
         match snapshot.error.clone() {
             .Some(message) => {
@@ -1395,7 +1394,7 @@ pub fn draw(
             .None => (),
         }
         if snapshot.form_open {
-            draw_form(mut v, snapshot.clone(), pal, scale, catalog.clone(), theme)
+            draw_form(mut v, snapshot.clone(), pal, scale, catalog.clone())
         }
         if tasks.is_empty() {
             let empty_st = v.style(ui.Style {
@@ -1425,7 +1424,6 @@ pub fn draw(
                     pal,
                     scale,
                     catalog.clone(),
-                    theme,
                 )
             }
         }

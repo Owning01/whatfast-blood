@@ -1280,3 +1280,87 @@ test "agents_panel: draw renders list, permissions, audit, drafts and empty stat
         assert v4.node_count() > 8u64
     }
 }
+
+// Los botones propios usan la paleta de WhatsApp (nunca el rojo de ui.kit)
+// y siguen despachando su mensaje al recibir un clic real.
+@derive(Copy, Eq, std.Show)
+priv enum ControlProbeMsg { Hit, Other }
+
+@derive(Copy)
+priv struct ControlProbeApp {
+    hits: u64 = 0u64
+    others: u64 = 0u64
+}
+
+priv fn control_probe_draw(app: ControlProbeApp, mut v: ui.View<ControlProbeMsg>) {
+    let _ = app
+    let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+    v.col("probe-root", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, { mut v =>
+        wf.app.agents_panel.control_button(
+            mut v,
+            "probe-button",
+            "Conectar",
+            wf.app.agents_panel.ControlKind.Primary,
+            false,
+            pal,
+            1.0,
+            ControlProbeMsg.Hit,
+        )
+        wf.app.agents_panel.control_button(
+            mut v,
+            "probe-disabled",
+            "Sin instalar",
+            wf.app.agents_panel.ControlKind.Primary,
+            true,
+            pal,
+            1.0,
+            ControlProbeMsg.Hit,
+        )
+    })
+}
+
+priv fn control_probe_on(
+    mut app: ControlProbeApp,
+    move msg: ControlProbeMsg,
+    move cmds: ui.Cmds<ControlProbeMsg>,
+) -> ui.Cmds<ControlProbeMsg> {
+    match msg {
+        .Hit => { app.hits += 1u64 }
+        .Other => { app.others += 1u64 }
+    }
+    cmds
+}
+
+test "agents_panel: custom buttons use the WhatsApp palette and route their messages" {
+    let dark = wf.app.theme.palette_for_id("whatsapp-dark")
+    let primary = wf.app.agents_panel.control_button_colors(wf.app.agents_panel.ControlKind.Primary, dark)
+    assert primary.0 == dark.accent
+    assert primary.1 == dark.accent_fg
+    assert primary.2 == dark.accent_hover
+    let secondary = wf.app.agents_panel.control_button_colors(wf.app.agents_panel.ControlKind.Secondary, dark)
+    assert secondary.0 == dark.bg_elevated
+    assert secondary.1 == dark.fg
+    assert secondary.3 == dark.border
+    let light = wf.app.theme.palette_for_id("whatsapp-light")
+    assert wf.app.agents_panel.control_button_colors(wf.app.agents_panel.ControlKind.Primary, light).0 == light.accent
+
+    let app = ControlProbeApp {}
+    let w = ui.Scene.open<ControlProbeMsg>(32, 220.0, 120.0)
+    let sh = ui.Window.headless(.Dark)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, control_probe_draw)
+    let button_id = ui.key("probe-root").child("probe-button")
+    let Option.Some(button) = w.a11y.node(button_id) else { assert false; return }
+    assert button.role is .Button
+
+    w.input_with(mut app, .Down { x: 8.0, y: 8.0 }, control_probe_draw, control_probe_on)
+    w.input_with(mut app, .Up { x: 8.0, y: 8.0 }, control_probe_draw, control_probe_on)
+    assert app.hits == 1u64 && app.others == 0u64
+
+    // A disabled button keeps the DISABLED mark and does not dispatch.
+    let disabled_id = ui.key("probe-root").child("probe-disabled")
+    let Option.Some(disabled) = w.a11y.node(disabled_id) else { assert false; return }
+    assert (disabled.flags & ui.DISABLED) != 0u8
+    w.input_with(mut app, .Down { x: 8.0, y: 34.0 }, control_probe_draw, control_probe_on)
+    w.input_with(mut app, .Up { x: 8.0, y: 34.0 }, control_probe_draw, control_probe_on)
+    assert app.hits == 1u64 && app.others == 0u64
+}

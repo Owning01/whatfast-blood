@@ -1933,6 +1933,159 @@ pub fn update_with_catalog(
 // Drawing
 // ---------------------------------------------------------------------------
 
+// Controles propios con la paleta de WhatsApp (sin ui.kit).
+
+@derive(Copy, Eq, std.Show)
+pub enum ControlKind { Primary, Secondary, Ghost, Danger }
+
+/// Colores (fondo, texto, hover, borde) de un boton con la paleta real.
+pub fn control_button_colors(
+    kind: ControlKind,
+    pal: wf.app.theme.Palette,
+) -> (ui.Color, ui.Color, ui.Color, ui.Color) {
+    match kind {
+        .Primary => (pal.accent, pal.accent_fg, pal.accent_hover, ui.Color.clear()),
+        .Secondary => (pal.bg_elevated, pal.fg, pal.bg_hover, pal.border),
+        .Ghost => (ui.Color.clear(), pal.fg, pal.bg_hover, ui.Color.clear()),
+        .Danger => (
+            pal.danger.with_alpha(0.14),
+            pal.danger,
+            pal.danger.with_alpha(0.24),
+            pal.danger.with_alpha(0.35),
+        ),
+    }
+}
+
+/// Color de la pista y del pulgar de un switch.
+pub fn control_switch_colors(checked: bool, pal: wf.app.theme.Palette) -> (ui.Color, ui.Color) {
+    let track = if checked { pal.accent } else { pal.border_strong }
+    (track, ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0))
+}
+
+pub fn control_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: ControlKind,
+    disabled: bool,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let (bg, fg, hover, border) = control_button_colors(kind, pal)
+    let bordered = match kind {
+        .Secondary => true,
+        .Danger => true,
+        _ => false,
+    }
+    let border_w = if bordered { 1.0 } else { 0.0 }
+    let radius = 6.0 * scale
+    let pad = ui.Insets.xy(8.0 * scale, 4.0 * scale)
+    let h: ui.Sizing = .Fixed { pt: 26.0 * scale }
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(bg)
+            border: if bordered { .Some(border) } else { .None }
+            border_w: border_w
+            radius: radius
+            pad: pad
+            opacity: 0.45
+        })
+        let txt = v.style(ui.Style {
+            font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+            color: .Some(fg)
+        })
+        v.row(key, ui.Box { w: .Hug, h: h, align: .Center, style: st }, |mut v| {
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, .Hug, .Hug, txt)
+        })
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        color: .Some(fg)
+        border: if bordered { .Some(border) } else { .None }
+        border_w: border_w
+        radius: radius
+        pad: pad
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, h, st, move msg)
+}
+
+pub fn control_switch<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    checked: bool,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let (track_bg, knob_bg) = control_switch_colors(checked, pal)
+    let w = 44.0 * scale
+    let h = 20.0 * scale
+    let thumb_w = 26.0 * scale
+    let inset = 2.0 * scale
+    let thumb_h = h - inset * 2.0
+    let travel = w - inset * 2.0 - thumb_w
+    let thumb_x = if checked { inset + travel } else { inset }
+    v.stack(key, ui.Box { h: .Fixed { pt: 42.0 * scale } }, |mut v| {
+        let owner = v.scope_id().child("action")
+        let action_st = v.style(ui.Style {
+            pad: ui.Insets {
+                left: 16.0 * scale
+                top: 12.0 * scale
+                right: (w + 32.0) * scale
+                bottom: 12.0 * scale
+            }
+            bg: .Some(ui.Color.clear())
+            font: ui.Font.sized(13.0 * scale, ui.FACE_REGULAR)
+            color: .Some(pal.fg)
+        })
+        v.button_box("action", label, .Fill, .Fill, action_st, move msg)
+        v.describe_switch(checked)
+        let overlay_st = v.style(ui.Style {
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 16.0 * scale, bottom: 0.0 }
+        })
+        v.row("overlay", ui.Box { h: .Fill, align: .Center, style: overlay_st }, |mut v| {
+            v.decorative()
+            v.spacer("lead", .Fill, .Fill)
+            let track_st = v.style(ui.Style {
+                bg: .Some(track_bg)
+                radius: 999.0 * scale
+                focus_for: owner
+            })
+            v.stack("track", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: track_st }, |mut v| {
+                let rail_st = v.style(ui.Style {
+                    pad: ui.Insets {
+                        left: thumb_x
+                        top: inset
+                        right: w - thumb_x - thumb_w
+                        bottom: inset
+                    }
+                })
+                v.col("rail", ui.Box { w: .Fill, h: .Fill, style: rail_st }, |mut v| {
+                    let knob_st = v.style(ui.Style {
+                        bg: .Some(knob_bg)
+                        radius: 999.0 * scale
+                    })
+                    v.rect("thumb", ui.Box {
+                        w: .Fixed { pt: thumb_w }
+                        h: .Fixed { pt: thumb_h }
+                        style: knob_st
+                    })
+                })
+            })
+        })
+    })
+}
+
 priv fn green_slider(
     mut v: ui.View<SettingsMsg>,
     key: str,
@@ -2057,8 +2210,7 @@ priv fn draw_header(
             v.text("title", catalog.t("Settings"), title_st)
             v.text("subtitle", subtitle, sub_st)
         }
-        let close_spec = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
-        ui.kit.button(mut v, "close-settings", "×", close_spec, theme, SettingsMsg.Close)
+        control_button(mut v, "close-settings", "×", ControlKind.Ghost, false, pal, 1.0, SettingsMsg.Close)
     }
 }
 
@@ -2093,8 +2245,7 @@ priv fn draw_search(
             v.field("settings-search", catalog.t(TEXT_SEARCH_SETTINGS), state.search.clone(), spec) { move value =>
                 SettingsMsg.SearchQuery { query: move value }
             }
-            let clear_spec = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "settings-search-clear", catalog.t("Cancel"), clear_spec, theme, SettingsMsg.ClearSearch)
+            control_button(mut v, "settings-search-clear", catalog.t("Cancel"), ControlKind.Ghost, false, pal, 1.0, SettingsMsg.ClearSearch)
         }
     }
 }
@@ -2209,27 +2360,9 @@ priv fn draw_appearance(
             v.text("scale-value", ui_scale_text(state.settings.ui_scale), muted_st)
         }
         v.row("scale-buttons", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let minus_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.settings.ui_scale <= wf.model.MIN_UI_SCALE
-            }
-            ui.kit.button(mut v, "scale-down", "−", minus_spec, theme, SettingsMsg.AdjustUiScale { delta: -UI_SCALE_STEP })
-            let plus_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.settings.ui_scale >= wf.model.MAX_UI_SCALE
-            }
-            ui.kit.button(mut v, "scale-up", "+", plus_spec, theme, SettingsMsg.AdjustUiScale { delta: UI_SCALE_STEP })
-            let reset_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.settings.ui_scale == wf.model.DEFAULT_UI_SCALE
-            }
-            ui.kit.button(mut v, "scale-reset", catalog.t("Reset"), reset_spec, theme, SettingsMsg.ResetUiScale)
+            control_button(mut v, "scale-down", "−", ControlKind.Secondary, state.settings.ui_scale <= wf.model.MIN_UI_SCALE, pal, 1.0, SettingsMsg.AdjustUiScale { delta: -UI_SCALE_STEP })
+            control_button(mut v, "scale-up", "+", ControlKind.Secondary, state.settings.ui_scale >= wf.model.MAX_UI_SCALE, pal, 1.0, SettingsMsg.AdjustUiScale { delta: UI_SCALE_STEP })
+            control_button(mut v, "scale-reset", catalog.t("Reset"), ControlKind.Secondary, state.settings.ui_scale == wf.model.DEFAULT_UI_SCALE, pal, 1.0, SettingsMsg.ResetUiScale)
         }
         v.text("scale-note", catalog.t("Saved automatically for future launches."), small_st)
         v.text("density-label", catalog.t(TEXT_DENSITY), label_st)
@@ -2243,22 +2376,8 @@ priv fn draw_appearance(
             theme,
             |i| SettingsMsg.SelectDensityIndex { index: i },
         )
-        ui.kit.switch(
-            mut v,
-            "split-view-switch",
-            catalog.t("Keep the chat list beside the conversation"),
-            state.settings.split_view,
-            SettingsMsg.SetSplitView { enabled: !state.settings.split_view },
-            theme,
-        )
-        ui.kit.switch(
-            mut v,
-            "battery-saver-switch",
-            catalog.t("Battery saver"),
-            state.settings.battery_saver,
-            SettingsMsg.SetBatterySaver { enabled: !state.settings.battery_saver },
-            theme,
-        )
+        control_switch(mut v, "split-view-switch", catalog.t("Keep the chat list beside the conversation"), state.settings.split_view, pal, 1.0, SettingsMsg.SetSplitView { enabled: !state.settings.split_view })
+        control_switch(mut v, "battery-saver-switch", catalog.t("Battery saver"), state.settings.battery_saver, pal, 1.0, SettingsMsg.SetBatterySaver { enabled: !state.settings.battery_saver })
         v.text("battery-note", catalog.t("The battery saver turns off the wallpaper and the smooth scrolling."), small_st)
     })
 
@@ -2281,13 +2400,7 @@ priv fn draw_appearance(
             SettingsMsg.SetBubbleRadius { radius: std.f32.max(0.0, radius_val - 2.0) },
             SettingsMsg.SetBubbleRadius { radius: std.f32.min(wf.model.MAX_BUBBLE_RADIUS, radius_val + 2.0) },
         )
-        let reset_radius_spec = ui.kit.ButtonStyle {
-            kind: .Ghost
-            size: .Sm
-            radius: 6.0
-            disabled: state.settings.bubble_radius < 0.0
-        }
-        ui.kit.button(mut v, "bubble-radius-reset", catalog.t("Default"), reset_radius_spec, theme, SettingsMsg.ResetBubbleRadius)
+        control_button(mut v, "bubble-radius-reset", catalog.t("Default"), ControlKind.Ghost, state.settings.bubble_radius < 0.0, pal, 1.0, SettingsMsg.ResetBubbleRadius)
 
         v.row("width-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("width-label", catalog.t(TEXT_BUBBLE_WIDTH), label_st)
@@ -2305,13 +2418,7 @@ priv fn draw_appearance(
             SettingsMsg.SetBubbleWidth { width: std.f32.max(wf.model.MIN_BUBBLE_WIDTH, width_val - 0.05) },
             SettingsMsg.SetBubbleWidth { width: std.f32.min(wf.model.MAX_BUBBLE_WIDTH, width_val + 0.05) },
         )
-        let reset_width_spec = ui.kit.ButtonStyle {
-            kind: .Ghost
-            size: .Sm
-            radius: 6.0
-            disabled: state.settings.bubble_width < 0.0
-        }
-        ui.kit.button(mut v, "bubble-width-reset", catalog.t("Default"), reset_width_spec, theme, SettingsMsg.ResetBubbleWidth)
+        control_button(mut v, "bubble-width-reset", catalog.t("Default"), ControlKind.Ghost, state.settings.bubble_width < 0.0, pal, 1.0, SettingsMsg.ResetBubbleWidth)
 
         v.row("font-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("font-label", catalog.t(TEXT_MESSAGE_FONT_SCALE), label_st)
@@ -2370,18 +2477,10 @@ priv fn draw_appearance(
             }
         })
         v.row("wallpaper-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let pattern_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "wallpaper-pattern", catalog.t("Pattern"), pattern_spec, theme, SettingsMsg.ClearChatWallpaper)
-            let choose_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "wallpaper-choose", catalog.t("Choose image..."), choose_spec, theme, SettingsMsg.RequestChooseWallpaper)
+            control_button(mut v, "wallpaper-pattern", catalog.t("Pattern"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.ClearChatWallpaper)
+            control_button(mut v, "wallpaper-choose", catalog.t("Choose image..."), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RequestChooseWallpaper)
             let has_wallpaper = !state.settings.chat_wallpaper.trim().is_empty()
-            let remove_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: !has_wallpaper
-            }
-            ui.kit.button(mut v, "wallpaper-remove", catalog.t("Remove"), remove_spec, theme, SettingsMsg.SetChatBackground { background: wf.model.ChatBackground.None })
+            control_button(mut v, "wallpaper-remove", catalog.t("Remove"), ControlKind.Secondary, !has_wallpaper, pal, 1.0, SettingsMsg.SetChatBackground { background: wf.model.ChatBackground.None })
         }
         v.row("opacity-head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { mut v =>
             v.text("opacity-label", catalog.t(TEXT_WALLPAPER_OPACITY), label_st)
@@ -2444,58 +2543,23 @@ priv fn draw_behavior(
     // Chats.
     ui.kit.card(mut v, "behavior-chats", 10.0, 4.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "chats-heading", catalog.t("Chats"), theme)
-        ui.kit.switch(
-            mut v,
-            "enter-to-send-switch",
-            catalog.t("Enter sends the message"),
-            state.settings.enter_to_send,
-            SettingsMsg.SetEnterToSend { enabled: !state.settings.enter_to_send },
-            theme,
-        )
+        control_switch(mut v, "enter-to-send-switch", catalog.t("Enter sends the message"), state.settings.enter_to_send, pal, 1.0, SettingsMsg.SetEnterToSend { enabled: !state.settings.enter_to_send })
         v.text("enter-note", catalog.t("Shift+Enter adds a line. With this off, Ctrl+Enter sends."), small_st)
-        ui.kit.switch(
-            mut v,
-            "rich-documents-switch",
-            catalog.t(TEXT_RICH_DOCUMENTS),
-            state.settings.rich_documents,
-            SettingsMsg.SetRichDocuments { enabled: !state.settings.rich_documents },
-            theme,
-        )
+        control_switch(mut v, "rich-documents-switch", catalog.t(TEXT_RICH_DOCUMENTS), state.settings.rich_documents, pal, 1.0, SettingsMsg.SetRichDocuments { enabled: !state.settings.rich_documents })
     })
 
     // Notifications.
     ui.kit.card(mut v, "behavior-notifications", 10.0, 4.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "notifications-heading", catalog.t("Notifications"), theme)
-        ui.kit.switch(
-            mut v,
-            "notifications-switch",
-            catalog.t("Show notifications"),
-            state.settings.notifications_enabled,
-            SettingsMsg.SetNotifications { enabled: !state.settings.notifications_enabled },
-            theme,
-        )
-        ui.kit.switch(
-            mut v,
-            "previews-switch",
-            catalog.t("Show a preview of the message"),
-            state.settings.notification_previews,
-            SettingsMsg.SetNotificationPreviews { enabled: !state.settings.notification_previews },
-            theme,
-        )
+        control_switch(mut v, "notifications-switch", catalog.t("Show notifications"), state.settings.notifications_enabled, pal, 1.0, SettingsMsg.SetNotifications { enabled: !state.settings.notifications_enabled })
+        control_switch(mut v, "previews-switch", catalog.t("Show a preview of the message"), state.settings.notification_previews, pal, 1.0, SettingsMsg.SetNotificationPreviews { enabled: !state.settings.notification_previews })
         v.text("notifications-note", catalog.t("Toasts when a message arrives in the background."), small_st)
     })
 
     // Sounds.
     ui.kit.card(mut v, "behavior-sounds", 10.0, 6.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "sounds-heading", catalog.t("Sounds"), theme)
-        ui.kit.switch(
-            mut v,
-            "sounds-switch",
-            catalog.t("Play sounds"),
-            state.settings.sounds_enabled,
-            SettingsMsg.SetSounds { enabled: !state.settings.sounds_enabled },
-            theme,
-        )
+        control_switch(mut v, "sounds-switch", catalog.t("Play sounds"), state.settings.sounds_enabled, pal, 1.0, SettingsMsg.SetSounds { enabled: !state.settings.sounds_enabled })
         let sound_labels = sound_option_labels(catalog)
         v.text("sound-received-label", catalog.t("Sound when a message arrives"), label_st)
         let received = state.settings.sound_received.clone()
@@ -2536,21 +2600,13 @@ priv fn draw_behavior(
             SettingsMsg.ToggleSoundMenu { event: wf.app.sounds.SoundEvent.Notification },
             |index| SettingsMsg.SelectSoundIndex { event: wf.app.sounds.SoundEvent.Notification, index: index },
         )
-        let test_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-        ui.kit.button(mut v, "test-notification-button", catalog.t("Send a test notification"), test_spec, theme, SettingsMsg.RequestTestNotification)
+        control_button(mut v, "test-notification-button", catalog.t("Send a test notification"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RequestTestNotification)
     })
 
     // Statuses.
     ui.kit.card(mut v, "behavior-statuses", 10.0, 4.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "statuses-heading", catalog.t("Statuses"), theme)
-        ui.kit.switch(
-            mut v,
-            "statuses-gallery-switch",
-            catalog.t("Show all statuses as a gallery"),
-            state.settings.statuses_gallery,
-            SettingsMsg.SetStatusesGallery { enabled: !state.settings.statuses_gallery },
-            theme,
-        )
+        control_switch(mut v, "statuses-gallery-switch", catalog.t("Show all statuses as a gallery"), state.settings.statuses_gallery, pal, 1.0, SettingsMsg.SetStatusesGallery { enabled: !state.settings.statuses_gallery })
         v.text(
             "statuses-note",
             catalog.t("Every contact gets a row with all of their statuses, and the photos are downloaded to show them together."),
@@ -2564,15 +2620,8 @@ priv fn draw_behavior(
         let folder_text = download_dir_text(state.settings.download_dir.clone(), catalog)
         v.text("download-dir-text", folder_text, muted_st)
         v.row("download-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
-            let choose_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "download-choose", catalog.t("Choose folder"), choose_spec, theme, SettingsMsg.RequestChooseDownloadDir)
-            let clear_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.settings.download_dir.trim().is_empty()
-            }
-            ui.kit.button(mut v, "download-clear", catalog.t("Ask every time"), clear_spec, theme, SettingsMsg.SetDownloadDir { directory: "" })
+            control_button(mut v, "download-choose", catalog.t("Choose folder"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RequestChooseDownloadDir)
+            control_button(mut v, "download-clear", catalog.t("Ask every time"), ControlKind.Secondary, state.settings.download_dir.trim().is_empty(), pal, 1.0, SettingsMsg.SetDownloadDir { directory: "" })
         }
         v.text("auto-download-label", catalog.t(TEXT_AUTO_DOWNLOAD), label_st)
         let auto_labels = auto_download_labels(state.settings.auto_download_max_mb)
@@ -2587,14 +2636,7 @@ priv fn draw_behavior(
             SettingsMsg.ToggleMenu { menu: MenuKind.AutoDownload },
             |index| SettingsMsg.SelectAutoDownloadIndex { index: index },
         )
-        ui.kit.switch(
-            mut v,
-            "skip-metered-switch",
-            catalog.t(TEXT_SKIP_METERED),
-            state.settings.skip_auto_download_metered,
-            SettingsMsg.SetSkipAutoDownloadMetered { enabled: !state.settings.skip_auto_download_metered },
-            theme,
-        )
+        control_switch(mut v, "skip-metered-switch", catalog.t(TEXT_SKIP_METERED), state.settings.skip_auto_download_metered, pal, 1.0, SettingsMsg.SetSkipAutoDownloadMetered { enabled: !state.settings.skip_auto_download_metered })
     })
 
 }
@@ -2634,10 +2676,8 @@ priv fn draw_accounts(
     let small_st = v.style(wf.app.theme.text_style(11.5, pal.fg_muted))
     ui.kit.card(mut v, "accounts-card", 10.0, 8.0, 8.0, theme, |mut v| {
         v.row("profile-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let add_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "profile-add", catalog.t("Add account"), add_spec, theme, SettingsMsg.AddProfile)
-            let refresh_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "profiles-refresh", catalog.t("Refresh"), refresh_spec, theme, SettingsMsg.RefreshProfiles)
+            control_button(mut v, "profile-add", catalog.t("Add account"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.AddProfile)
+            control_button(mut v, "profiles-refresh", catalog.t("Refresh"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RefreshProfiles)
         })
         match state.profile_error.clone() {
             .Some(error) => {
@@ -2659,32 +2699,11 @@ priv fn draw_accounts(
                     v.text("profile-state", state_label.clone(), small_st)
                 })
                 if !profile.active {
-                    let open_spec = ui.kit.ButtonStyle {
-                        kind: .Secondary
-                        size: .Sm
-                        radius: 6.0
-                        disabled: profile.running
-                    }
                     let open_key = "profile-open-${i}"
-                    ui.kit.button(
-                        mut v,
-                        open_key,
-                        catalog.t("Open"),
-                        open_spec,
-                        theme,
-                        SettingsMsg.OpenProfileIndex { index: i },
-                    )
+                    control_button(mut v, open_key, catalog.t("Open"), ControlKind.Secondary, profile.running, pal, 1.0, SettingsMsg.OpenProfileIndex { index: i })
                     if !profile.running {
-                        let switch_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
                         let switch_key = "profile-switch-${i}"
-                        ui.kit.button(
-                            mut v,
-                            switch_key,
-                            catalog.t("Use here"),
-                            switch_spec,
-                            theme,
-                            SettingsMsg.SwitchProfileIndex { index: i },
-                        )
+                        control_button(mut v, switch_key, catalog.t("Use here"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.SwitchProfileIndex { index: i })
                     }
                 }
             })
@@ -2736,33 +2755,17 @@ priv fn draw_desktop_export(
     let _ = pal
     ui.kit.card(mut v, "desktop-export-card", 10.0, 8.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "desktop-heading", catalog.t(TEXT_DESKTOP), theme)
-        ui.kit.switch(
-            mut v,
-            "toggle-autostart",
-            catalog.t("Autostart"),
-            state.settings.autostart,
-            SettingsMsg.SetAutostart { enabled: !state.settings.autostart },
-            theme,
-        )
-        ui.kit.switch(
-            mut v,
-            "toggle-dnd",
-            catalog.t("Do Not Disturb"),
-            state.settings.do_not_disturb,
-            SettingsMsg.SetDoNotDisturb { enabled: !state.settings.do_not_disturb },
-            theme,
-        )
+        control_switch(mut v, "toggle-autostart", catalog.t("Autostart"), state.settings.autostart, pal, 1.0, SettingsMsg.SetAutostart { enabled: !state.settings.autostart })
+        control_switch(mut v, "toggle-dnd", catalog.t("Do Not Disturb"), state.settings.do_not_disturb, pal, 1.0, SettingsMsg.SetDoNotDisturb { enabled: !state.settings.do_not_disturb })
         ui.kit.section_heading(mut v, "export-heading", catalog.t("Export chat"), theme)
         v.row("export-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let export_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "export-chat-txt", catalog.t("Export TXT"), export_spec, theme, SettingsMsg.ExportTxt)
-            ui.kit.button(mut v, "export-chat-json", catalog.t("Export JSON"), export_spec, theme, SettingsMsg.ExportJson)
-            ui.kit.button(mut v, "export-chat-html", catalog.t("Export HTML"), export_spec, theme, SettingsMsg.ExportHtml)
+            control_button(mut v, "export-chat-txt", catalog.t("Export TXT"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.ExportTxt)
+            control_button(mut v, "export-chat-json", catalog.t("Export JSON"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.ExportJson)
+            control_button(mut v, "export-chat-html", catalog.t("Export HTML"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.ExportHtml)
         })
         ui.kit.section_heading(mut v, "backup-heading", catalog.t(TEXT_BACKUP), theme)
         v.row("backup-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let backup_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(mut v, "backup-settings", catalog.t(TEXT_BACKUP), backup_spec, theme, SettingsMsg.RequestBackup)
+            control_button(mut v, "backup-settings", catalog.t(TEXT_BACKUP), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RequestBackup)
         })
     })
 }
@@ -2777,31 +2780,9 @@ priv fn draw_accessibility(
     let _ = pal
     ui.kit.card(mut v, "accessibility-card", 10.0, 6.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "accessibility-heading", catalog.t(TEXT_ACCESSIBILITY), theme)
-        ui.kit.switch(
-            mut v,
-            "toggle-high-contrast",
-            catalog.t("High contrast"),
-            state.settings.high_contrast,
-            SettingsMsg.SetHighContrast { enabled: !state.settings.high_contrast },
-            theme,
-        )
-        ui.kit.switch(
-            mut v,
-            "toggle-reduced-motion",
-            catalog.t("Reduced motion"),
-            state.settings.reduced_motion,
-            SettingsMsg.SetReducedMotion { enabled: !state.settings.reduced_motion },
-            theme,
-        )
-        let shortcuts_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-        ui.kit.button(
-            mut v,
-            "open-shortcuts-help",
-            catalog.t(TEXT_KEYBOARD_SHORTCUTS),
-            shortcuts_spec,
-            theme,
-            SettingsMsg.OpenShortcuts,
-        )
+        control_switch(mut v, "toggle-high-contrast", catalog.t("High contrast"), state.settings.high_contrast, pal, 1.0, SettingsMsg.SetHighContrast { enabled: !state.settings.high_contrast })
+        control_switch(mut v, "toggle-reduced-motion", catalog.t("Reduced motion"), state.settings.reduced_motion, pal, 1.0, SettingsMsg.SetReducedMotion { enabled: !state.settings.reduced_motion })
+        control_button(mut v, "open-shortcuts-help", catalog.t(TEXT_KEYBOARD_SHORTCUTS), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.OpenShortcuts)
     })
 }
 
@@ -2817,15 +2798,7 @@ priv fn draw_shortcuts(
     let desc_st = v.style(wf.app.theme.text_style(11.5, pal.fg_muted))
     let _ = state
     ui.kit.card(mut v, "shortcuts-card", 10.0, 8.0, 8.0, theme, |mut v| {
-        let open_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-        ui.kit.button(
-            mut v,
-            "open-shortcuts-help",
-            catalog.t(TEXT_KEYBOARD_SHORTCUTS),
-            open_spec,
-            theme,
-            SettingsMsg.OpenShortcuts,
-        )
+        control_button(mut v, "open-shortcuts-help", catalog.t(TEXT_KEYBOARD_SHORTCUTS), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.OpenShortcuts)
         let groups = wf.app.shortcuts_help.groups()
         for gi in 0..groups.len() {
             let group = groups[gi].clone()
@@ -2879,30 +2852,9 @@ priv fn draw_media_cache(
             .None => ()
         }
         v.row("media-cache-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let refresh_spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-            ui.kit.button(
-                mut v,
-                "refresh-media-cache",
-                catalog.t("Refresh"),
-                refresh_spec,
-                theme,
-                SettingsMsg.RefreshMediaCache,
-            )
+            control_button(mut v, "refresh-media-cache", catalog.t("Refresh"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.RefreshMediaCache)
             let clear_disabled = state.storage_clearing || !storage_has_files(state.storage_usage.clone())
-            let clear_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: clear_disabled
-            }
-            ui.kit.button(
-                mut v,
-                "clear-media-cache",
-                catalog.t("Clear media cache"),
-                clear_spec,
-                theme,
-                SettingsMsg.ClearMediaCache,
-            )
+            control_button(mut v, "clear-media-cache", catalog.t("Clear media cache"), ControlKind.Secondary, clear_disabled, pal, 1.0, SettingsMsg.ClearMediaCache)
         })
     })
 }
@@ -2917,34 +2869,8 @@ priv fn draw_storage_health(
     let muted_st = v.style(wf.app.theme.text_style(12.0, pal.fg_muted))
     ui.kit.card(mut v, "storage-health-card", 10.0, 8.0, 8.0, theme, |mut v| {
         v.row("storage-health-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let check_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.integrity_checking
-            }
-            ui.kit.button(
-                mut v,
-                "check-storage-health",
-                catalog.t("Check now"),
-                check_spec,
-                theme,
-                SettingsMsg.CheckStorageHealth,
-            )
-            let repair_spec = ui.kit.ButtonStyle {
-                kind: .Secondary
-                size: .Sm
-                radius: 6.0
-                disabled: state.integrity_checking
-            }
-            ui.kit.button(
-                mut v,
-                "repair-storage",
-                catalog.t("Repair"),
-                repair_spec,
-                theme,
-                SettingsMsg.RepairStorage,
-            )
+            control_button(mut v, "check-storage-health", catalog.t("Check now"), ControlKind.Secondary, state.integrity_checking, pal, 1.0, SettingsMsg.CheckStorageHealth)
+            control_button(mut v, "repair-storage", catalog.t("Repair"), ControlKind.Secondary, state.integrity_checking, pal, 1.0, SettingsMsg.RepairStorage)
         })
         let line = integrity_line(
             state.integrity_checking,
@@ -2968,30 +2894,9 @@ priv fn draw_logout(
     ui.kit.card(mut v, "logout-card", 10.0, 8.0, 8.0, theme, |mut v| {
         v.text("logout-description", catalog.t(TEXT_DESCRIPTION_LOG_OUT), muted_st)
         v.row("logout-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
-            let logout_spec = ui.kit.ButtonStyle {
-                kind: .Danger
-                size: .Sm
-                radius: 6.0
-                disabled: state.logout_pending
-            }
-            ui.kit.button(
-                mut v,
-                "logout",
-                logout_label(state.clone(), catalog.clone()),
-                logout_spec,
-                theme,
-                SettingsMsg.Logout,
-            )
+            control_button(mut v, "logout", logout_label(state.clone(), catalog.clone()), ControlKind.Danger, state.logout_pending, pal, 1.0, SettingsMsg.Logout)
             if state.confirming_logout && !state.logout_pending {
-                let cancel_spec = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
-                ui.kit.button(
-                    mut v,
-                    "logout-cancel",
-                    catalog.t("Cancel"),
-                    cancel_spec,
-                    theme,
-                    SettingsMsg.CancelLogout,
-                )
+                control_button(mut v, "logout-cancel", catalog.t("Cancel"), ControlKind.Ghost, false, pal, 1.0, SettingsMsg.CancelLogout)
             }
         })
     })
@@ -3017,38 +2922,25 @@ priv fn draw_updates(
         v.row("update-actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, { mut v =>
             match state.update_phase {
                 .Available => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-                    ui.kit.button(mut v, "download-update", catalog.t("Download"), spec, theme, SettingsMsg.StartUpdateDownload)
+                    control_button(mut v, "download-update", catalog.t("Download"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.StartUpdateDownload)
                 }
                 .Ready => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-                    ui.kit.button(mut v, "install-update", catalog.t("Restart and install"), spec, theme, SettingsMsg.InstallUpdate)
+                    control_button(mut v, "install-update", catalog.t("Restart and install"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.InstallUpdate)
                 }
                 .Checking => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0, disabled: true }
-                    ui.kit.button(mut v, "update-busy", catalog.t("Please wait…"), spec, theme, SettingsMsg.Noop)
+                    control_button(mut v, "update-busy", catalog.t("Please wait…"), ControlKind.Secondary, true, pal, 1.0, SettingsMsg.Noop)
                 }
                 .Downloading => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0, disabled: true }
-                    ui.kit.button(mut v, "update-busy", catalog.t("Please wait…"), spec, theme, SettingsMsg.Noop)
+                    control_button(mut v, "update-busy", catalog.t("Please wait…"), ControlKind.Secondary, true, pal, 1.0, SettingsMsg.Noop)
                 }
                 .Installing => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0, disabled: true }
-                    ui.kit.button(mut v, "update-busy", catalog.t("Please wait…"), spec, theme, SettingsMsg.Noop)
+                    control_button(mut v, "update-busy", catalog.t("Please wait…"), ControlKind.Secondary, true, pal, 1.0, SettingsMsg.Noop)
                 }
                 _ => {
-                    let spec = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-                    ui.kit.button(mut v, "check-updates", catalog.t("Check now"), spec, theme, SettingsMsg.StartUpdateCheck)
+                    control_button(mut v, "check-updates", catalog.t("Check now"), ControlKind.Secondary, false, pal, 1.0, SettingsMsg.StartUpdateCheck)
                 }
             }
         })
-        ui.kit.switch(
-            mut v,
-            "check-updates",
-            catalog.t("Check for updates when Whatfast starts"),
-            state.settings.check_updates,
-            SettingsMsg.SetCheckUpdates { enabled: !state.settings.check_updates },
-            theme,
-        )
+        control_switch(mut v, "check-updates", catalog.t("Check for updates when Whatfast starts"), state.settings.check_updates, pal, 1.0, SettingsMsg.SetCheckUpdates { enabled: !state.settings.check_updates })
     })
 }

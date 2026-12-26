@@ -1450,6 +1450,85 @@ priv fn find_send_index(
 // Dibujo (ui.View)
 // ---------------------------------------------------------------------------
 
+// Controles propios con la paleta de WhatsApp (sin ui.kit).
+
+@derive(Copy, Eq, std.Show)
+pub enum ControlKind { Primary, Secondary, Ghost, Danger }
+
+/// Colores (fondo, texto, hover, borde) de un boton con la paleta real.
+pub fn control_button_colors(
+    kind: ControlKind,
+    pal: wf.app.theme.Palette,
+) -> (ui.Color, ui.Color, ui.Color, ui.Color) {
+    match kind {
+        .Primary => (pal.accent, pal.accent_fg, pal.accent_hover, ui.Color.clear()),
+        .Secondary => (pal.bg_elevated, pal.fg, pal.bg_hover, pal.border),
+        .Ghost => (ui.Color.clear(), pal.fg, pal.bg_hover, ui.Color.clear()),
+        .Danger => (
+            pal.danger.with_alpha(0.14),
+            pal.danger,
+            pal.danger.with_alpha(0.24),
+            pal.danger.with_alpha(0.35),
+        ),
+    }
+}
+
+pub fn control_button<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    kind: ControlKind,
+    disabled: bool,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let (bg, fg, hover, border) = control_button_colors(kind, pal)
+    let bordered = match kind {
+        .Secondary => true,
+        .Danger => true,
+        _ => false,
+    }
+    let border_w = if bordered { 1.0 } else { 0.0 }
+    let radius = 6.0 * scale
+    let pad = ui.Insets.xy(8.0 * scale, 4.0 * scale)
+    let h: ui.Sizing = .Fixed { pt: 26.0 * scale }
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(bg)
+            border: if bordered { .Some(border) } else { .None }
+            border_w: border_w
+            radius: radius
+            pad: pad
+            opacity: 0.45
+        })
+        let txt = v.style(ui.Style {
+            font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+            color: .Some(fg)
+        })
+        v.row(key, ui.Box { w: .Hug, h: h, align: .Center, style: st }, |mut v| {
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, .Hug, .Hug, txt)
+        })
+        return
+    }
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        color: .Some(fg)
+        border: if bordered { .Some(border) } else { .None }
+        border_w: border_w
+        radius: radius
+        pad: pad
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, h, st, move msg)
+}
+
 /// Dibuja la pantalla completa de agentes: la columna de harnesses a la
 /// izquierda y el panel de permisos, registro y borradores a la derecha.
 pub fn draw(
@@ -1598,28 +1677,9 @@ priv fn draw_client_row(
             v.text("state", status.clone(), state_st)
         })
         if connected {
-            ui.kit.button(
-                mut v,
-                "agent-disconnect-${index}",
-                catalog.t("Disconnect"),
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 * scale },
-                theme,
-                AgentsMsg.Disconnect { id: id.clone() },
-            )
+            control_button(mut v, "agent-disconnect-${index}", catalog.t("Disconnect"), ControlKind.Secondary, false, pal, scale, AgentsMsg.Disconnect { id: id.clone() })
         } else {
-            ui.kit.button(
-                mut v,
-                "agent-connect-${index}",
-                catalog.t("Connect"),
-                ui.kit.ButtonStyle {
-                    kind: .Primary,
-                    size: .Sm,
-                    radius: 6.0 * scale,
-                    disabled: !installed
-                },
-                theme,
-                AgentsMsg.Connect { id: id.clone() },
-            )
+            control_button(mut v, "agent-connect-${index}", catalog.t("Connect"), ControlKind.Primary, !installed, pal, scale, AgentsMsg.Connect { id: id.clone() })
         }
     })
 }
@@ -1828,47 +1888,14 @@ priv fn draw_agent_header(
             align: .Center
         }, { mut v =>
             if connected {
-                ui.kit.button(
-                    mut v,
-                    "agent-panel-disconnect",
-                    catalog.t("Disconnect"),
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 * scale },
-                    theme,
-                    AgentsMsg.Disconnect { id: id.clone() },
-                )
+                control_button(mut v, "agent-panel-disconnect", catalog.t("Disconnect"), ControlKind.Secondary, false, pal, scale, AgentsMsg.Disconnect { id: id.clone() })
             } else {
-                ui.kit.button(
-                    mut v,
-                    "agent-panel-connect",
-                    catalog.t("Connect"),
-                    ui.kit.ButtonStyle {
-                        kind: .Primary,
-                        size: .Sm,
-                        radius: 6.0 * scale,
-                        disabled: !installed
-                    },
-                    theme,
-                    AgentsMsg.Connect { id: id.clone() },
-                )
+                control_button(mut v, "agent-panel-connect", catalog.t("Connect"), ControlKind.Primary, !installed, pal, scale, AgentsMsg.Connect { id: id.clone() })
             }
             v.spacer("agent-header-spacer", .Fill, .Hug)
-            ui.kit.button(
-                mut v,
-                "agent-panel-pick-config",
-                catalog.t("Choose config file…"),
-                ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 * scale },
-                theme,
-                AgentsMsg.PickConfig { id: id.clone() },
-            )
+            control_button(mut v, "agent-panel-pick-config", catalog.t("Choose config file…"), ControlKind.Secondary, false, pal, scale, AgentsMsg.PickConfig { id: id.clone() })
             if connected {
-                ui.kit.button(
-                    mut v,
-                    "agent-panel-write-server",
-                    catalog.t("Write server again"),
-                    ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 * scale },
-                    theme,
-                    AgentsMsg.WriteServer { id: id.clone() },
-                )
+                control_button(mut v, "agent-panel-write-server", catalog.t("Write server again"), ControlKind.Secondary, false, pal, scale, AgentsMsg.WriteServer { id: id.clone() })
             }
         })
     })
@@ -2143,19 +2170,7 @@ priv fn draw_permissions(
             justify: .End,
             pad: ui.Insets { left: 0.0, top: 4.0 * scale, right: 0.0, bottom: 0.0 }
         }, { mut v =>
-            ui.kit.button(
-                mut v,
-                "agent-save",
-                catalog.t("Save permissions"),
-                ui.kit.ButtonStyle {
-                    kind: .Primary,
-                    size: .Sm,
-                    radius: 6.0 * scale,
-                    disabled: !connected
-                },
-                theme,
-                AgentsMsg.Save,
-            )
+            control_button(mut v, "agent-save", catalog.t("Save permissions"), ControlKind.Primary, !connected, pal, scale, AgentsMsg.Save)
         })
     })
 }
@@ -2677,36 +2692,12 @@ priv fn draw_draft_row(
             }
             v.text("confidence", confidence.clone(), meta_st)
             v.spacer("agent-draft-spacer-${index}", .Fill, .Hug)
-            ui.kit.button(
-                mut v,
-                "agent-draft-send-${index}",
-                catalog.t("Send"),
-                ui.kit.ButtonStyle {
-                    kind: .Primary,
-                    size: .Sm,
-                    radius: 6.0 * scale,
-                    disabled: sending
-                },
-                theme,
-                AgentsMsg.SendDraft {
+            control_button(mut v, "agent-draft-send-${index}", catalog.t("Send"), ControlKind.Primary, sending, pal, scale, AgentsMsg.SendDraft {
                     draft_id: draft_id,
                     chat_id: chat_id.clone(),
                     text: text.clone()
-                },
-            )
-            ui.kit.button(
-                mut v,
-                "agent-draft-discard-${index}",
-                catalog.t("Discard"),
-                ui.kit.ButtonStyle {
-                    kind: .Secondary,
-                    size: .Sm,
-                    radius: 6.0 * scale,
-                    disabled: sending
-                },
-                theme,
-                AgentsMsg.DiscardDraft { draft_id: draft_id },
-            )
+                })
+            control_button(mut v, "agent-draft-discard-${index}", catalog.t("Discard"), ControlKind.Secondary, sending, pal, scale, AgentsMsg.DiscardDraft { draft_id: draft_id })
         })
     })
 }
