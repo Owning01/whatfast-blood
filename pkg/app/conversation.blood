@@ -326,6 +326,14 @@ pub struct ConversationState {
     pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Reproductor del video activo (copia de app.video que estampa el shell).
+    pub video: wf.app.video.VideoPlayback = wf.app.video.VideoPlayback.default()
+    /// Claves (chat, mensaje) de videos cuyo archivo se pidio bajar.
+    pub video_attempted: Set<str> = Set.new()
+    /// Claves (chat, mensaje) de videos con descarga o reproduccion fallida.
+    pub video_failures: Map<str, str> = Map.new()
+    /// La barra de tiempo del video se esta arrastrando.
+    pub video_dragging: bool = false
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -419,6 +427,11 @@ pub enum ConversationMsg {
     VoiceSpeed { message_id: str }
     VoiceTranscribe { message_id: str }
     VoiceSave { message_id: str }
+    VideoPlay { message_id: str }
+    VideoSeekFraction { message_id: str, fraction: f32 }
+    VideoMute { message_id: str }
+    VideoSave { message_id: str }
+    VideoExpand { message_id: str }
     Noop
 }
 
@@ -489,6 +502,11 @@ pub enum ConversationAction {
     VoiceSpeed { chat_id: str, message_id: str, speed: f32 }
     VoiceTranscribe { chat_id: str, message_id: str, path: str }
     VoiceSave { chat_id: str, message_id: str, path: str }
+    VideoPlay { chat_id: str, message_id: str }
+    VideoSeekFraction { chat_id: str, message_id: str, fraction: f32 }
+    VideoMute { chat_id: str, message_id: str }
+    VideoSave { chat_id: str, message_id: str }
+    VideoExpand { chat_id: str, message_id: str }
 }
 
 // ---------------------------------------------------------------------------
@@ -3166,6 +3184,9 @@ pub fn update(
         }
         .Bubble { message_id, hit } => {
             match hit {
+                .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } => {
+                    ConversationAction.None
+                }
                 .Click => {
                     let selected = store.selected_chat_id.clone()
                     let selection = state.message_selection.clone()
@@ -3372,7 +3393,55 @@ pub fn update(
                 Option.None => ConversationAction.None,
             }
         },
+        .VideoPlay { message_id } => match video_action_target(store, message_id.clone()) {
+            Option.Some(chat_id) => ConversationAction.VideoPlay {
+                chat_id: chat_id
+                message_id: message_id
+            },
+            Option.None => ConversationAction.None,
+        },
+        .VideoSeekFraction { message_id, fraction } => match video_action_target(store, message_id.clone()) {
+            Option.Some(chat_id) => ConversationAction.VideoSeekFraction {
+                chat_id: chat_id
+                message_id: message_id
+                fraction: fraction
+            },
+            Option.None => ConversationAction.None,
+        },
+        .VideoMute { message_id } => match video_action_target(store, message_id.clone()) {
+            Option.Some(chat_id) => ConversationAction.VideoMute {
+                chat_id: chat_id
+                message_id: message_id
+            },
+            Option.None => ConversationAction.None,
+        },
+        .VideoSave { message_id } => match video_action_target(store, message_id.clone()) {
+            Option.Some(chat_id) => ConversationAction.VideoSave {
+                chat_id: chat_id
+                message_id: message_id
+            },
+            Option.None => ConversationAction.None,
+        },
+        .VideoExpand { message_id } => match video_action_target(store, message_id.clone()) {
+            Option.Some(chat_id) => ConversationAction.VideoExpand {
+                chat_id: chat_id
+                message_id: message_id
+            },
+            Option.None => ConversationAction.None,
+        },
         .Noop => ConversationAction.None,
+    }
+}
+
+/// Chat del mensaje de video accionado (el chat abierto si el mensaje es suyo).
+priv fn video_action_target(store: wf.model.Store, message_id: str) -> Option<str> {
+    let chat_id = match store.selected_chat_id.clone() {
+        Option.Some(id) => id,
+        Option.None => return Option<str>.None,
+    }
+    match store.message_by_id(chat_id.clone(), message_id) {
+        Option.Some(_message) => Option<str>.Some(chat_id),
+        Option.None => Option<str>.None,
     }
 }
 
@@ -5377,7 +5446,38 @@ pub fn message_bubble_ctx(
         chats: store.chats.clone()
         max_width: bubble_width
         emoji: state.emoji.clone()
+        video_playback: bubble_video_playback(state.clone(), chat.id.clone(), message.id.clone())
+        video_downloading: bubble_video_downloading(state.clone(), chat.id.clone(), message.id.clone())
+        video_dragging: state.video_dragging && wf.app.video.VideoPlayback.is_for(
+            state.video.clone(),
+            (chat.id.clone(), message.id.clone()),
+        )
     }
+}
+
+/// El reproductor del video de esta burbuja, si el mensaje es el video activo.
+pub fn bubble_video_playback(
+    state: ConversationState,
+    chat_id: str,
+    message_id: str,
+) -> Option<wf.app.video.VideoPlayback> {
+    if state.video.key.is_none() {
+        return Option<wf.app.video.VideoPlayback>.None
+    }
+    if wf.app.video.VideoPlayback.is_for(state.video.clone(), (chat_id.clone(), message_id.clone())) {
+        Option<wf.app.video.VideoPlayback>.Some(state.video.clone())
+    } else {
+        Option<wf.app.video.VideoPlayback>.None
+    }
+}
+
+/// El archivo del video se esta bajando (se pidio y no fallo).
+pub fn bubble_video_downloading(state: ConversationState, chat_id: str, message_id: str) -> bool {
+    let key = wf.app.media_downloads.pair_key(chat_id, message_id)
+    if !state.video_attempted.contains(key.clone()) {
+        return false
+    }
+    state.video_failures.lookup_str(key).is_none()
 }
 
 /// Dibuja los controles reales de una nota de voz o audio del hilo cuando el

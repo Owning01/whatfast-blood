@@ -1522,6 +1522,79 @@ pub fn render_video_seek_bar_fraction<Msg>(
     })
 }
 
+/// Igual que render_video_seek_bar_fraction pero el arrastre puede devolver
+/// None (el llamador decide si reacciona al gesto).
+pub fn render_video_seek_bar_fraction_opt<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    available_width: f32,
+    progress: f32,
+    dragging: bool,
+    scale: f32,
+    track_color: ui.Color,
+    fill_color: ui.Color,
+    large: bool,
+    on_seek_fraction: |f32| -> Option<Msg>,
+) {
+    let thumb_size = if large { 13.0 } else { 10.0 } * scale
+    let track_h = if dragging {
+        if large { 6.0 } else { 5.0 } * scale
+    } else if large {
+        4.0 * scale
+    } else {
+        3.5 * scale
+    }
+    let hit_h = if large { 20.0 } else { 16.0 } * scale
+    let track_w = if available_width > thumb_size { available_width - thumb_size } else { 1.0 }
+    let inset = thumb_size * 0.5
+    let p = vclamp01(progress)
+    let fill_w = track_w * p
+    let rest_w = track_w - fill_w
+    let bar_st = v.style(ui.Style {
+        pad: ui.Insets.xy(inset, 0.0)
+    })
+    let track_st = v.style(ui.Style { bg: .Some(track_color), radius: 999.0 })
+    let fill_st = v.style(ui.Style { bg: .Some(fill_color), radius: 999.0 })
+    let rest_st = v.style(ui.Style { bg: .Some(track_color), radius: 999.0 })
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: hit_h }
+        align: .Center
+        style: bar_st
+    }, { mut v =>
+        v.on_drag({ ev =>
+            let local_x = ev.x - ev.rect.x
+            let fraction = seek_bar_fraction_with_inset(local_x, ev.rect.w, inset)
+            match ev.kind {
+                .Start => on_seek_fraction(fraction),
+                .Move => on_seek_fraction(fraction),
+                _ => Option<Msg>.None,
+            }
+        })
+        v.row("track", ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: track_h }
+            align: .Center
+            style: track_st
+        }, { mut v =>
+            if fill_w > 0.0 {
+                v.rect("fill", ui.Box {
+                    w: .Fixed { pt: fill_w }
+                    h: .Fixed { pt: track_h }
+                    style: fill_st
+                })
+            }
+            if rest_w > 0.0 {
+                v.rect("rest", ui.Box {
+                    w: .Fixed { pt: rest_w }
+                    h: .Fixed { pt: track_h }
+                    style: rest_st
+                })
+            }
+        })
+    })
+}
+
 priv fn render_volume_bar<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -2333,6 +2406,46 @@ pub fn render_video_player_fraction<Msg>(
         on_play,
         on_save,
         on_expand,
+        { fraction => Option<Msg>.Some(on_seek_fraction(fraction)) },
+        on_mute,
+    )
+}
+
+/// Igual que render_video_player_fraction pero el arrastre de la barra puede
+/// no producir mensaje (para constructores que devuelven Option<Msg>).
+pub fn render_video_player_fraction_opt<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    playback: Option<VideoPlayback>,
+    downloading: bool,
+    dragging: bool,
+    move on_play: Option<Msg>,
+    move on_save: Option<Msg>,
+    move on_expand: Option<Msg>,
+    on_seek_fraction: |f32| -> Option<Msg>,
+    move on_mute: Option<Msg>,
+) {
+    let size = wf.app.attachments.video_box_size(attachment.width, attachment.height, scale)
+    render_video_player_size_fraction(
+        mut v,
+        key,
+        attachment,
+        pal,
+        scale,
+        catalog,
+        playback,
+        downloading,
+        dragging,
+        size.0,
+        size.1,
+        false,
+        on_play,
+        on_save,
+        on_expand,
         on_seek_fraction,
         on_mute,
     )
@@ -2382,7 +2495,7 @@ pub fn render_status_video_fraction<Msg>(
         on_play,
         on_save,
         on_expand,
-        on_seek_fraction,
+        { fraction => Option<Msg>.Some(on_seek_fraction(fraction)) },
         on_mute,
     )
 }
@@ -2403,7 +2516,7 @@ priv fn render_video_player_size_fraction<Msg>(
     move on_play: Option<Msg>,
     move on_save: Option<Msg>,
     move on_expand: Option<Msg>,
-    on_seek_fraction: |f32| -> Msg,
+    on_seek_fraction: |f32| -> Option<Msg>,
     move on_mute: Option<Msg>,
 ) {
     let has_playback = false
@@ -2545,7 +2658,7 @@ priv fn render_video_player_size_fraction<Msg>(
                     align: .Center
                     style: seek_row_st
                 }, { mut v =>
-                    render_video_seek_bar_fraction(
+                    render_video_seek_bar_fraction_opt(
                         mut v,
                         "seek",
                         std.f32.max(width - 12.0 * scale, 1.0),

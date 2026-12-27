@@ -44,6 +44,11 @@ priv enum HitMsg {
     ReactionAux
     Poll { index: u64, selected: bool }
     Interactive { index: u64 }
+    VideoPlay
+    VideoSave
+    VideoExpand
+    VideoMute
+    VideoSeek { fraction: f32 }
 }
 
 priv struct HitApp {
@@ -65,6 +70,11 @@ priv fn hit_msg_of(hit: wf.app.message_view.BubbleHit) -> HitMsg {
         .ReactionAux { .. } => .ReactionAux,
         .PollOption { index, selected } => .Poll { index: index, selected: selected },
         .InteractiveOption { index, .. } => .Interactive { index: index },
+        .VideoPlay => .VideoPlay,
+        .VideoSave => .VideoSave,
+        .VideoExpand => .VideoExpand,
+        .VideoMute => .VideoMute,
+        .VideoSeek { fraction } => .VideoSeek { fraction: fraction },
     }
 }
 

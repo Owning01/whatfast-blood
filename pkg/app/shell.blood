@@ -296,6 +296,28 @@ pub struct App {
     pub video: wf.app.video.VideoPlayback = wf.app.video.VideoPlayback.default()
     /// Reproductor real de la nota de voz (W3-S2 audio.VoicePlayer).
     pub voice_player: wf.app.audio.VoicePlayer = wf.app.audio.VoicePlayer.new()
+    /// Reproductor sincronico de video (ffmpeg) de la sesion activa y sus
+    /// preferencias de sonido (oraculo media_downloads.rs / video.rs).
+    pub video_player: wf.app.video.VideoPlayer = wf.app.video.VideoPlayer.new()
+    pub video_volume: f32 = 1.0
+    pub video_muted: bool = false
+    /// Video cuyo archivo se pidio para reproducir cuando llega; el
+    /// arranque pesado (ffmpeg) se difiere al paso de dibujo.
+    pub video_play_requested: Option<(str, str)> = Option<(str, str)>.None
+    pub video_start_deferred: Option<(str, str)> = Option<(str, str)>.None
+    pub video_save_deferred: Option<(str, str)> = Option<(str, str)>.None
+    /// Video cuyo archivo se pidio para guardar cuando llegue.
+    pub video_save_pending: Option<(str, str)> = Option<(str, str)>.None
+    /// La barra de tiempo del video se esta arrastrando (y cuando fue).
+    pub video_dragging: bool = false
+    pub video_seek_at_ms: i64 = 0i64
+    /// El clic que sigue a un arrastre de la barra de tiempo se descarta.
+    pub video_seek_suppress_click: bool = false
+    /// Ultimo ImageId del cuadro de video subido al atlas.
+    pub video_frame_image: ui.ImageId = ui.ImageId.none()
+    /// Hay un cuadro o reloj de video pendiente de pintar.
+    pub video_pending: bool = false
+    pub video_last_tick_ns: u64 = 0u64
     /// Resultado de la transcripcion local de la nota activa.
     pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
     /// Avisos efimeros del host (toast).
@@ -1423,6 +1445,543 @@ pub fn App.reset_media_downloads(mut app: App) {
     app.attachment_failures = Map.new()
 }
 
+
+// ---------------------------------------------------------------------------
+// Reproductor de video (conversacion y visor a pantalla completa)
+// ---------------------------------------------------------------------------
+
+/// Adjunto de video de un mensaje del hilo abierto o de los estados.
+pub fn App.video_attachment_for(app: App, message_id: str) -> Option<wf.protocol.AttachmentContent> {
+    match app.store.selected_chat_id.clone() {
+        .Some(chat_id) => match app.store.message_by_id(chat_id, message_id.clone()) {
+            .Some(message) => match message.content.clone() {
+                .Some(.Attachment(attachment)) => {
+                    if wf.app.attachments.is_video(attachment.clone()) {
+                        return Option<wf.protocol.AttachmentContent>.Some(attachment)
+                    }
+                },
+                _ => (),
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+    let groups = app.screens.statuses.groups.clone()
+    for gi in 0..groups.len() {
+        let group = groups[gi].clone()
+        for mi in 0..group.messages.len() {
+            let message = group.messages[mi].clone()
+            if message.id == message_id {
+                match message.content.clone() {
+                    .Some(.Attachment(attachment)) => {
+                        if wf.app.attachments.is_video(attachment.clone()) {
+                            return Option<wf.protocol.AttachmentContent>.Some(attachment)
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        }
+    }
+    Option<wf.protocol.AttachmentContent>.None
+}
+
+priv fn option_pair_eq(a: Option<(str, str)>, b: (str, str)) -> bool {
+    match a {
+        .Some(value) => value.0 == b.0 && value.1 == b.1,
+        .None => false,
+    }
+}
+
+/// El archivo del video no llego: la sesion que lo esperaba muestra el error
+/// en vez de quedar colgada (oraculo fail_waiting_video).
+pub fn App.video_failed_for(mut app: App, pair: (str, str)) {
+    if option_pair_eq(app.video_play_requested.clone(), pair.clone()) {
+        app.video_play_requested = Option<(str, str)>.None
+        let vp = app.video.clone()
+        if wf.app.video.VideoPlayback.is_for(vp.clone(), pair.clone()) {
+            vp.waiting = false
+            vp.error = Option<str>.Some(app.catalog.t("The video could not be played."))
+            app.video = vp
+            app.video_pending = true
+        }
+    }
+    if option_pair_eq(app.video_save_pending.clone(), pair) {
+        app.video_save_pending = Option<(str, str)>.None
+        app.push_error_toast(app.catalog.t("The file could not be saved"))
+    }
+}
+
+/// El chat es de estados (broadcast o el chat sintetico de la pantalla).
+pub fn App.video_is_status_chat(app: App, chat_id: str) -> bool {
+    if chat_id == "status@broadcast" {
+        return true
+    }
+    let statuses_chat = app.screens.statuses.statuses_chat.clone()
+    !statuses_chat.is_empty() && statuses_chat == chat_id
+}
+
+/// Corta el video que se esta mirando: suena, reloj, cuadro y visor.
+pub fn App.stop_video_session(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if app.native_shell {
+        let _ = wf.app.video.stop_video_audio()
+    }
+    let player = app.video_player.clone()
+    wf.app.video.VideoPlayer.stop(mut player)
+    app.video_player = player
+    let playback = app.video.clone()
+    wf.app.video.VideoPlayback.stop(mut playback)
+    app.video = playback
+    app.video_play_requested = Option<(str, str)>.None
+    app.video_dragging = false
+    app.video_seek_suppress_click = false
+    app.video_pending = false
+    if app.overlays.viewers.video_fullscreen || app.overlays.video_playback.key.is_some() {
+        let host = app.overlays.clone()
+        host.viewers.video_fullscreen = false
+        let pb = host.video_playback.clone()
+        wf.app.video.VideoPlayback.stop(mut pb)
+        host.video_playback = pb
+        app.overlays = host
+    }
+}
+
+/// Arranca la sesion del video de un mensaje: con el archivo en disco
+/// reproduce ya; sin el pide la descarga y el video arranca cuando llega
+/// (oraculo start_video_session de media_downloads.rs).
+pub fn App.start_video_session(mut app: App, chat_id: str, message_id: str) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let attachment = match app.video_attachment_for(message_id.clone()) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let key = (chat_id.clone(), message_id.clone())
+    let path = attachment.local_path.clone()
+    let available = !path.is_empty() && wf.app.media_downloads.is_file(path.clone())
+    let status = app.video_is_status_chat(chat_id.clone())
+    let muted = status || app.video_muted
+    let playback = wf.app.video.start_session(
+        key.clone(),
+        attachment.duration_seconds.to_f32(),
+        path.clone(),
+        available,
+        status,
+        app.video_volume,
+        muted,
+    )
+    app.video = playback
+    let old = app.video_player.clone()
+    wf.app.video.VideoPlayer.stop(mut old)
+    app.video_player = old
+    if available {
+        let dims = wf.app.video.scaled_dimensions(attachment.width, attachment.height)
+        let player = wf.app.video.VideoPlayer.open(
+            Option<(str, str)>.Some(key.clone()),
+            path.clone(),
+            dims.0,
+            dims.1,
+            attachment.duration_seconds.to_f32(),
+            app.video_volume,
+            muted,
+        )
+        wf.app.video.VideoPlayer.play(mut player)
+        app.video_player = player
+        app.video_last_tick_ns = std.sys.Clock.now()
+        app.video_pending = true
+        if app.native_shell {
+            let _ = wf.app.video.play_video_audio(
+                path.clone(),
+                0.0,
+                1.0,
+                app.video_volume,
+                muted,
+            )
+        }
+        app.sync_derived()
+        return
+    }
+    // El archivo no esta: se baja (si no venia bajando ya).
+    let pk = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    let already = app.attachment_download_attempted.contains(pk.clone())
+        && app.attachment_failures.lookup_str(pk.clone()).is_none()
+    let waiting = app.video.clone()
+    waiting.waiting = true
+    app.video = waiting
+    app.video_play_requested = Option<(str, str)>.Some(key.clone())
+    if !already {
+        let _ = app.attachment_failures.remove(pk.clone())
+        let _ = app.attachment_download_attempted.remove(pk.clone())
+        app.prioritize_attachment_download(chat_id.clone(), message_id.clone())
+        app.pump_media_downloads()
+    }
+    app.video_pending = true
+    app.sync_derived()
+}
+
+/// El primer boton del video: reproduce, pausa o sigue donde estaba; el que
+/// no esta en disco pide la descarga y arranca cuando llega.
+pub fn App.toggle_video_playback_ui(mut app: App, chat_id: str, message_id: str) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let key = (chat_id.clone(), message_id.clone())
+    if wf.app.video.VideoPlayback.is_for(app.video.clone(), key.clone()) {
+        if app.video.waiting {
+            app.stop_video_session()
+        } else if wf.app.video.VideoPlayback.is_running(app.video.clone()) {
+            let vp = app.video.clone()
+            vp.playing = false
+            app.video = vp
+            let p = app.video_player.clone()
+            wf.app.video.VideoPlayer.pause(mut p)
+            app.video_player = p
+            if app.native_shell {
+                let _ = wf.app.video.stop_video_audio()
+            }
+            app.last_effect = "video-pause".clone()
+            app.video_pending = true
+            app.sync_derived()
+            return
+        } else if app.video.active {
+            let vp = app.video.clone()
+            vp.playing = true
+            app.video = vp
+            let p = app.video_player.clone()
+            wf.app.video.VideoPlayer.play(mut p)
+            app.video_player = p
+            if app.native_shell {
+                let _ = wf.app.video.play_video_audio(
+                    app.video.path.clone(),
+                    app.video.position,
+                    app.video.speed,
+                    app.video.volume,
+                    app.video.muted,
+                )
+            }
+            app.video_last_tick_ns = std.sys.Clock.now()
+            app.video_pending = true
+            app.last_effect = "video-play".clone()
+            app.sync_derived()
+            return
+        }
+    }
+    app.stop_video_session()
+    app.start_video_session(chat_id.clone(), message_id.clone())
+    app.last_effect = "video-play".clone()
+    app.sync_derived()
+}
+
+/// Salta el reproductor de video a unos segundos (barra, +-5 s o teclado).
+pub fn App.seek_video_ui(mut app: App, seconds: f32) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let key = match app.video.key.clone() {
+        .Some(value) => value,
+        .None => return,
+    }
+    if !wf.app.video.VideoPlayback.is_for(app.video.clone(), key.clone()) || app.video.waiting {
+        return
+    }
+    let fallback = match app.video_attachment_for(key.1.clone()) {
+        .Some(attachment) => attachment.duration_seconds.to_f32(),
+        .None => 0.0,
+    }
+    let duration = std.f32.max(app.video.duration, fallback)
+    let target = wf.app.video.clamp_seek(seconds, duration)
+    let was_running = wf.app.video.VideoPlayback.is_running(app.video.clone())
+    let vp = app.video.clone()
+    vp.position = target
+    vp.seek_generation += 1u64
+    if duration > 0.0 && target >= duration {
+        vp.playing = false
+        vp.active = false
+        vp.ended = true
+        vp.buffering = false
+    } else {
+        vp.ended = false
+        vp.active = !vp.path.is_empty()
+        vp.playing = was_running
+        vp.buffering = true
+    }
+    app.video = vp.clone()
+    let p = app.video_player.clone()
+    p.position = target
+    p.ended = vp.ended
+    p.playing = wf.app.video.VideoPlayback.is_running(vp.clone())
+    p.generation = vp.seek_generation
+    p.buffering = vp.buffering
+    p.frame_stale = true
+    app.video_player = p
+    app.video_last_tick_ns = std.sys.Clock.now()
+    app.video_pending = true
+    if app.native_shell {
+        let _ = wf.app.video.stop_video_audio()
+        if wf.app.video.VideoPlayback.is_running(app.video.clone())
+            && !app.video.muted
+            && app.video.volume > 0.0
+            && !app.video.path.is_empty()
+        {
+            let _ = wf.app.video.play_video_audio(
+                app.video.path.clone(),
+                target,
+                app.video.speed,
+                app.video.volume,
+                app.video.muted,
+            )
+        }
+    }
+    app.last_effect = "video-seek".clone()
+    app.sync_derived()
+}
+
+/// Salta el reproductor a una fraccion [0,1] de su duracion (barra).
+pub fn App.seek_video_fraction_ui(mut app: App, fraction: f32) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let key = match app.video.key.clone() {
+        .Some(value) => value,
+        .None => return
+    }
+    let fallback = match app.video_attachment_for(key.1.clone()) {
+        .Some(attachment) => attachment.duration_seconds.to_f32(),
+        .None => 0.0,
+    }
+    let duration = std.f32.max(app.video.duration, fallback)
+    let target = wf.app.video.fraction_to_seconds(fraction, duration)
+    app.seek_video_ui(target)
+}
+
+/// Silencia o devuelve el sonido del video sin perder el volumen elegido.
+pub fn App.toggle_video_mute_ui(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let silent = app.video.muted || app.video.volume <= 0.0
+    app.video_muted = !silent
+    if !app.video_muted && app.video_volume <= 0.0 {
+        app.video_volume = 0.5
+    }
+    let vp = app.video.clone()
+    vp.volume = app.video_volume
+    vp.muted = app.video_muted
+    app.video = vp
+    let p = app.video_player.clone()
+    p.volume = app.video_volume
+    p.muted = app.video_muted
+    app.video_player = p
+    if app.native_shell {
+        let _ = wf.app.video.stop_video_audio()
+        if wf.app.video.VideoPlayback.is_running(app.video.clone())
+            && !app.video.muted
+            && app.video.volume > 0.0
+            && !app.video.path.is_empty()
+        {
+            let _ = wf.app.video.play_video_audio(
+                app.video.path.clone(),
+                app.video.position,
+                app.video.speed,
+                app.video.volume,
+                app.video.muted,
+            )
+        }
+    }
+    app.last_effect = if app.video_muted { "video-muted".clone() } else { "video-unmuted".clone() }
+    app.sync_derived()
+}
+
+/// Guarda el video del mensaje en Descargas: con el archivo en disco lo copia;
+/// sin el pide la descarga y lo copia apenas llega.
+pub fn App.save_video_message(mut app: App, chat_id: str, message_id: str) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let key = (chat_id.clone(), message_id.clone())
+    let attachment = match app.video_attachment_for(message_id.clone()) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let path = attachment.local_path.clone()
+    if !path.is_empty() && wf.app.media_downloads.file_exists(path.clone()) {
+        match app.download_message_media(chat_id.clone(), message_id.clone()) {
+            .Ok(destination) => {
+                app.last_export_path = destination
+                app.last_effect = "message-downloaded".clone()
+                app.push_toast(app.catalog.t("Saved"))
+            },
+            .Err(reason) => {
+                app.last_effect = "message-download-failed".clone()
+                app.push_toast(reason)
+            },
+        }
+        app.sync_derived()
+        return
+    }
+    app.video_save_pending = Option<(str, str)>.Some(key.clone())
+    let pk = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    let already = app.attachment_download_attempted.contains(pk.clone())
+        && app.attachment_failures.lookup_str(pk.clone()).is_none()
+    if !already {
+        let _ = app.attachment_failures.remove(pk.clone())
+        let _ = app.attachment_download_attempted.remove(pk.clone())
+        app.prioritize_attachment_download(chat_id.clone(), message_id.clone())
+        app.pump_media_downloads()
+    }
+    app.last_effect = "video-save-pending".clone()
+    app.sync_derived()
+}
+
+/// Abre el video en el visor que ocupa la ventana entera (oraculo
+/// open_video_fullscreen): si no es la sesion activa la arranca.
+pub fn App.open_video_fullscreen_ui(mut app: App, chat_id: str, message_id: str) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let key = (chat_id.clone(), message_id.clone())
+    if !wf.app.video.VideoPlayback.is_for(app.video.clone(), key.clone()) {
+        app.stop_video_session()
+        app.start_video_session(chat_id.clone(), message_id.clone())
+    }
+    let attachment = match app.video_attachment_for(message_id.clone()) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let host = app.overlays.clone()
+    host.video_attachment = Option<wf.protocol.AttachmentContent>.Some(attachment)
+    host.video_playback = app.video.clone()
+    host.viewers.video_fullscreen = true
+    app.overlays = host
+    app.video_pending = true
+    app.last_effect = "video-expand:${message_id}".clone()
+    app.sync_derived()
+}
+
+/// Avanza el reloj del reproductor y sube el cuadro decodificado al atlas.
+/// Se llama desde el paso de dibujo, que es donde hay ventana para subir.
+pub fn App.pump_video(mut app: App, mut sh: ui.Window, now_ns: u64) needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+    ui.WindowHost,
+} {
+    match app.video_start_deferred.clone() {
+        .Some(pair) => {
+            app.video_start_deferred = Option<(str, str)>.None
+            app.start_video_session(pair.0.clone(), pair.1.clone())
+        },
+        .None => (),
+    }
+    match app.video_save_deferred.clone() {
+        .Some(pair) => {
+            app.video_save_deferred = Option<(str, str)>.None
+            app.save_video_message(pair.0.clone(), pair.1.clone())
+        },
+        .None => (),
+    }
+    app.video_pending = false
+    if app.video_player.key.is_none() {
+        return
+    }
+    let key = match app.video_player.key.clone() {
+        .Some(value) => value,
+        .None => return,
+    }
+    let selected_ok = match app.store.selected_chat_id.clone() {
+        .Some(id) => id == key.0,
+        .None => false,
+    }
+    if !selected_ok && !app.video_is_status_chat(key.0.clone()) {
+        app.stop_video_session()
+        return
+    }
+    let player = app.video_player.clone()
+    let delta_ms: i64 = 0i64
+    if player.playing {
+        let last = app.video_last_tick_ns
+        if last > 0u64 && now_ns > last {
+            let elapsed = (now_ns - last) / 1_000_000u64
+            let capped = if elapsed > 250u64 { 250u64 } else { elapsed }
+            delta_ms = capped.to_i64()
+        }
+    }
+    app.video_last_tick_ns = now_ns
+    if delta_ms > 0i64 {
+        let _ = wf.app.video.VideoPlayer.tick(mut player, delta_ms)
+    }
+    let decoded = wf.app.video.VideoPlayer.refresh_frame(mut player)
+    if decoded {
+        match player.frame.clone() {
+            .Some(frame) => match wf.app.video.render_image(frame) {
+                .Some(rendered) => {
+                    let rgba = wf.app.image_cache.rgba_of_frame(wf.app.image_cache.Frame {
+                        width: rendered.width
+                        height: rendered.height
+                        pixels: rendered.bgra
+                        delay_ms: 0u32
+                    })
+                    let id = sh.upload_image(rgba.pixels.view_of(), rgba.width.to_u64(), rgba.height.to_u64())
+                    if !id.is_none() {
+                        app.video_frame_image = id
+                    }
+                },
+                .None => (),
+            },
+            .None => (),
+        }
+    }
+    let playback = app.video.clone()
+    wf.app.video.VideoPlayer.apply_to(mut player, mut playback, app.video_frame_image, app.video_dragging)
+    let was_ended = app.video.ended
+    app.video_player = player
+    app.video = playback
+    // Al llegar al final se corta el sonido; el ultimo cuadro queda a la vista.
+    if app.video.ended && !was_ended && app.native_shell {
+        let _ = wf.app.video.stop_video_audio()
+    }
+    let now_ms = now_ns / 1_000_000u64
+    if app.video_dragging {
+        let now_i = now_ms.to_i64()
+        if now_i - app.video_seek_at_ms > 180i64 {
+            app.video_dragging = false
+        }
+    }
+    app.video_pending = app.video_player.playing || app.video_player.buffering || app.video_player.frame_stale
+    if app.overlays.viewers.video_fullscreen {
+        let host = app.overlays.clone()
+        host.video_playback = app.video.clone()
+        app.overlays = host
+    }
+}
 /// Applies the initial view requested by `--screen <name>` / `--settings`
 /// without altering interactive defaults when `screen` is empty or `"chats"`.
 pub fn App.apply_cli_screen(mut app: App, screen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -1605,6 +2164,10 @@ pub fn App.sync_derived(mut app: App) {
     app.conversation.ui_scale = scale
     app.conversation.voice = app.voice.clone()
     app.conversation.voice_transcript = app.voice_transcript.clone()
+    app.conversation.video = app.video.clone()
+    app.conversation.video_attempted = app.attachment_download_attempted.clone()
+    app.conversation.video_failures = app.attachment_failures.clone()
+    app.conversation.video_dragging = app.video_dragging
     app.screens.statuses.muted_senders = settings.muted_status_senders.clone()
     app.screens.statuses.gallery = settings.statuses_gallery
     app.screens.newsletters.now_ms = app.now_ms
@@ -2681,6 +3244,7 @@ priv fn App.apply_real_response(
         },
         .MessageAttachment { chat_id, message_id } => {
             let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            let pair = (chat_id.clone(), message_id.clone())
             match response.result.clone() {
                 .Some(.GetMessageAttachment(download)) => {
                     if download.local_path.is_empty() {
@@ -2688,6 +3252,7 @@ priv fn App.apply_real_response(
                             key.clone(),
                             app.catalog.t(wf.app.media_downloads.TEXT_FILE_UNAVAILABLE),
                         )
+                        app.video_failed_for(pair.clone())
                     } else {
                         let changed = wf.app.media_downloads.set_message_attachment_path(
                             mut app.store,
@@ -2701,6 +3266,16 @@ priv fn App.apply_real_response(
                         let _ = app.attachment_failures.remove(key.clone())
                         let _ = app.attachment_retries.remove(key.clone())
                         let _ = app.attachment_retry_at_ms.remove(key.clone())
+                        // El video que esperaba el archivo arranca apenas llega
+                        // (el arranque con ffmpeg se hace en el paso de dibujo).
+                        if option_pair_eq(app.video_play_requested.clone(), pair.clone()) {
+                            app.video_play_requested = Option<(str, str)>.None
+                            app.video_start_deferred = Option<(str, str)>.Some(pair.clone())
+                        }
+                        if option_pair_eq(app.video_save_pending.clone(), pair.clone()) {
+                            app.video_save_pending = Option<(str, str)>.None
+                            app.video_save_deferred = Option<(str, str)>.Some(pair.clone())
+                        }
                     }
                     app.sync_derived()
                 },
@@ -2712,6 +3287,7 @@ priv fn App.apply_real_response(
                         },
                         error.retryable,
                     )
+                    app.video_failed_for(pair.clone())
                 },
                 _ => (),
             }
@@ -4230,7 +4806,7 @@ pub fn App.image_of(app: App, path: str) -> Option<ui.ImageId> {
 
 /// Si el pipeline dejo imagenes referenciadas esperando otro cuadro.
 pub fn App.images_pending(app: App) -> bool {
-    app.image_pending || app.emoji_pending
+    app.image_pending || app.emoji_pending || app.video_pending
 }
 
 /// Ajusta el presupuesto del cache de imagenes (tests y memoria).
@@ -5385,6 +5961,34 @@ priv fn App.sync_overlays_ui(mut app: App) {
     }
 }
 
+/// Copia la sesion que el host de overlays ya modifico (play, pausa, seek,
+/// silencio) a la sesion real de app.video, y acompana su reproductor.
+priv fn App.adopt_overlay_video_session(mut app: App, key_opt: Option<(str, str)>, run: bool) needs { std.sys.Clock } {
+    let matches = match (key_opt.clone(), app.video_player.key.clone()) {
+        (.Some(a), .Some(b)) => a.0 == b.0 && a.1 == b.1,
+        _ => false,
+    }
+    if !matches {
+        return
+    }
+    let vp = app.overlays.video_playback.clone()
+    app.video = vp.clone()
+    let player = app.video_player.clone()
+    player.position = vp.position
+    player.volume = vp.volume
+    player.muted = vp.muted
+    player.playing = run && wf.app.video.VideoPlayback.is_running(vp.clone())
+    player.ended = vp.ended
+    player.buffering = vp.buffering
+    player.generation = vp.seek_generation
+    if !run {
+        player.frame_stale = player.frame_stale
+    }
+    app.video_player = player
+    app.video_last_tick_ns = std.sys.Clock.now()
+    app.video_pending = true
+}
+
 priv fn overlay_msg_changes_video_volume(msg: wf.app.overlay_host.OverlayMsg) -> bool {
     match msg {
         .VideoSetVolume { .. } => true,
@@ -5411,13 +6015,39 @@ priv fn App.dispatch_overlay_msg(
     let changed_video_volume = overlay_msg_changes_video_volume(msg)
     let action = wf.app.overlay_host.update(mut app.overlays, msg, ctx)
     app.handle_overlay_action(action)
-    if changed_video_volume && app.native_shell {
-        let _ = wf.app.overlay_host.stop_video_audio()
-        if app.overlays.video_playback.is_running()
-            && wf.app.video.VideoPlayback.effective_volume(app.overlays.video_playback.clone()) > 0.0
-        {
-            let host = app.overlays.clone()
-            let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+    if changed_video_volume {
+        // El visor a pantalla completa comparte la sesion de app.video: el
+        // volumen y el silencio que fijo el host pasan al reproductor real.
+        if app.video_player.key.is_some() && app.overlays.viewers.video_fullscreen {
+            let vp = app.overlays.video_playback.clone()
+            app.video = vp.clone()
+            let player = app.video_player.clone()
+            player.volume = vp.volume
+            player.muted = vp.muted
+            app.video_player = player
+        }
+        if app.native_shell {
+            let _ = wf.app.overlay_host.stop_video_audio()
+            if app.video_player.key.is_some() && app.overlays.viewers.video_fullscreen {
+                if wf.app.video.VideoPlayback.is_running(app.video.clone())
+                    && !app.video.muted
+                    && app.video.volume > 0.0
+                    && !app.video.path.is_empty()
+                {
+                    let _ = wf.app.video.play_video_audio(
+                        app.video.path.clone(),
+                        app.video.position,
+                        app.video.speed,
+                        app.video.volume,
+                        app.video.muted,
+                    )
+                }
+            } else if app.overlays.video_playback.is_running()
+                && wf.app.video.VideoPlayback.effective_volume(app.overlays.video_playback.clone()) > 0.0
+            {
+                let host = app.overlays.clone()
+                let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+            }
         }
     }
     app.sync_overlays_ui()
@@ -6384,6 +7014,9 @@ priv fn App.tick(mut app: App) needs {
     wf.platform.WinPlatform,
 } {
     app.adopt_overlays_mirror()
+    // El clic que sigue a un arrastre de la barra de tiempo del video se
+    // descarta una sola vez (el oraculo lo limpia al cuadro siguiente).
+    app.video_seek_suppress_click = false
     let wall_ms = (std.sys.Clock.now() / 1_000_000u64).to_i64()
     if wall_ms > 0i64 && (app.real_mode || wall_ms > app.now_ms) {
         app.now_ms = wall_ms
@@ -6429,7 +7062,7 @@ priv fn App.tick(mut app: App) needs {
     }
     // Video a pantalla completa del host de overlays: avanza el reloj real
     // mientras la sesion esta corriendo (S2 VideoTick).
-    if app.overlays.video_playback.is_running() {
+    if app.overlays.video_playback.is_running() && app.video_player.key.is_none() {
         let vw = app.viewport_w
         let vh = app.viewport_h
         app.dispatch_overlay_msg(wf.app.overlay_host.OverlayMsg.VideoTick { delta_ms: 100i64 }, vw, vh)
@@ -7212,6 +7845,12 @@ priv fn App.handle_bubble_click(
     let was_click = false
     let was_reaction_aux = false
     let was_image = false
+    let video_play = false
+    let video_save = false
+    let video_expand = false
+    let video_mute = false
+    let video_seek = false
+    let video_seek_fraction: f32 = 0.0
     let view_once_msg = wf.app.message_view.is_view_once(message.clone())
     let next_hit: wf.app.message_view.BubbleHit = match move hit {
         .Click => {
@@ -7228,6 +7867,27 @@ priv fn App.handle_bubble_click(
         .Image => {
             was_image = true
             wf.app.message_view.BubbleHit.Image
+        },
+        .VideoPlay => {
+            video_play = true
+            wf.app.message_view.BubbleHit.VideoPlay
+        },
+        .VideoSave => {
+            video_save = true
+            wf.app.message_view.BubbleHit.VideoSave
+        },
+        .VideoExpand => {
+            video_expand = true
+            wf.app.message_view.BubbleHit.VideoExpand
+        },
+        .VideoMute => {
+            video_mute = true
+            wf.app.message_view.BubbleHit.VideoMute
+        },
+        .VideoSeek { fraction } => {
+            video_seek = true
+            video_seek_fraction = fraction
+            wf.app.message_view.BubbleHit.VideoSeek { fraction: fraction }
         },
         .Reaction { emoji, from_me } => wf.app.message_view.BubbleHit.Reaction {
             emoji: emoji
@@ -7246,6 +7906,38 @@ priv fn App.handle_bubble_click(
             option: option
             button_text: button_text
         },
+    }
+    // Reproductor de video de la burbuja: play/pausa, barra de tiempo,
+    // silencio, guardar y abrir en el visor (oraculo attachments.rs /
+    // media_downloads.rs).
+    if video_play || video_save || video_expand || video_mute || video_seek {
+        let is_video = match message.content.clone() {
+            .Some(.Attachment(attachment)) => wf.app.attachments.is_video(attachment.clone()),
+            _ => false,
+        }
+        if is_video {
+            if video_play {
+                if app.video_seek_suppress_click {
+                    app.video_seek_suppress_click = false
+                } else {
+                    app.toggle_video_playback_ui(chat_id.clone(), message_id.clone())
+                }
+            } else if video_seek {
+                app.video_dragging = true
+                app.video_seek_at_ms = app.now_ms
+                app.seek_video_fraction_ui(video_seek_fraction)
+            } else if video_mute {
+                app.toggle_video_mute_ui()
+            } else if video_save {
+                app.save_video_message(chat_id.clone(), message_id.clone())
+            } else if video_expand {
+                app.open_video_fullscreen_ui(chat_id.clone(), message_id.clone())
+            }
+            app.sync_overlays_ui()
+            app.mirror_overlays()
+            app.sync_derived()
+            return
+        }
     }
     // Foto sin descargar (o descarga fallida): el clic pide el archivo o
     // reintenta en vez de abrir un visor vacio (oraculo render/message.rs).
@@ -7630,8 +8322,13 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
         .None => {},
         .Close { kind } => {
             app.last_effect = "overlay-close:${overlay_kind_name(kind)}".clone()
-            if kind == wf.app.overlay_host.OverlayKind.VideoFullscreen && app.native_shell {
-                let _ = wf.app.overlay_host.stop_video_audio()
+            if kind == wf.app.overlay_host.OverlayKind.VideoFullscreen {
+                if app.video_player.key.is_some() || app.video.key.is_some() {
+                    app.stop_video_session()
+                }
+                if app.native_shell {
+                    let _ = wf.app.overlay_host.stop_video_audio()
+                }
             }
             if kind == wf.app.overlay_host.OverlayKind.Pairing {
                 app.show_pairing = false
@@ -8386,23 +9083,52 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
             app.handle_call_actions(actions)
         },
         .VideoToggle { action } => {
+            let key_opt = app.overlays.video_playback.key.clone()
             match action {
                 .Pause => {
                     app.last_effect = "video-pause".clone()
+                    app.adopt_overlay_video_session(key_opt, false)
                     if app.native_shell {
-                        let _ = wf.app.overlay_host.stop_video_audio()
+                        if app.video_player.key.is_some() {
+                            let _ = wf.app.video.stop_video_audio()
+                        } else {
+                            let _ = wf.app.overlay_host.stop_video_audio()
+                        }
                     }
                 },
                 .Resume => {
                     app.last_effect = "video-resume".clone()
+                    app.adopt_overlay_video_session(key_opt, true)
                     if app.native_shell {
-                        let host = app.overlays.clone()
-                        let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+                        if app.video_player.key.is_some() {
+                            if !app.video.muted && app.video.volume > 0.0 && !app.video.path.is_empty() {
+                                let _ = wf.app.video.play_video_audio(
+                                    app.video.path.clone(),
+                                    app.video.position,
+                                    app.video.speed,
+                                    app.video.volume,
+                                    app.video.muted,
+                                )
+                            }
+                        } else {
+                            let host = app.overlays.clone()
+                            let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+                        }
                     }
                 },
                 .Restart => {
                     app.last_effect = "video-restart".clone()
-                    if app.native_shell {
+                    if app.video_player.key.is_some() {
+                        // La sesion real vuelve a empezar desde cero.
+                        let key = match key_opt.clone() {
+                            .Some(value) => value,
+                            .None => ("".clone(), "".clone()),
+                        }
+                        app.stop_video_session()
+                        if !key.0.is_empty() {
+                            app.start_video_session(key.0.clone(), key.1.clone())
+                        }
+                    } else if app.native_shell {
                         let _ = wf.app.overlay_host.stop_video_audio()
                         let host = app.overlays.clone()
                         let _ = wf.app.overlay_host.play_video_audio_from_state(host)
@@ -8411,20 +9137,75 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
             }
         },
         .VideoSeek { seconds } => {
-            let _ = seconds
+            app.last_effect = "video-seek".clone()
+            let key_opt = app.overlays.video_playback.key.clone()
+            app.adopt_overlay_video_session(key_opt, true)
+            if app.video_player.key.is_some() {
+                let target = seconds
+                let player = app.video_player.clone()
+                player.position = target
+                player.ended = app.video.ended
+                player.playing = wf.app.video.VideoPlayback.is_running(app.video.clone())
+                player.generation = app.video.seek_generation
+                player.frame_stale = true
+                player.buffering = app.video.buffering
+                app.video_player = player
+                app.video_last_tick_ns = std.sys.Clock.now()
+                app.video_pending = true
+            }
             if app.native_shell {
-                let _ = wf.app.overlay_host.stop_video_audio()
-                if app.overlays.video_playback.is_running() {
-                    let host = app.overlays.clone()
-                    let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+                if app.video_player.key.is_some() {
+                    let _ = wf.app.video.stop_video_audio()
+                    if wf.app.video.VideoPlayback.is_running(app.video.clone())
+                        && !app.video.muted
+                        && app.video.volume > 0.0
+                        && !app.video.path.is_empty()
+                    {
+                        let _ = wf.app.video.play_video_audio(
+                            app.video.path.clone(),
+                            app.video.position,
+                            app.video.speed,
+                            app.video.volume,
+                            app.video.muted,
+                        )
+                    }
+                } else {
+                    let _ = wf.app.overlay_host.stop_video_audio()
+                    if app.overlays.video_playback.is_running() {
+                        let host = app.overlays.clone()
+                        let _ = wf.app.overlay_host.play_video_audio_from_state(host)
+                    }
                 }
             }
-            app.last_effect = "video-seek".clone()
         },
         .VideoMute { muted } => {
             app.last_effect = if muted { "video-muted".clone() } else { "video-unmuted".clone() }
+            let key_opt = app.overlays.video_playback.key.clone()
+            app.adopt_overlay_video_session(key_opt, true)
+            app.video_muted = muted
+            if app.video_player.key.is_some() {
+                let player = app.video_player.clone()
+                player.muted = muted
+                player.volume = app.video.volume
+                app.video_player = player
+            }
             if app.native_shell {
-                if muted {
+                if app.video_player.key.is_some() {
+                    let _ = wf.app.video.stop_video_audio()
+                    if !muted
+                        && wf.app.video.VideoPlayback.is_running(app.video.clone())
+                        && app.video.volume > 0.0
+                        && !app.video.path.is_empty()
+                    {
+                        let _ = wf.app.video.play_video_audio(
+                            app.video.path.clone(),
+                            app.video.position,
+                            app.video.speed,
+                            app.video.volume,
+                            app.video.muted,
+                        )
+                    }
+                } else if muted {
                     let _ = wf.app.overlay_host.stop_video_audio()
                 } else if app.overlays.video_playback.is_running() {
                     let host = app.overlays.clone()
@@ -9863,6 +10644,27 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                 app.last_effect = "voice-saved".clone()
                 app.push_toast(app.catalog.t("Saved"))
             }
+        },
+        .VideoPlay { chat_id, message_id } => {
+            app.toggle_video_playback_ui(chat_id.clone(), message_id.clone())
+        },
+        .VideoSeekFraction { chat_id, message_id, fraction } => {
+            let _ = chat_id
+            let _ = message_id
+            app.video_dragging = true
+            app.video_seek_at_ms = app.now_ms
+            app.seek_video_fraction_ui(fraction)
+        },
+        .VideoMute { chat_id, message_id } => {
+            let _ = chat_id
+            let _ = message_id
+            app.toggle_video_mute_ui()
+        },
+        .VideoSave { chat_id, message_id } => {
+            app.save_video_message(chat_id.clone(), message_id.clone())
+        },
+        .VideoExpand { chat_id, message_id } => {
+            app.open_video_fullscreen_ui(chat_id.clone(), message_id.clone())
         },
         .SelectTab { tab } => {
             app.handle_emoji_action(wf.app.emoji_panel.EmojiAction.TabSelected { tab: tab })
@@ -12693,6 +13495,7 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                         let now_ms = std.sys.Clock.now() / 1_000_000u64
                         app.ensure_avatars()
                         app.pump_images(mut lw.sh, now_ms)
+                        app.pump_video(mut lw.sh, std.sys.Clock.now())
                         // Alto visible de la lista de chats: el pulgar de la
                         // barra y la ventana virtual usan el rect presentado.
                         match chat_list_view_h(lw.session.scene) {

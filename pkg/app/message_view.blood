@@ -124,6 +124,12 @@ pub struct BubbleCtx {
     pub max_width: f32 = MAX_BUBBLE_WIDTH
     /// Emojis a color ya subidos (lo estampa el shell en cada pump).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// El video del mensaje cuando es el que esta en el reproductor.
+    pub video_playback: Option<wf.app.video.VideoPlayback> = Option<wf.app.video.VideoPlayback>.None
+    /// El archivo del video se pidio y todavia no llego (o se esta bajando).
+    pub video_downloading: bool = false
+    /// La barra de tiempo del reproductor se esta arrastrando.
+    pub video_dragging: bool = false
 }
 
 /// La escala saneada del contexto: una escala no positiva vale 1.
@@ -1305,6 +1311,16 @@ pub enum BubbleHit {
         option: wf.protocol.InteractiveOption
         button_text: str
     }
+    /// Clic en el reproductor de video: reproduce, pausa o pide el archivo.
+    VideoPlay
+    /// Clic en descargar/guardar el video.
+    VideoSave
+    /// Clic en abrir el video en el visor de la ventana.
+    VideoExpand
+    /// Clic en silenciar o devolver el sonido al video.
+    VideoMute
+    /// Arrastre en la barra de tiempo del video (fraccion 0..1).
+    VideoSeek { fraction: f32 }
 }
 
 /// Traduce un evento de entrada de la burbuja al mensaje del dueno.
@@ -1466,7 +1482,11 @@ priv fn bubble_surface<Msg>(
             },
             .Some(.Image(image)) => image_block(mut v, "${key}-image", image, ctx, meta_fg, on_hit),
             .Some(.Attachment(attachment)) => {
-                attachment_block(mut v, "${key}-att", attachment, ctx, fg, meta_fg)
+                if wf.app.attachments.is_video(attachment.clone()) {
+                    video_block(mut v, "${key}-video", attachment, ctx, on_hit)
+                } else {
+                    attachment_block(mut v, "${key}-att", attachment, ctx, fg, meta_fg)
+                }
             }
             .Some(.Location(location)) => location_block(mut v, "${key}-loc", location, ctx, fg, meta_fg),
             .Some(.Contacts(contacts)) => contacts_block(mut v, "${key}-contacts", contacts, ctx, fg, meta_fg),
@@ -1804,6 +1824,35 @@ priv fn attachment_icon_badge<Msg>(
     }, { mut v =>
         wf.app.uix.icon_view(mut v, "${key}-ic", CARD_ICON_SIZE * scale, icon, pal.accent, 1.7)
     })
+}
+
+/// El video de la burbuja: reproductor con cuadro, play/pausa, barra de
+/// tiempo, volumen, guardar y abrir en el visor (oraculo attachments.rs
+/// render_video / render_video_player).
+priv fn video_block<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    ctx: BubbleCtx,
+    on_hit: |BubbleHit| -> Option<Msg>,
+) {
+    let scale = effective_scale(ctx)
+    wf.app.video.render_video_player_fraction_opt(
+        mut v,
+        key,
+        attachment,
+        ctx.pal,
+        scale,
+        ctx.catalog,
+        ctx.video_playback,
+        ctx.video_downloading,
+        ctx.video_dragging,
+        on_hit(BubbleHit.VideoPlay),
+        on_hit(BubbleHit.VideoSave),
+        on_hit(BubbleHit.VideoExpand),
+        { fraction => on_hit(BubbleHit.VideoSeek { fraction: fraction }) },
+        on_hit(BubbleHit.VideoMute),
+    )
 }
 
 priv fn attachment_block<Msg>(

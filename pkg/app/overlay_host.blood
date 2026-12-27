@@ -1347,6 +1347,8 @@ pub fn from_bubble_click(
                 button_text: button_text.clone()
             }
         }
+        // El reproductor de video lo maneja el shell con app.video.
+        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } => OverlayAction.None,
     }
 }
 
