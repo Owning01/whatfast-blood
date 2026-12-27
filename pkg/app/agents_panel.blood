@@ -1564,7 +1564,7 @@ pub fn draw(
                 w: .Fill,
                 h: .Fill
             }, { mut v =>
-                draw_panel(mut v, panel.clone(), store, pal, scale, now_ms, catalog.clone())
+                draw_pane(mut v, panel.clone(), store, pal, scale, now_ms, catalog.clone())
             })
         })
     })
@@ -1592,9 +1592,11 @@ priv fn draw_list(
             pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
         }, { mut v =>
             v.text("title", catalog.t("Agents"), title_st)
-            v.text(
+            v.text_box(
                 "subtitle",
                 catalog.t("Connect an AI harness to this WhatsApp account with one click."),
+                .Fill,
+                .Hug,
                 sub_st,
             )
         })
@@ -1684,8 +1686,27 @@ priv fn draw_client_row(
     })
 }
 
+/// Dibuja solo la columna de harnesses (vista inline en la columna de chats).
+pub fn draw_harness_list(
+    mut v: ui.View<AgentsMsg>,
+    panel: AgentsPanel,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    v.col("agents-list-column", ui.Box {
+        w: .Fill,
+        h: .Fill,
+        gap: 0.0,
+        style: root_st
+    }, { mut v =>
+        draw_list(mut v, panel.state.clone(), pal, scale, catalog)
+    })
+}
+
 /// Dibuja la columna derecha: ficha, permisos, registro y bandeja.
-priv fn draw_panel(
+pub fn draw_pane(
     mut v: ui.View<AgentsMsg>,
     panel: AgentsPanel,
     store: wf.model.Store,

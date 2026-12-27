@@ -1,0 +1,1467 @@
+namespace wf.app.visual_demo;
+
+// Sembrado visual para las capturas headless (--fake-backend --demo).
+//
+// No participa del flujo interactivo normal: el CLI lo invoca solo con --demo
+// antes de apply_screen / render_headless_png. Todo el estado se carga con
+// los mismos tipos del protocolo y de los modulos de pantalla, y las imagenes
+// se crean en el directorio de medios del perfil falso.
+
+const CHAT_ID: str = "chat-0"
+
+// Roster de la conversacion de la Familia Bazan (chat-0 es grupo).
+const ELENA_ID: str = "549381550115@s.whatsapp.net"
+const ELENA_NAME: str = "Elena Bazán"
+const ELENA_PHONE: str = "+54 9 381 550-115"
+const BRUNO_ID: str = "549381550102@s.whatsapp.net"
+const BRUNO_NAME: str = "Bruno Salazar"
+const BRUNO_PHONE: str = "+54 9 381 550-102"
+const LUCIA_ID: str = "549381550103@s.whatsapp.net"
+const LUCIA_NAME: str = "Lucía Cabrera"
+const LUCIA_PHONE: str = "+54 9 381 550-103"
+
+// ---------------------------------------------------------------------------
+// Constructores de mensajes
+// ---------------------------------------------------------------------------
+
+priv fn incoming(id: str, sender_id: str, sender_name: str, phone: str, ts: i64) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: CHAT_ID.clone()
+        sender_id: sender_id.clone()
+        sender_name: sender_name.clone()
+        sender_phone_number: phone.clone()
+        from_me: false
+        timestamp_ms: ts
+        status: wf.protocol.MessageStatus.Read
+    }
+}
+
+priv fn outgoing(id: str, ts: i64) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: CHAT_ID.clone()
+        sender_id: "me@s.whatsapp.net".clone()
+        sender_name: "You".clone()
+        from_me: true
+        timestamp_ms: ts
+        status: wf.protocol.MessageStatus.Read
+    }
+}
+
+priv fn set_text(mut msg: wf.protocol.Message, text: str) {
+    msg.content = .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+        text: text.clone()
+        link_preview: .None
+    }))
+}
+
+priv fn photo_content(profile: str, seed: u64, caption: str) -> wf.protocol.ImageContent needs { std.sys.Fs } {
+    let path = wf.protocol.ensure_fake_image(profile.clone(), seed)
+    wf.protocol.ImageContent {
+        caption: caption.clone()
+        mime_type: "image/png".clone()
+        local_path: path.clone()
+        thumbnail_path: path
+        width: 320u32
+        height: 240u32
+        file_size: 48213u64
+        downloadable: true
+    }
+}
+
+priv fn gif_content(profile: str, seed: u64) -> wf.protocol.ImageContent needs { std.sys.Fs } {
+    let path = wf.protocol.ensure_fake_image(profile.clone(), seed)
+    wf.protocol.ImageContent {
+        caption: "".clone()
+        mime_type: "image/png".clone()
+        local_path: path.clone()
+        thumbnail_path: path
+        width: 320u32
+        height: 240u32
+        file_size: 51200u64
+        downloadable: true
+        animated: true
+    }
+}
+
+priv fn sticker_content(profile: str, seed: u64) -> wf.protocol.ImageContent needs { std.sys.Fs } {
+    let path = wf.protocol.ensure_fake_image(profile.clone(), seed)
+    wf.protocol.ImageContent {
+        caption: "".clone()
+        mime_type: "image/png".clone()
+        local_path: path.clone()
+        thumbnail_path: path
+        width: 512u32
+        height: 512u32
+        file_size: 18432u64
+        downloadable: true
+        sticker: true
+    }
+}
+
+priv fn status_base(id: str, sender_id: str, sender_name: str, phone: str, avatar: str, ts: i64) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: "status@broadcast".clone()
+        sender_id: sender_id.clone()
+        sender_name: sender_name.clone()
+        sender_phone_number: phone.clone()
+        sender_avatar_path: avatar.clone()
+        timestamp_ms: ts
+        status: wf.protocol.MessageStatus.Sent
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Conversaciones curadas
+// ---------------------------------------------------------------------------
+
+priv fn seed_overview(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let base = now - 95i64 * 60_000i64
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let m1 = incoming("ov-1", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), base)
+    set_text(mut m1, "Buen día familia ☀️ ¿Alguien se suma al almuerzo del domingo?")
+    messages.push(m1)
+
+    let m2 = outgoing("ov-2", base + 3i64 * 60_000i64)
+    set_text(mut m2, "Yo me sumo 🙋 Voy temprano para ayudar con la parrilla.")
+    messages.push(m2)
+
+    let m3 = incoming("ov-3", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), base + 8i64 * 60_000i64)
+    set_text(mut m3, "¡Qué grande! Yo llevo las empanadas 🥟")
+    m3.reply_to_message_id = "ov-1".clone()
+    m3.reactions.push(wf.protocol.Reaction {
+        chat_id: CHAT_ID.clone()
+        message_id: "ov-3".clone()
+        sender_id: LUCIA_ID.clone()
+        emoji: "❤️".clone()
+        timestamp_ms: base + 9i64 * 60_000i64
+        from_me: false
+        sender_name: LUCIA_NAME.clone()
+        sender_phone_number: LUCIA_PHONE.clone()
+    })
+    m3.reactions.push(wf.protocol.Reaction {
+        chat_id: CHAT_ID.clone()
+        message_id: "ov-3".clone()
+        sender_id: "me@s.whatsapp.net".clone()
+        emoji: "😂".clone()
+        timestamp_ms: base + 10i64 * 60_000i64
+        from_me: true
+        sender_name: "You".clone()
+    })
+    messages.push(m3)
+
+    let m5 = outgoing("ov-5", now - 6i64 * 60_000i64)
+    set_text(mut m5, "Perfecto @549381550102, nos vemos el domingo a las 12. ¡Llevo el postre!")
+    m5.mention_texts = ["549381550102@s.whatsapp.net".clone()]
+    messages.push(m5)
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+    // La vista previa de la sidebar tiene que coincidir con el ultimo mensaje
+    // sembrado (el oraculo la deriva del store al recibir mensajes).
+    match app.store.chat_by_id(CHAT_ID.clone()) {
+        .Some(chat) => {
+            chat.last_message_preview = "Perfecto @Bruno Salazar, nos vemos el domingo a las 12. ¡Llevo el postre!".clone()
+            chat.last_message_timestamp_ms = now - 6i64 * 60_000i64
+            chat.last_message_from_me = true
+            app.store.upsert_chat(chat)
+        },
+        .None => (),
+    }
+}
+
+priv fn seed_album(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let intro = incoming("alb-0", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), now - 70i64 * 60_000i64)
+    set_text(mut intro, "Las fotos del dique que les prometí 📸")
+    messages.push(intro)
+
+    let seeds: [u64; 4] = [251u64, 291u64, 331u64, 371u64]
+    let captions: [str; 4] = [
+        "Dique San Roque, tarde de domingo 🌅".clone(),
+        "".clone(),
+        "".clone(),
+        "".clone(),
+    ]
+    for i in 0..4u64 {
+        let photo = incoming(
+            "alb-${i + 1u64}",
+            ELENA_ID.clone(),
+            ELENA_NAME.clone(),
+            ELENA_PHONE.clone(),
+            now - 68i64 * 60_000i64 + i.to_i64() * 4_000i64,
+        )
+        photo.content = .Some(wf.protocol.Message_Content.Image(photo_content(
+            profile.clone(),
+            seeds[i],
+            captions[i].clone(),
+        )))
+        messages.push(photo)
+    }
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+priv fn seed_media(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let photo = incoming("med-1", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), now - 50i64 * 60_000i64)
+    photo.content = .Some(wf.protocol.Message_Content.Image(photo_content(
+        profile.clone(),
+        411u64,
+        "Nieve en Tafí del Valle ❄️",
+    )))
+    messages.push(photo)
+
+    let voice_path = wf.protocol.ensure_fake_audio_named(profile.clone(), "nota-de-voz.wav")
+    let voice = incoming("med-3", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), now - 40i64 * 60_000i64)
+    voice.content = .Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+        kind: "audio".clone()
+        mime_type: "audio/ogg; codecs=opus".clone()
+        file_name: "".clone()
+        local_path: voice_path
+        file_size: 20480u64
+        duration_seconds: 17u32
+        voice_note: true
+        downloadable: true
+    }))
+    messages.push(voice)
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+priv fn seed_gif(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let gif = outgoing("med-2", now - 46i64 * 60_000i64)
+    gif.content = .Some(wf.protocol.Message_Content.Image(gif_content(profile.clone(), 451u64)))
+    messages.push(gif)
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+priv fn seed_interactive(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let link = incoming("int-link", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), now - 55i64 * 60_000i64)
+    link.content = .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+        text: "Mirá esta nota de La Gaceta 👇".clone()
+        link_preview: .Some(wf.protocol.LinkPreview {
+            url: "https://www.lagaceta.com.ar/".clone()
+            title: "La Gaceta — Las noticias de Tucumán".clone()
+            description: "El diario de Tucumán, actualizado durante todo el día.".clone()
+            jpeg_thumbnail: wf.protocol.link_preview_thumbnail()
+            thumbnail_width: 400u32
+            thumbnail_height: 400u32
+        })
+    }))
+    messages.push(link)
+
+    let poll = outgoing("int-poll", now - 48i64 * 60_000i64)
+    let options: Vec<wf.protocol.PollOption> = []
+    let first = wf.protocol.PollOption {
+        name: "En lo de Male".clone()
+        vote_count: 4u32
+        selected_by_me: true
+    }
+    first.voters.push(wf.protocol.PollVoter {
+        user_id: ELENA_ID.clone()
+        display_name: ELENA_NAME.clone()
+        from_me: false
+    })
+    first.voters.push(wf.protocol.PollVoter {
+        user_id: "me@s.whatsapp.net".clone()
+        display_name: "You".clone()
+        from_me: true
+    })
+    options.push(first)
+    options.push(wf.protocol.PollOption { name: "En el quincho".clone(), vote_count: 2u32, selected_by_me: false })
+    options.push(wf.protocol.PollOption { name: "En la casa de Bruno".clone(), vote_count: 0u32, selected_by_me: false })
+    poll.content = .Some(wf.protocol.Message_Content.Poll(wf.protocol.PollContent {
+        question: "¿Dónde hacemos el asado del finde?".clone()
+        options: options
+        selectable_options_count: 1u32
+        total_voters: 6u32
+    }))
+    messages.push(poll)
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+priv fn seed_location_doc(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+
+    let location = incoming("int-loc", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), now - 42i64 * 60_000i64)
+    location.content = .Some(wf.protocol.Message_Content.Location(wf.protocol.LocationContent {
+        latitude: -26.8242f64
+        longitude: -65.2226f64
+        name: "San Miguel de Tucumán".clone()
+        address: "Av. 24 de Septiembre 400".clone()
+        url: "https://maps.google.com/?q=-26.8242,-65.2226".clone()
+    }))
+    messages.push(location)
+
+    let doc_path = wf.protocol.ensure_fake_document(profile.clone())
+    let doc = outgoing("int-doc", now - 35i64 * 60_000i64)
+    doc.content = .Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+        kind: "document".clone()
+        caption: "El informe con la lista de compras".clone()
+        mime_type: "application/pdf".clone()
+        file_name: "informe.pdf".clone()
+        local_path: doc_path
+        file_size: 52340u64
+        downloadable: true
+    }))
+    messages.push(doc)
+
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+priv fn seed_zaps(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+    let seeds: [u64; 3] = [551u64, 591u64, 631u64]
+    for i in 0..3u64 {
+        let zap = incoming(
+            "zap-${i + 1u64}",
+            ELENA_ID.clone(),
+            ELENA_NAME.clone(),
+            ELENA_PHONE.clone(),
+            now - 30i64 * 60_000i64 + i.to_i64() * 8_000i64,
+        )
+        zap.is_zap = true
+        zap.expires_at_ms = now + 20i64 * 3_600_000i64
+        let caption = if i == 0u64 { "Ayer en el patio 🔥".clone() } else { "".clone() }
+        zap.content = .Some(wf.protocol.Message_Content.Image(photo_content(profile.clone(), seeds[i], caption)))
+        messages.push(zap)
+    }
+    let text = incoming("zap-after", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), now - 8i64 * 60_000i64)
+    set_text(mut text, "¿Viste los Zaps de Elena? 😂")
+    messages.push(text)
+    let reply = outgoing("zap-out", now - 6i64 * 60_000i64)
+    set_text(mut reply, "Sí, divinos 🔥")
+    messages.push(reply)
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+/// Un solo Zap + texto para que la vista de chat entre en 1280x800; el visor
+/// (zap-viewer) sigue usando seed_zaps con los tres.
+priv fn seed_zaps_chat(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let messages: Vec<wf.protocol.Message> = []
+    let zap = incoming("zap-1", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), now - 30i64 * 60_000i64)
+    zap.is_zap = true
+    zap.expires_at_ms = now + 20i64 * 3_600_000i64
+    zap.content = .Some(wf.protocol.Message_Content.Image(photo_content(profile.clone(), 551u64, "Ayer en el patio 🔥".clone())))
+    messages.push(zap)
+    let text = incoming("zap-after", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), now - 8i64 * 60_000i64)
+    set_text(mut text, "¿Viste los Zaps de Elena? 😂")
+    messages.push(text)
+    app.store.set_messages(CHAT_ID.clone(), messages)
+}
+
+// ---------------------------------------------------------------------------
+// Estados, canales y chat info
+// ---------------------------------------------------------------------------
+
+priv fn seed_statuses(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let groups: Vec<wf.protocol.StatusGroup> = []
+
+    let elena_avatar = wf.protocol.ensure_fake_avatar(profile.clone(), 14u64)
+    let elena_msgs: Vec<wf.protocol.Message> = []
+    let e1 = status_base("st-elena-1", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), elena_avatar.clone(), now - 2i64 * 3_600_000i64)
+    e1.content = .Some(wf.protocol.Message_Content.Image(photo_content(
+        profile.clone(),
+        501u64,
+        "Tarde de sol en el dique ☀️",
+    )))
+    elena_msgs.push(e1)
+    let e2 = status_base("st-elena-2", ELENA_ID.clone(), ELENA_NAME.clone(), ELENA_PHONE.clone(), elena_avatar.clone(), now - 105i64 * 60_000i64)
+    e2.content = .Some(wf.protocol.Message_Content.Image(photo_content(
+        profile.clone(),
+        541u64,
+        "Cafecito en el centro ☕",
+    )))
+    elena_msgs.push(e2)
+    groups.push(wf.protocol.StatusGroup {
+        sender_id: ELENA_ID.clone()
+        sender_name: ELENA_NAME.clone()
+        sender_phone_number: ELENA_PHONE.clone()
+        messages: elena_msgs
+    })
+
+    let bruno_avatar = wf.protocol.ensure_fake_avatar(profile.clone(), 1u64)
+    let bruno_msgs: Vec<wf.protocol.Message> = []
+    let video_path = wf.protocol.ensure_fake_video(profile.clone())
+    let v1 = status_base("st-bruno-1", BRUNO_ID.clone(), BRUNO_NAME.clone(), BRUNO_PHONE.clone(), bruno_avatar.clone(), now - 3i64 * 3_600_000i64)
+    v1.content = .Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+        kind: "video".clone()
+        caption: "El gol del domingo ⚽".clone()
+        mime_type: "video/mp4".clone()
+        file_name: "clip.mp4".clone()
+        local_path: video_path
+        file_size: 40960u64
+        width: 720u32
+        height: 1280u32
+        duration_seconds: 9u32
+        downloadable: true
+    }))
+    bruno_msgs.push(v1)
+    groups.push(wf.protocol.StatusGroup {
+        sender_id: BRUNO_ID.clone()
+        sender_name: BRUNO_NAME.clone()
+        sender_phone_number: BRUNO_PHONE.clone()
+        messages: bruno_msgs
+    })
+
+    let lucia_avatar = wf.protocol.ensure_fake_avatar(profile.clone(), 2u64)
+    let lucia_msgs: Vec<wf.protocol.Message> = []
+    let t1 = status_base("st-lucia-1", LUCIA_ID.clone(), LUCIA_NAME.clone(), LUCIA_PHONE.clone(), lucia_avatar.clone(), now - 4i64 * 3_600_000i64)
+    set_text(mut t1, "¿Alguien se suma al cine el jueves? 🎬")
+    lucia_msgs.push(t1)
+    groups.push(wf.protocol.StatusGroup {
+        sender_id: LUCIA_ID.clone()
+        sender_name: LUCIA_NAME.clone()
+        sender_phone_number: LUCIA_PHONE.clone()
+        messages: lucia_msgs
+    })
+
+    let st = wf.app.statuses.StatusState.new()
+    st.groups = groups.clone()
+    st.strip = wf.app.statuses.StatusStripState.new()
+    st.strip.requested_at_ms = Option<i64>.Some(now)
+    st.gallery = false
+    app.screens.statuses = st
+    app.statuses_loaded = true
+    app.store.set_statuses(groups)
+}
+
+priv fn newsletter_post(id: str, jid: str, channel: str, ts: i64, text: str) -> wf.protocol.Message {
+    let msg = wf.protocol.Message {
+        id: id.clone()
+        chat_id: jid.clone()
+        sender_id: jid.clone()
+        sender_name: channel.clone()
+        timestamp_ms: ts
+        status: wf.protocol.MessageStatus.Sent
+    }
+    set_text(mut msg, text)
+    msg
+}
+
+priv fn newspaper_photo_post(id: str, jid: str, channel: str, ts: i64, profile: str, seed: u64, caption: str) -> wf.protocol.Message needs { std.sys.Fs } {
+    let msg = wf.protocol.Message {
+        id: id.clone()
+        chat_id: jid.clone()
+        sender_id: jid.clone()
+        sender_name: channel.clone()
+        timestamp_ms: ts
+        status: wf.protocol.MessageStatus.Sent
+    }
+    msg.content = .Some(wf.protocol.Message_Content.Image(photo_content(profile, seed, caption)))
+    msg
+}
+
+priv fn seed_newsletters(mut app: wf.app.shell.App) needs { std.sys.Fs } {
+    let now = app.now_ms
+    let profile = app.profile_dir.clone()
+    let news_jid = "news@newsletter".clone()
+    let dev_jid = "dev@newsletter".clone()
+    let news_name = "Whatfast Novedades ✅".clone()
+    let dev_name = "Fútbol de Primera ⚽".clone()
+
+    let ns = app.screens.newsletters.clone()
+    ns.newsletters = [
+        wf.protocol.Newsletter {
+            jid: news_jid.clone()
+            name: news_name.clone()
+            subscribed_at_ms: now - 30i64 * 86_400_000i64
+            muted: false
+        },
+        wf.protocol.Newsletter {
+            jid: dev_jid.clone()
+            name: dev_name.clone()
+            subscribed_at_ms: now - 90i64 * 86_400_000i64
+            muted: true
+        },
+    ]
+    ns.posts = Map.new()
+    let news_posts: Vec<wf.protocol.Message> = []
+    news_posts.push(newsletter_post(
+        "n-1",
+        news_jid.clone(),
+        news_name.clone(),
+        now - 180i64 * 60_000i64,
+        "Bienvenidos al canal oficial de Whatfast. Acá compartimos novedades, atajos y trucos para sacarle jugo a la app. ✨",
+    ))
+    news_posts.push(newspaper_photo_post(
+        "n-2",
+        news_jid.clone(),
+        news_name.clone(),
+        now - 120i64 * 60_000i64,
+        profile.clone(),
+        601u64,
+        "Nuevo tema claro: más suave a la vista, con el mismo verde de siempre. 🌿",
+    ))
+    news_posts.push(newsletter_post(
+        "n-3",
+        news_jid.clone(),
+        news_name.clone(),
+        now - 45i64 * 60_000i64,
+        "Tip de la semana: mantené apretada la tecla de atajos para ver la guía completa. También podés buscar cualquier chat desde la paleta de comandos.",
+    ))
+    ns.posts.insert(news_jid.clone(), news_posts)
+    let dev_posts: Vec<wf.protocol.Message> = []
+    dev_posts.push(newsletter_post(
+        "d-1",
+        dev_jid.clone(),
+        dev_name.clone(),
+        now - 320i64 * 60_000i64,
+        "Fecha 12: victoria 2 a 1 en la última jugada. ⚽",
+    ))
+    dev_posts.push(newsletter_post(
+        "d-2",
+        dev_jid.clone(),
+        dev_name.clone(),
+        now - 240i64 * 60_000i64,
+        "Próximo partido: sábado 16:00 en la cancha de siempre.",
+    ))
+    ns.posts.insert(dev_jid.clone(), dev_posts)
+    ns.selected = Option<str>.Some(news_jid.clone())
+    ns.requested = true
+    ns.loading = false
+    ns.error = Option<str>.None
+    ns.now_ms = now
+    ns.local = Map.new()
+    ns.local.insert(news_jid.clone(), "Novedades y trucos de Whatfast".clone())
+    ns.local.insert(dev_jid.clone(), "Resultados y análisis de la fecha".clone())
+    app.screens.newsletters = ns
+    app.channels_loaded = true
+    app.store.set_newsletters(app.screens.newsletters.newsletters)
+}
+
+priv fn load_group_info(mut app: wf.app.shell.App, chat_id: str) needs { std.sys.Fs } {
+    let chat = match app.store.chat_by_id(chat_id.clone()) {
+        .Some(value) => value,
+        .None => wf.protocol.Chat { id: chat_id.clone(), title: "Familia Bazán".clone(), kind: .Group },
+    }
+    let participants: Vec<wf.protocol.ChatParticipant> = [
+        wf.protocol.ChatParticipant {
+            participant_id: ELENA_ID.clone()
+            display_name: ELENA_NAME.clone()
+            phone_number: ELENA_PHONE.clone()
+            is_admin: true
+            is_super_admin: true
+            is_me: false
+        },
+        wf.protocol.ChatParticipant {
+            participant_id: BRUNO_ID.clone()
+            display_name: BRUNO_NAME.clone()
+            phone_number: BRUNO_PHONE.clone()
+            is_admin: true
+            is_super_admin: false
+            is_me: false
+        },
+        wf.protocol.ChatParticipant {
+            participant_id: LUCIA_ID.clone()
+            display_name: LUCIA_NAME.clone()
+            phone_number: LUCIA_PHONE.clone()
+            is_admin: false
+            is_super_admin: false
+            is_me: false
+        },
+    ]
+    let info = wf.protocol.GetChatInfoResponse {
+        chat: Option<wf.protocol.Chat>.Some(chat)
+        address: "120363000000000000@g.us".clone()
+        about: "".clone()
+        verified_name: "".clone()
+        description: "El grupo de la familia para coordinar almuerzos y cumpleaños.".clone()
+        created_at_ms: 1_712_345_678_000i64
+        created_by: ELENA_NAME.clone()
+        participant_count: 3u32
+        participants: participants
+        announce_only: false
+        locked: false
+        disappearing_timer_seconds: 604_800u32
+        is_community: false
+        join_approval_required: false
+    }
+    app.store.set_group_info(chat_id.clone(), info.clone())
+    let panel = app.chat_info.clone()
+    let _ = wf.app.chat_info.update(
+        mut panel,
+        wf.app.chat_info.ChatInfoMsg.InfoLoaded {
+            chat_id: chat_id.clone()
+            info: info
+        },
+    )
+    app.chat_info = panel
+}
+
+// ---------------------------------------------------------------------------
+// Estados de pantallas y overlays
+// ---------------------------------------------------------------------------
+
+priv fn seed_settings_extras(mut app: wf.app.shell.App) needs { std.sys.Clock } {
+    let now = app.now_ms
+    let st = app.screens.settings.clone()
+    st.now_ms = now
+    st.tz_offset_min = app.tz_offset_min
+    st.profiles = [
+        wf.app.profiles.Profile {
+            name: Option<str>.Some("Personal".clone())
+            active: true
+            linked: true
+            running: false
+        },
+        wf.app.profiles.Profile {
+            name: Option<str>.Some("Trabajo".clone())
+            active: false
+            linked: true
+            running: false
+        },
+        wf.app.profiles.Profile {
+            name: Option<str>.None
+            active: false
+            linked: false
+            running: false
+        },
+    ]
+    st.storage_usage = Option<wf.protocol.StorageUsageResponse>.Some(wf.protocol.StorageUsageResponse {
+        total_bytes: 12_480_000u64
+        total_files: 84u32
+        folder: "C:/Users/perca/AppData/Roaming/Whatfast/media".clone()
+        buckets: [
+            wf.protocol.StorageBucket { kind: "photo".clone(), bytes: 6_200_000u64, files: 42u32 },
+            wf.protocol.StorageBucket { kind: "video".clone(), bytes: 3_100_000u64, files: 6u32 },
+            wf.protocol.StorageBucket { kind: "audio".clone(), bytes: 1_250_000u64, files: 12u32 },
+            wf.protocol.StorageBucket { kind: "document".clone(), bytes: 980_000u64, files: 8u32 },
+            wf.protocol.StorageBucket { kind: "avatar".clone(), bytes: 950_000u64, files: 16u32 },
+        ]
+    })
+    st.integrity_status = Option<wf.protocol.IntegrityStatus>.Some(wf.protocol.IntegrityStatus {
+        database_ok: true
+        detail: "Local database and derived chat state are consistent".clone()
+        last_message_persisted_at_ms: now - 60_000i64
+        last_reconciliation_at_ms: now - 600_000i64
+    })
+    st.open_section = Option<wf.app.settings_panel.Section>.Some(wf.app.settings_panel.Section.Appearance)
+    app.screens.settings = st
+}
+
+priv fn seed_agents(mut app: wf.app.shell.App) needs { std.sys.Clock } {
+    let now = app.now_ms
+    let panel = wf.app.agents_panel.AgentsPanel.new()
+    let specs = wf.agents.all()
+    let selected_id = "codex".clone()
+    for i in 0..specs.len() {
+        let spec = specs[i].clone()
+        let is_connected = spec.id == "codex" || spec.id == "claude-code"
+        let config_path: Option<str> = if spec.id == "codex" {
+            Option<str>.Some("C:/Users/perca/.codex/config.toml".clone())
+        } else if spec.id == "claude-code" {
+            Option<str>.Some("C:/Users/perca/.claude.json".clone())
+        } else {
+            Option<str>.None
+        }
+        panel.state.clients.push(wf.app.agents_panel.ClientRow {
+            spec: spec.clone()
+            installed: i < 6u64
+            connected: is_connected
+            config_path: config_path
+        })
+    }
+    let grant_codex = wf.auto.Grant {
+        scope: wf.auto.Scope.Draft
+        chats: wf.auto.ChatFilter.List { chats: ["chat-0".clone(), "chat-2".clone()] }
+        per_hour: 45u16
+        window: Option<wf.auto.Window>.Some(wf.auto.Window { start_min: 540u16, end_min: 1020u16 })
+        humanize: true
+    }
+    let grant_claude = wf.auto.Grant {
+        scope: wf.auto.Scope.Send
+        chats: wf.auto.ChatFilter.All
+        per_hour: 20u16
+        window: Option<wf.auto.Window>.None
+        humanize: true
+    }
+    panel.state.connected.push(wf.auto.AgentRow {
+        id: "codex".clone()
+        client: "codex".clone()
+        grant: grant_codex.clone()
+        created_ms: now - 5i64 * 86_400_000i64
+        revoked_ms: Option<i64>.None
+    })
+    panel.state.connected.push(wf.auto.AgentRow {
+        id: "claude-code".clone()
+        client: "claude-code".clone()
+        grant: grant_claude
+        created_ms: now - 12i64 * 86_400_000i64
+        revoked_ms: Option<i64>.None
+    })
+    panel.state.selected = Option<str>.Some(selected_id)
+    panel.state.edit = grant_codex
+    panel.state.mode = wf.app.agents_panel.ChatsMode.Chosen
+    panel.state.checked = ["chat-0".clone(), "chat-2".clone()]
+    panel.state.notice = Option<str>.Some("Agent connected".clone())
+    panel.state.error = Option<str>.None
+    panel.per_hour_field = "45".clone()
+    panel.hours_field = "09:00-17:00".clone()
+    panel.state.audit_hourly_sends = 12u32
+    panel.state.audit_calls.push(wf.auto.Call {
+        agent_id: "codex".clone()
+        tool: "list_chats".clone()
+        chat_id: Option<str>.None
+        ok: true
+        ms: 42i64
+        bytes: 1024i64
+        detail: Option<str>.None
+    })
+    panel.state.audit_calls.push(wf.auto.Call {
+        agent_id: "codex".clone()
+        tool: "read_messages".clone()
+        chat_id: Option<str>.Some("chat-2".clone())
+        ok: true
+        ms: 18i64
+        bytes: 2048i64
+        detail: Option<str>.Some("3 messages".clone())
+    })
+    panel.state.audit_calls.push(wf.auto.Call {
+        agent_id: "codex".clone()
+        tool: "create_draft".clone()
+        chat_id: Option<str>.Some("chat-2".clone())
+        ok: true
+        ms: 9i64
+        bytes: 512i64
+        detail: Option<str>.None
+    })
+    panel.state.drafts.push(wf.auto.Draft {
+        id: 1i64
+        agent_id: "codex".clone()
+        chat_id: "chat-2".clone()
+        text: "Hola Lucía, gracias por escribir. El pedido sale mañana temprano y te paso el seguimiento en cuanto lo despachamos.".clone()
+        reason: Option<str>.Some("Pregunta por el envío".clone())
+        confidence: Option<f64>.Some(0.92f64)
+        state: wf.auto.DraftState.Proposed
+        at_ms: now - 15i64 * 60_000i64
+    })
+    panel.state.drafts.push(wf.auto.Draft {
+        id: 2i64
+        agent_id: "codex".clone()
+        chat_id: "chat-0".clone()
+        text: "¡Gracias Elena! El domingo nos vemos a las 12 en lo de Male.".clone()
+        reason: Option<str>.Some("Confirmación del almuerzo".clone())
+        confidence: Option<f64>.Some(0.85f64)
+        state: wf.auto.DraftState.Proposed
+        at_ms: now - 40i64 * 60_000i64
+    })
+    app.screens.agents = panel
+}
+
+priv fn seed_automations(mut app: wf.app.shell.App) needs { std.sys.Clock } {
+    let now = app.now_ms
+    let state = wf.app.automations_panel.AutomationsState {}
+    state.agents = [
+        wf.app.quick_ask.AskAgent { id: "codex".clone(), name: "Codex".clone() },
+        wf.app.quick_ask.AskAgent { id: "claude-code".clone(), name: "Claude Code".clone() },
+    ]
+    state.schedules = [
+        wf.protocol.Schedule {
+            id: 1i64
+            agent_id: "codex".clone()
+            chat_id: "chat-0".clone()
+            chat_title: "Familia Bazán 🏡".clone()
+            kind: "cron".clone()
+            cron: "0 9 * * 1-5".clone()
+            prompt: "Resumime los mensajes importantes del día y arma un borrador para el grupo.".clone()
+            output: "draft".clone()
+            window: "08:00-23:00".clone()
+            next_at_ms: now + 3i64 * 3_600_000i64
+            paused: false
+        },
+        wf.protocol.Schedule {
+            id: 2i64
+            agent_id: "claude-code".clone()
+            chat_id: "chat-2".clone()
+            chat_title: "Lucía Cabrera".clone()
+            kind: "cron".clone()
+            cron: "0 18 * * 5".clone()
+            prompt: "Recordame contestarle a Lucía el pedido del viernes antes de que cierre el local.".clone()
+            output: "draft".clone()
+            window: "09:00-18:00".clone()
+            next_at_ms: now + 5i64 * 3_600_000i64
+            paused: true
+        },
+    ]
+    state.chats = []
+    for i in 0..6u64 {
+        let idx = i * 2u64
+        let chat = wf.protocol.fake_chat_at(idx, now)
+        state.chats.push(wf.app.automations_panel.ChatChoice {
+            id: chat.id.clone()
+            title: chat.title.clone()
+        })
+    }
+    state.default_chat = Option<str>.Some("chat-0".clone())
+    state.agent = Option<str>.Some("codex".clone())
+    state.chat = Option<str>.Some("chat-0".clone())
+    state.notice = Option<str>.None
+    state.error = Option<str>.None
+    app.screens.automations = state
+}
+
+priv fn seed_autoreply(mut app: wf.app.shell.App) needs { std.sys.Clock } {
+    let now = app.now_ms
+    let state = wf.app.autoreply_panel.AutoreplyState.new()
+    state.config = wf.auto.AutoReplyConfig {
+        enabled: true
+        scope: wf.auto.AutoReplyScope.Direct
+        skip_archived: true
+        skip_muted: true
+        away_enabled: true
+        away_message: "¡Hola! Estoy fuera de horario; te respondo mañana temprano. — {nombre}".clone()
+        away_schedule: wf.auto.AwaySchedule.OutsideWindow
+        away_window: "09:00-18:00".clone()
+        away_cooldown_secs: 21600i64
+        delay_secs: 2u8
+        quote_reply: true
+    }
+    state.away_message = "¡Hola! Estoy fuera de horario; te respondo mañana temprano. — {nombre}".clone()
+    state.away_hours = "09:00-18:00".clone()
+    state.rules = [
+        wf.auto.AutoReplyRule {
+            id: 1i64
+            enabled: true
+            priority: 1i64
+            name: "Horarios".clone()
+            triggers: "horario, atienden, abren".clone()
+            match_mode: wf.auto.MatchMode.Contains
+            reply_text: "Atendemos de lunes a viernes de 9 a 18 y sábados de 9 a 13.".clone()
+            cooldown_secs: 300i64
+            created_ms: now - 6i64 * 86_400_000i64
+        },
+        wf.auto.AutoReplyRule {
+            id: 2i64
+            enabled: true
+            priority: 2i64
+            name: "Precios".clone()
+            triggers: "precio, lista, cuánto sale".clone()
+            match_mode: wf.auto.MatchMode.Contains
+            reply_text: "Te paso la lista actualizada en cuanto la pida el sistema.".clone()
+            cooldown_secs: 300i64
+            created_ms: now - 5i64 * 86_400_000i64
+        },
+        wf.auto.AutoReplyRule {
+            id: 3i64
+            enabled: false
+            priority: 3i64
+            name: "Ubicación".clone()
+            triggers: "dónde están, dirección".clone()
+            match_mode: wf.auto.MatchMode.StartsWith
+            reply_text: "Estamos en Av. 24 de Septiembre 400, San Miguel de Tucumán.".clone()
+            cooldown_secs: 60i64
+            created_ms: now - 4i64 * 86_400_000i64
+        },
+    ]
+    state.error = Option<str>.None
+    let st = app.screens.settings.clone()
+    st.autoreply.state = state.clone()
+    app.screens.settings = st
+    app.screens.autoreply = state
+}
+
+priv fn seed_dev_stats(mut app: wf.app.shell.App) needs { std.sys.Clock } {
+    let d = wf.app.dev_stats.DevStatsUi.new()
+    d.open = true
+    d.snapshot = Option<wf.app.dev_stats.DevStatsSnapshot>.Some(wf.app.dev_stats.DevStatsSnapshot {
+        startup: wf.app.dev_stats.StartupTimings {
+            emoji_font_ms: 12u64
+            window_open_ms: 48u64
+            total_startup_ms: 214u64
+        }
+        cache: wf.app.image_cache.ImageCacheStats {
+            entries: 24u64
+            max_entries: 64u64
+            bytes: 3_145_728u64
+            max_bytes: 67_108_864u64
+            in_flight: 0u64
+            hits: 132u64
+            misses: 18u64
+            evictions: 2u64
+            battery_saver: false
+        }
+        db_bytes: 2_097_152u64
+        wal_bytes: 65_536u64
+        media_files: 84u64
+        media_bytes: 12_480_000u64
+        last_rpc_rtt_ms: 4u64
+        platform: "windows-x86_64".clone()
+        ffmpeg_found: true
+        tray_active: true
+        video_running: false
+        audio_playing: false
+        log_tail: [
+            "2026-12-26 10:14:02 info app: ventana lista".clone(),
+            "2026-12-26 10:14:02 info rpc: handshake ok".clone(),
+            "2026-12-26 10:14:03 info images: 24 en cache".clone(),
+        ]
+    })
+    app.screens.dev_stats = d
+}
+
+// ---------------------------------------------------------------------------
+// Entrada publica
+// ---------------------------------------------------------------------------
+
+/// Carga el set visual por defecto: chat-0 con mensajes curados, avatares,
+/// estados, canales, ajustes y los estados de las pantallas secundarias.
+pub fn seed_demo(mut app: wf.app.shell.App) needs { std.sys.Fs, std.sys.Clock } {
+    let _ = app.select_chat(CHAT_ID.clone())
+    app.loaded_chat = CHAT_ID.clone()
+    seed_overview(mut app)
+    seed_statuses(mut app)
+    seed_newsletters(mut app)
+    seed_settings_extras(mut app)
+    seed_agents(mut app)
+    seed_automations(mut app)
+    seed_autoreply(mut app)
+    seed_dev_stats(mut app)
+    let _ = app.select_chat(CHAT_ID.clone())
+    app.store.select_chat(CHAT_ID.clone())
+    app.loaded_chat = CHAT_ID.clone()
+    load_group_info(mut app, CHAT_ID.clone())
+    app.ensure_avatars()
+    app.sync_derived()
+}
+
+priv fn modal_overlays(mut app: wf.app.shell.App) {
+    app.screens.overlays = app.overlays.overlays.clone()
+    let screens = app.screens.clone()
+    if !screens.is_open(wf.app.screens.ScreenKind.Overlays) {
+        screens.open(wf.app.screens.ScreenKind.Overlays)
+    }
+    app.screens = screens
+}
+
+priv fn refresh_chat(mut app: wf.app.shell.App) {
+    app.store.select_chat(CHAT_ID.clone())
+    app.loaded_chat = CHAT_ID.clone()
+    app.sync_derived()
+}
+
+/// Aplica la pantalla pedida por --screen sobre el estado ya sembrado.
+pub fn apply_screen(mut app: wf.app.shell.App, screen: str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Clock,
+} {
+    let key = std.text.lower(screen.trim())
+    app.show_nav(wf.app.shell.Nav.Chats)
+    if key.is_empty() || key == "chats" || key == "conversation" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-album" {
+        seed_album(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-media" {
+        seed_media(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-gif" {
+        seed_gif(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-location" || key == "chat-document" {
+        seed_location_doc(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-interactive" {
+        seed_interactive(mut app)
+        refresh_chat(mut app)
+        return
+    }
+    if key == "chat-zaps" || key == "zap-viewer" {
+        if key == "chat-zaps" {
+            seed_zaps_chat(mut app)
+            refresh_chat(mut app)
+            return
+        }
+        seed_zaps(mut app)
+        refresh_chat(mut app)
+        if key == "zap-viewer" {
+            let ctx = app.overlay_context(1280.0, 800.0)
+            let ids: Vec<str> = ["zap-1".clone(), "zap-2".clone(), "zap-3".clone()]
+            let _ = wf.app.overlay_host.open_zap_viewer(
+                mut app.overlays,
+                ctx,
+                CHAT_ID.clone(),
+                ids,
+                0u64,
+                { path => !path.is_empty() },
+            )
+            app.sync_derived()
+        }
+        return
+    }
+    if key == "chat-info" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        app.apply_cli_screen("chat-info")
+        app.sync_derived()
+        return
+    }
+    if key == "members" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        load_group_info(mut app, CHAT_ID.clone())
+        let _ = wf.app.chat_info.update(mut app.chat_info, wf.app.chat_info.ChatInfoMsg.Close)
+        app.members.set_open(true)
+        app.conversation.member_panel_open = true
+        let screens = app.screens.clone()
+        screens.members.set_open(true)
+        screens.open(wf.app.screens.ScreenKind.Members)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "statuses" {
+        app.show_nav(wf.app.shell.Nav.Statuses)
+        return
+    }
+    if key == "statuses-viewer" || key == "statuses-video" {
+        let gi = if key == "statuses-video" { 1u64 } else { 0u64 }
+        let sender = if key == "statuses-video" { BRUNO_ID.clone() } else { ELENA_ID.clone() }
+        app.show_nav(wf.app.shell.Nav.Statuses)
+        let state = app.screens.statuses.clone()
+        let _ = wf.app.statuses.open_viewer(mut state, gi, sender, Option<u64>.None, app.now_ms)
+        app.screens.statuses = state
+        app.sync_derived()
+        return
+    }
+    if key == "statuses-gallery" {
+        let st = app.screens.settings.clone()
+        st.settings.statuses_gallery = true
+        app.screens.settings = st
+        let state = app.screens.statuses.clone()
+        state.gallery = true
+        app.screens.statuses = state
+        app.show_nav(wf.app.shell.Nav.Statuses)
+        app.sync_derived()
+        return
+    }
+    if key == "status-delete-confirm" {
+        app.show_nav(wf.app.shell.Nav.Statuses)
+        let state = app.screens.statuses.clone()
+        let _ = wf.app.statuses.open_viewer(mut state, 0u64, ELENA_ID.clone(), Option<u64>.None, app.now_ms)
+        state.confirm_delete = Option<str>.Some("st-elena-1".clone())
+        app.screens.statuses = state
+        app.sync_derived()
+        return
+    }
+    if key == "channels" {
+        let ns = app.screens.newsletters.clone()
+        ns.selected = Option<str>.None
+        app.screens.newsletters = ns
+        app.show_nav(wf.app.shell.Nav.Channels)
+        return
+    }
+    if key == "newsletters" {
+        let ns = app.screens.newsletters.clone()
+        ns.selected = Option<str>.Some("news@newsletter".clone())
+        app.screens.newsletters = ns
+        app.show_nav(wf.app.shell.Nav.Channels)
+        return
+    }
+    if key == "settings" || key == "settings-appearance" {
+        app.show_nav(wf.app.shell.Nav.Settings)
+        return
+    }
+    if key == "settings-storage" {
+        let st = app.screens.settings.clone()
+        st.open_section = Option<wf.app.settings_panel.Section>.Some(wf.app.settings_panel.Section.StorageHealth)
+        app.screens.settings = st
+        app.show_nav(wf.app.shell.Nav.Settings)
+        return
+    }
+    if key == "settings-language" {
+        let st = app.screens.settings.clone()
+        st.open_section = Option<wf.app.settings_panel.Section>.Some(wf.app.settings_panel.Section.Language)
+        app.screens.settings = st
+        app.show_nav(wf.app.shell.Nav.Settings)
+        return
+    }
+    if key == "settings-accounts" {
+        let st = app.screens.settings.clone()
+        st.open_section = Option<wf.app.settings_panel.Section>.Some(wf.app.settings_panel.Section.Accounts)
+        app.screens.settings = st
+        app.show_nav(wf.app.shell.Nav.Settings)
+        return
+    }
+    if key == "settings-about" {
+        let st = app.screens.settings.clone()
+        st.open_section = Option<wf.app.settings_panel.Section>.Some(wf.app.settings_panel.Section.About)
+        app.screens.settings = st
+        app.show_nav(wf.app.shell.Nav.Settings)
+        return
+    }
+    if key == "privacy" {
+        app.show_nav(wf.app.shell.Nav.Privacy)
+        return
+    }
+    if key == "archive" || key == "archived" {
+        app.show_nav(wf.app.shell.Nav.Archive)
+        return
+    }
+    if key == "agents" {
+        app.show_nav(wf.app.shell.Nav.Agents)
+        return
+    }
+    if key == "automations" {
+        app.show_nav(wf.app.shell.Nav.Chats)
+        let screens = app.screens.clone()
+        screens.open(wf.app.screens.ScreenKind.Automations)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "autoreply" {
+        app.show_nav(wf.app.shell.Nav.Chats)
+        let screens = app.screens.clone()
+        screens.open(wf.app.screens.ScreenKind.Autoreply)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "command-palette" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let screens = app.screens.clone()
+        screens.palette.open = true
+        screens.palette.query = "".clone()
+        screens.palette.selected_index = 0u64
+        screens.open(wf.app.screens.ScreenKind.CommandPalette)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "quick-ask" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let agents: Vec<wf.app.quick_ask.AskAgent> = []
+        agents.push(wf.app.quick_ask.AskAgent { id: "codex".clone(), name: "Codex".clone() })
+        agents.push(wf.app.quick_ask.AskAgent { id: "claude-code".clone(), name: "Claude Code".clone() })
+        let screens = app.screens.clone()
+        screens.open_quick_ask(CHAT_ID.clone(), agents)
+        screens.quick_ask.question = "Resumime los mensajes de hoy".clone()
+        screens.quick_ask.agent = Option<str>.Some("codex".clone())
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "shortcuts" || key == "shortcuts-help" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let screens = app.screens.clone()
+        screens.shortcuts.open = true
+        screens.open(wf.app.screens.ScreenKind.ShortcutsHelp)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "emoji" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let screens = app.screens.clone()
+        screens.open_emoji()
+        screens.emoji.recent = ["😀".clone(), "😂".clone(), "❤️".clone(), "👍".clone(), "🔥".clone(), "🎉".clone()]
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "dev-stats" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let screens = app.screens.clone()
+        screens.dev_stats.open = true
+        screens.open(wf.app.screens.ScreenKind.DevStats)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "message-menu" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        let _ = wf.app.overlay_host.open_message_menu(
+            mut app.overlays,
+            ctx,
+            CHAT_ID.clone(),
+            "ov-3".clone(),
+            560.0,
+            270.0,
+        )
+        app.sync_derived()
+        return
+    }
+    if key == "forward-picker" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        let ids: Vec<str> = ["ov-1".clone(), "ov-3".clone()]
+        let _ = wf.app.overlay_host.open_forward_picker(mut app.overlays, ctx, CHAT_ID.clone(), ids)
+        app.sync_derived()
+        return
+    }
+    if key == "poll-composer" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_poll_composer(mut app.overlays, app.catalog.clone(), 1.0)
+        match app.overlays.poll_composer.clone() {
+            .Some(poll) => {
+                let edited = poll.clone()
+                edited.form.question = "¿Qué llevamos al almuerzo del domingo?".clone()
+                edited.form.options = ["Empanadas".clone(), "Ensalada".clone(), "Postre".clone()]
+                app.overlays.poll_composer = Option<wf.app.message_actions.PollComposerState>.Some(edited)
+            },
+            .None => (),
+        }
+        app.sync_derived()
+        return
+    }
+    if key == "image-viewer" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        let _ = wf.app.overlay_host.open_image_viewer(mut app.overlays, ctx, CHAT_ID.clone(), "ov-4".clone())
+        app.sync_derived()
+        return
+    }
+    if key == "avatar-viewer" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let avatar = wf.protocol.ensure_fake_group_avatar(app.profile_dir.clone(), 0u64)
+        app.overlays.viewers.avatar_viewer = Option<wf.app.viewers.AvatarViewer>.Some(wf.app.viewers.AvatarViewer {
+            path: avatar
+            name: "Familia Bazán 🏡".clone()
+        })
+        app.sync_derived()
+        return
+    }
+    if key == "video-fullscreen" {
+        seed_media(mut app)
+        refresh_chat(mut app)
+        let path = wf.protocol.ensure_fake_video(app.profile_dir.clone())
+        let attachment = wf.protocol.AttachmentContent {
+            kind: "video".clone()
+            caption: "El viaje".clone()
+            mime_type: "video/mp4".clone()
+            file_name: "vacaciones.mp4".clone()
+            local_path: path
+            file_size: 40960u64
+            width: 1280u32
+            height: 720u32
+            duration_seconds: 12u32
+            downloadable: true
+        }
+        wf.app.overlay_host.open_video_fullscreen(
+            mut app.overlays,
+            CHAT_ID.clone(),
+            "med-1".clone(),
+            attachment,
+            true,
+            0.8,
+            false,
+        )
+        app.sync_derived()
+        return
+    }
+    if key == "reaction-details" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        let _ = wf.app.overlay_host.open_reaction_details(
+            mut app.overlays,
+            ctx,
+            CHAT_ID.clone(),
+            "ov-3".clone(),
+            "❤️".clone(),
+        )
+        app.sync_derived()
+        return
+    }
+    if key == "participant-menu" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        match app.store.message_by_id(CHAT_ID.clone(), "ov-3".clone()) {
+            .Some(message) => {
+                let _ = wf.app.overlay_host.open_participant_menu(
+                    mut app.overlays,
+                    ctx,
+                    CHAT_ID.clone(),
+                    message,
+                    700.0,
+                    260.0,
+                )
+            },
+            .None => (),
+        }
+        app.sync_derived()
+        return
+    }
+    if key == "create-group" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_create_group(mut app.overlays, app.catalog.clone())
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "confirm-logout" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_logout_confirm(mut app.overlays, app.catalog.clone())
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "confirm-delete" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ids: Vec<str> = ["ov-3".clone()]
+        wf.app.overlay_host.open_confirm_delete_message(mut app.overlays, ids, true, app.catalog.clone())
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "confirm-chat-action" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let ctx = app.overlay_context(1280.0, 800.0)
+        wf.app.overlay_host.open_confirm_delete_chat(mut app.overlays, ctx, CHAT_ID.clone(), true)
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "pin-dialog" || key == "pin-dialog-disable" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let mode = if key == "pin-dialog-disable" {
+            wf.app.overlays.PinDialogMode.Disable
+        } else {
+            wf.app.overlays.PinDialogMode.Enable
+        }
+        wf.app.overlay_host.open_pin_dialog(mut app.overlays, app.catalog.clone(), mode)
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "app-lock" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_app_lock(mut app.overlays, "demo-salt".clone(), "demo-hash".clone())
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "pairing" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_pairing_qr(
+            mut app.overlays,
+            app.catalog.clone(),
+            "2@whatfast-blood-demo-pairing-qr,demo,1".clone(),
+            app.now_ms + 60_000i64,
+        )
+        app.show_pairing = true
+        app.pairing_requested = true
+        modal_overlays(mut app)
+        app.sync_derived()
+        return
+    }
+    if key == "chat-menu" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let _ = wf.app.overlay_host.open_chat_menu(mut app.overlays, app.store, "chat-2".clone(), 260.0, 200.0)
+        app.sync_derived()
+        return
+    }
+    if key == "chat-context" || key == "chat-context-menu" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let _ = wf.app.overlay_host.open_chat_context_menu(mut app.overlays, app.store, "chat-2".clone(), 240.0, 210.0)
+        app.sync_derived()
+        return
+    }
+    if key == "chat-sound-menu" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let _ = wf.app.overlay_host.open_chat_sound_menu(mut app.overlays, app.store, "chat-2".clone(), 250.0, 230.0)
+        app.sync_derived()
+        return
+    }
+    if key == "call-incoming" || key == "call" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        wf.app.overlay_host.open_incoming_call(mut app.overlays, "chat-2".clone(), "call-demo".clone(), false)
+        let call = match app.overlays.calls.call.clone() {
+            .Some(c) => Option<wf.app.calls.CallState>.Some(c),
+            .None => Option<wf.app.calls.CallState>.None,
+        }
+        let screens = app.screens.clone()
+        screens.calls.call = call
+        screens.open(wf.app.screens.ScreenKind.Call)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    if key == "call-active" || key == "call-video" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let video = key == "call-video"
+        let call = wf.app.calls.CallState {
+            call_id: "call-demo".clone()
+            chat_id: "chat-2".clone()
+            phase: "active".clone()
+            incoming: false
+            video: video
+            muted: false
+        }
+        wf.app.overlay_host.open_call_card(mut app.overlays, call.clone())
+        let screens = app.screens.clone()
+        screens.calls.call = Option<wf.app.calls.CallState>.Some(call)
+        screens.open(wf.app.screens.ScreenKind.Call)
+        app.screens = screens
+        app.sync_derived()
+        return
+    }
+    app.apply_cli_screen(key)
+    app.sync_derived()
+}

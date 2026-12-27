@@ -3294,3 +3294,60 @@ test "shell: W3-S1b voice note actions and overlay video controls" {
         app.close()
     }
 }
+
+
+test "shell: link preview thumbnails materialize and enter the image list" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.profile_dir = "memprof".clone()
+        let url = "https://example.com/nota".clone()
+        let msg = wf.protocol.Message {
+            id: "lp1".clone()
+            chat_id: "chat-0".clone()
+            from_me: false
+            content: .Some(.Text(wf.protocol.TextContent {
+                text: "ver".clone()
+                link_preview: .Some(wf.protocol.LinkPreview {
+                    url: url.clone()
+                    title: "Ejemplo".clone()
+                    jpeg_thumbnail: [1u8, 2u8, 3u8]
+                })
+            }))
+        }
+        let path = wf.app.shell.link_preview_thumb_path(app.profile_dir.clone(), msg.id.clone(), url.clone())
+        let other = wf.app.shell.link_preview_thumb_path(app.profile_dir.clone(), msg.id.clone(), "https://example.com/otra".clone())
+        assert !path.is_empty()
+        assert path != other
+        assert path.ends_with(".jpg")
+        app.store.upsert_chat(wf.protocol.Chat { id: "chat-0".clone(), title: "G".clone() })
+        app.store.select_chat("chat-0".clone())
+        app.store.set_messages("chat-0".clone(), [msg.clone()])
+        let made = try {
+            std.sys.Fs.make_dir_all(app.profile_dir.clone())?
+            true
+        } catch {
+            _ => false
+        }
+        assert made
+        let paths = app.collect_image_paths()
+        let found = false
+        for i in 0..paths.len() {
+            if paths[i] == path { found = true }
+        }
+        assert found
+        let exists = try { std.sys.Fs.exists(path.clone())? } catch { _ => false }
+        assert exists
+        let read: Option<Vec<u8>> = try { Option<Vec<u8>>.Some(std.sys.Fs.read(path.clone())?) } catch { _ => Option<Vec<u8>>.None }
+        match read {
+            .Some(bytes) => {
+                assert bytes.len() == 3u64
+                assert bytes[0u64] == 1u8
+                assert bytes[2u64] == 3u8
+            },
+            .None => assert false,
+        }
+        let ids = app.message_image_ids([msg])
+        assert ids.lookup_str("lp1#link").is_none()
+        app.close()
+    }
+}

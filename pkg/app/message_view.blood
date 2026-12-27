@@ -9,8 +9,9 @@ namespace wf.app.message_view
 // `wf.app.theme.Palette`.
 //
 // El dibujo usa ui 0.0.23: no hay texto enriquecido inline (cada tramo con
-// formato es un nodo de texto), ni posicion absoluta para la colita de la
-// burbuja. Ver el reporte de la tarea.
+// formato es un nodo de texto) ni posicion absoluta. La colita de la burbuja
+// se aproxima con un triangulo de canvas contiguo a la esquina aguda
+// (BUBBLE_TAIL_SIZE), del mismo color de la burbuja. Ver el reporte.
 
 // ---------------------------------------------------------------------------
 // Constantes (1:1 con el oraculo cuando existen)
@@ -21,6 +22,13 @@ pub const MAX_BUBBLE_WIDTH: f32 = 520.0
 
 /// El radio de las esquinas de la burbuja.
 pub const BUBBLE_RADIUS: f32 = 12.0
+
+/// El tamano de la colita de la burbuja (oraculo: BUBBLE_TAIL_SIZE = 14).
+pub const BUBBLE_TAIL_SIZE: f32 = 14.0
+
+/// El desfase de la colita respecto de la esquina (oraculo: -6; en ui 0.0.23
+/// se dibuja contigua a la esquina, sin posicion absoluta).
+pub const BUBBLE_TAIL_OFFSET: f32 = -6.0
 
 /// La esquina aguda de la primera burbuja de un bloque del mismo remitente.
 pub const BUBBLE_CLUSTER_CORNER: f32 = 2.0
@@ -105,7 +113,14 @@ pub struct BubbleCtx {
     pub starts_cluster: bool = true
     pub status_reply: bool = false
     pub image_id: ui.ImageId = ui.ImageId.none()
+    /// Miniatura ya decodificada del link preview (bytes JPEG materializados
+    /// por el shell a un archivo de perfil).
+    pub link_image_id: ui.ImageId = ui.ImageId.none()
     pub mention_names: Vec<str> = []
+    /// Participantes del grupo abierto para resolver menciones @id.
+    pub participants: Option<Vec<wf.protocol.ChatParticipant>> = .None
+    /// Chats del store para resolver menciones a un chat por su id.
+    pub chats: Vec<wf.protocol.Chat> = []
     pub max_width: f32 = MAX_BUBBLE_WIDTH
 }
 
@@ -133,6 +148,284 @@ pub fn mention_options(ctx: BubbleCtx) -> Option<Vec<str>> {
     } else {
         .Some(ctx.mention_names.clone())
     }
+}
+
+// ---------------------------------------------------------------------------
+// Menciones reales (port de resolve_mention / message_html_with_mentions)
+// ---------------------------------------------------------------------------
+// En el oraculo (render/mod.rs:2240-2395) el texto enlazado resuelve cada
+// token @id a un nombre: primero contra los participantes del grupo (por id
+// de usuario o telefono) y si no contra los chats (por id de usuario). Las
+// menciones de WhatsApp viajan como @<jid> en el texto y la lista de jids en
+// mention_texts; aca se reescriben a @<Nombre> y esos nombres se pasan al
+// parser para pintarlos con el color de mencion.
+
+/// Las partes de una mencion resuelta.
+pub struct MentionParts {
+    pub prefix: str = ""
+    pub name: str = ""
+    pub suffix: str = ""
+}
+
+/// Texto con las menciones resueltas y los nombres que el parser debe marcar.
+pub struct ResolvedMentions {
+    pub text: str = ""
+    pub names: Vec<str> = []
+}
+
+priv fn find_opt_message(haystack: str, needle: str) -> Option<u64> {
+    let found = try {
+        haystack.find(needle)?
+    } catch {
+        std.NotFound { .. } => return Option<u64>.None,
+    }
+    Option<u64>.Some(found)
+}
+
+priv fn mention_clean_phone(raw: str) -> str {
+    let a = std.text.replace(raw, "+", "")
+    let b = std.text.replace(a, " ", "")
+    std.text.replace(b, "-", "")
+}
+
+priv fn mention_jid_user(jid: str) -> str {
+    let parts = jid.split("@")
+    if parts.len() == 0u64 {
+        return ""
+    }
+    let first = parts[0u64].clone()
+    let colon = first.split(":")
+    if colon.len() == 0u64 {
+        ""
+    } else {
+        colon[0u64].clone()
+    }
+}
+
+/// Resuelve el token `@id` a (prefijo, nombre, sufijo).
+pub fn resolve_mention(
+    token: str,
+    participants: Option<Vec<wf.protocol.ChatParticipant>>,
+    chats: Vec<wf.protocol.Chat>,
+) -> Option<MentionParts> {
+    let at_offset = match find_opt_message(token.clone(), "@".clone()) {
+        Option.Some(value) => value,
+        Option.None => return Option<MentionParts>.None,
+    }
+    let prefix = token[0u64..at_offset].clone()
+    let rest = token[at_offset + 1u64..token.len()].clone()
+    if rest.is_empty() {
+        return Option<MentionParts>.None
+    }
+    let id_len: u64 = 0u64
+    let cursor: u64 = 0u64
+    while cursor < rest.len() {
+        let decoded = std.text.decode_char(rest.clone(), cursor)
+        let ch = decoded.c
+        if !std.text.is_alphanumeric(ch) && ch != '-' && ch != '_' {
+            break
+        }
+        id_len += decoded.len
+        cursor += decoded.len
+    }
+    if id_len == 0u64 {
+        return Option<MentionParts>.None
+    }
+    let candidate_id = rest[0u64..id_len].clone()
+    let suffix = rest[id_len..rest.len()].clone()
+
+    let matched_name: Option<str> = match participants {
+        Option.Some(members) => {
+            let found: Option<str> = Option<str>.None
+            for i in 0..members.len() {
+                let member = members[i].clone()
+                let member_id = mention_jid_user(member.participant_id.clone())
+                let phone = mention_clean_phone(member.phone_number.clone())
+                let id_matches = !member_id.is_empty() && member_id == candidate_id
+                let phone_matches = !phone.is_empty()
+                    && (phone == candidate_id || candidate_id.ends_with(phone))
+                if id_matches || phone_matches {
+                    let name = member.display_name.trim().clone()
+                    if !name.is_empty() {
+                        found = Option<str>.Some(name)
+                    } else if !member.phone_number.trim().is_empty() {
+                        found = Option<str>.Some(member.phone_number.trim().clone())
+                    } else {
+                        found = Option<str>.Some(member_id.clone())
+                    }
+                    break
+                }
+            }
+            found
+        },
+        Option.None => Option<str>.None,
+    }
+
+    let final_name: Option<str> = match matched_name {
+        Option.Some(name) => Option<str>.Some(name),
+        Option.None => {
+            let found: Option<str> = Option<str>.None
+            for i in 0..chats.len() {
+                let chat = chats[i].clone()
+                let chat_id = mention_jid_user(chat.id)
+                if !chat_id.is_empty() && chat_id == candidate_id && !chat.title.trim().is_empty() {
+                    found = Option<str>.Some(chat.title.trim().clone())
+                    break
+                }
+            }
+            found
+        },
+    }
+
+    match final_name {
+        Option.Some(name) => Option<MentionParts>.Some(MentionParts {
+            prefix: prefix.clone()
+            name: name.clone()
+            suffix: suffix
+        }),
+        Option.None => Option<MentionParts>.None,
+    }
+}
+
+/// Reescribe los tokens @id del texto a @Nombre usando participantes y chats,
+/// y devuelve el texto junto con la lista de nombres para el parser.
+pub fn resolve_text_mentions(
+    text: str,
+    participants: Option<Vec<wf.protocol.ChatParticipant>>,
+    chats: Vec<wf.protocol.Chat>,
+    mention_names: Vec<str>,
+) -> ResolvedMentions {
+    let out = ""
+    let names: Vec<str> = []
+    for raw in mention_names {
+        let trimmed = raw.trim().clone()
+        let stripped = if trimmed.starts_with("@") {
+            trimmed[1u64..trimmed.len()].clone()
+        } else {
+            trimmed.clone()
+        }
+        if !stripped.is_empty() && !mention_name_has(names.clone(), stripped.clone()) {
+            names.push(stripped)
+        }
+    }
+    let normalized = std.text.replace(text.clone(), "\r\n", "\n")
+    let clean = std.text.replace(normalized, "\r", "\n")
+    let lines = clean.split("\n")
+    for line_index in 0..lines.len() {
+        if line_index > 0u64 {
+            out.push("\n")
+        }
+        let tokens = lines[line_index].clone().split(" ")
+        for token_index in 0..tokens.len() {
+            if token_index > 0u64 {
+                out.push(" ")
+            }
+            let token = tokens[token_index].clone()
+            match resolve_mention(token.clone(), participants.clone(), chats.clone()) {
+                Option.Some(mention) => {
+                    out.push(mention.prefix)
+                    out.push("@")
+                    out.push(mention.name.clone())
+                    out.push(mention.suffix)
+                    if !mention.name.is_empty() && !mention_name_has(names.clone(), mention.name.clone()) {
+                        names.push(mention.name)
+                    }
+                },
+                Option.None => out.push(token),
+            }
+        }
+    }
+    ResolvedMentions { text: out, names: names }
+}
+
+priv fn mention_name_has(items: Vec<str>, value: str) -> bool {
+    for i in 0..items.len() {
+        if items[i] == value {
+            return true
+        }
+    }
+    false
+}
+
+/// Resuelve las menciones de una burbuja con su contexto.
+pub fn resolve_bubble_mentions(text: str, ctx: BubbleCtx) -> ResolvedMentions {
+    resolve_text_mentions(
+        text,
+        ctx.participants.clone(),
+        ctx.chats.clone(),
+        ctx.mention_names.clone(),
+    )
+}
+
+/// Opciones del parser derivadas de las menciones resueltas.
+pub fn resolved_mention_options(resolved: ResolvedMentions) -> Option<Vec<str>> {
+    if resolved.names.is_empty() {
+        Option<Vec<str>>.None
+    } else {
+        Option<Vec<str>>.Some(resolved.names.clone())
+    }
+}
+
+/// Escapa el texto de un mensaje para el HTML de la vista de texto.
+pub fn mention_escape_html(text: str) -> str {
+    let escaped = std.text.replace(text, "&", "&amp;")
+    escaped = std.text.replace(escaped, "<", "&lt;")
+    escaped = std.text.replace(escaped, ">", "&gt;")
+    escaped = std.text.replace(escaped, "\"", "&quot;")
+    std.text.replace(escaped, "'", "&#39;")
+}
+
+/// El HTML del texto de un mensaje con enlaces y menciones resueltas (port
+/// de message_html_with_mentions). ui 0.0.23 no tiene vista HTML: la
+/// resolucion visible se aplica en resolve_text_mentions; esta funcion
+/// conserva la paridad de la transformacion para pruebas y usos futuros.
+pub fn message_html_with_mentions(
+    text: str,
+    participants: Option<Vec<wf.protocol.ChatParticipant>>,
+    chats: Vec<wf.protocol.Chat>,
+) -> str {
+    let html = ""
+    let lf = std.text.replace(text, "\r\n", "\n")
+    let normalized = std.text.replace(lf, "\r", "\n")
+    for raw_line in normalized.split("\n") {
+        let line = std.text.replace(raw_line, "\t", "    ")
+        html.push("<div><pre>")
+        if line.trim().is_empty() {
+            html.push("&#8203;")
+            html.push(mention_escape_html(line))
+        } else {
+            let tokens = line.split(" ")
+            for token_index in 0..tokens.len() {
+                if token_index > 0u64 {
+                    html.push(" ")
+                }
+                let token = tokens[token_index].clone()
+                match wf.app.text.split_url_token(token.clone()) {
+                    Option.Some(parts) => {
+                        html.push(mention_escape_html(parts.0))
+                        html.push("<a href=\"")
+                        html.push(mention_escape_html(parts.1))
+                        html.push("\">")
+                        html.push(mention_escape_html(parts.1))
+                        html.push("</a>")
+                        html.push(mention_escape_html(parts.2))
+                    },
+                    Option.None => match resolve_mention(token, participants.clone(), chats.clone()) {
+                        Option.Some(mention) => {
+                            html.push(mention_escape_html(mention.prefix))
+                            html.push("<a href=\"#\">@")
+                            html.push(mention_escape_html(mention.name))
+                            html.push("</a>")
+                            html.push(mention_escape_html(mention.suffix))
+                        },
+                        Option.None => html.push(mention_escape_html(token)),
+                    },
+                }
+            }
+        }
+        html.push("</pre></div>")
+    }
+    html
 }
 
 // ---------------------------------------------------------------------------
@@ -320,7 +613,9 @@ pub fn use_document(text: str, ctx: BubbleCtx) -> bool {
     if !ctx.rich_documents || !is_multiline_text(text) {
         return false
     }
-    wf.app.document.parts(text, mention_options(ctx)).is_some()
+    let resolved = resolve_bubble_mentions(text, ctx)
+    let opts = resolved_mention_options(resolved.clone())
+    wf.app.document.parts(resolved.text, opts).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,6 +1300,36 @@ pub fn bubble_aux_reply<Msg>(
     }
 }
 
+/// Dibuja la colita triangular de la burbuja en un canvas contiguo a su
+/// esquina (own = derecha, entrante = izquierda). Port de bubble_tail.
+pub fn bubble_tail_canvas<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    side: f32,
+    color: ui.Color,
+    from_me: bool,
+) {
+    v.canvas_static(key, ui.Size { w: side, h: side }, |mut c| {
+        if from_me {
+            c.tri_solid(
+                ui.canvas.Pt.new(0.0, 0.0),
+                ui.canvas.Pt.new(side, 0.0),
+                ui.canvas.Pt.new(0.0, side),
+                color,
+                0u32,
+            )
+        } else {
+            c.tri_solid(
+                ui.canvas.Pt.new(0.0, 0.0),
+                ui.canvas.Pt.new(side, 0.0),
+                ui.canvas.Pt.new(side, side),
+                color,
+                0u32,
+            )
+        }
+    })
+}
+
 /// Dibuja la burbuja completa de un mensaje sin interacciones.
 pub fn bubble<Msg>(mut v: ui.View<Msg>, key: str, m: wf.protocol.Message, ctx: BubbleCtx) {
     bubble_with(mut v, key, m, ctx, { _hit => Option<Msg>.None })
@@ -1025,8 +1350,17 @@ pub fn bubble_with<Msg>(
 ) {
     let own = m.from_me
     let justify = if own { ui.Justify.End } else { ui.Justify.Start }
-    v.row(key.clone(), ui.Box { w: .Fill, h: .Hug, justify: justify }, { mut v =>
+    let tail_side = BUBBLE_TAIL_SIZE * effective_scale(ctx)
+    let tail_bg = if own { ctx.pal.bubble_out_bg } else { ctx.pal.bubble_in_bg }
+    let show_tail = !is_sticker(m.clone()) && ctx.starts_cluster
+    v.row(key.clone(), ui.Box { w: .Fill, h: .Hug, justify: justify, align: .Start }, { mut v =>
+        if show_tail && !own {
+            bubble_tail_canvas(mut v, "${key}-b-tail", tail_side, tail_bg, false)
+        }
         bubble_surface(mut v, "${key}-b", m.clone(), ctx, on_hit)
+        if show_tail && own {
+            bubble_tail_canvas(mut v, "${key}-b-tail", tail_side, tail_bg, true)
+        }
     })
 }
 
@@ -1117,8 +1451,10 @@ priv fn bubble_surface<Msg>(
             if m.revoked {
                 let deleted_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, pal.fg_muted))
                 v.text("${key}-deleted", text.clone(), deleted_st)
-            } else if use_document(text.clone(), ctx) {
-                match wf.app.document.parts(text.clone(), mention_options(ctx)) {
+            } else if use_document(text.clone(), ctx.clone()) {
+                let resolved = resolve_bubble_mentions(text.clone(), ctx.clone())
+                let opts = resolved_mention_options(resolved.clone())
+                match wf.app.document.parts(resolved.text, opts) {
                     .Some(parts) => {
                         let doc_style = wf.app.document.DocumentStyle {
                             scale: scale
@@ -1389,6 +1725,14 @@ priv fn link_preview_block<Msg>(
         gap: 3.0 * scale
         style: card_st
     }, { mut v =>
+        if !ctx.link_image_id.is_none() {
+            v.row("${key}-thumb-wrap", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: 150.0 * scale }
+            }, { mut v =>
+                v.image("${key}-thumb", ui.Size { w: max_w - 20.0 * scale, h: 150.0 * scale }, ctx.link_image_id)
+            })
+        }
         v.text("${key}-title", title.clone(), title_st)
         if !description.is_empty() {
             v.text("${key}-desc", description.clone(), desc_st)
@@ -1896,7 +2240,9 @@ priv fn draw_formatted<Msg>(
     ctx: BubbleCtx,
     fg: ui.Color,
 ) {
-    let lines = format_lines(text, mention_options(ctx))
+    let resolved = resolve_bubble_mentions(text, ctx.clone())
+    let opts = resolved_mention_options(resolved.clone())
+    let lines = format_lines(resolved.text, opts)
     let scale = effective_scale(ctx)
     v.col("${key}-fmt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 * scale }, { mut v =>
         for i in 0..lines.len() {
@@ -2000,7 +2346,7 @@ priv fn draw_runs<Msg>(
         v.text("${key}-t", run.text.clone(), st)
         return
     }
-    v.row("${key}-r", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 0.0 }, { mut v =>
+    v.row("${key}-r", ui.Box { w: .Fill, h: .Hug, justify: .Start, align: .Start, gap: 0.0 }, { mut v =>
         for j in 0..runs.len() {
             let run = runs[j].clone()
             if run.text.is_empty() {

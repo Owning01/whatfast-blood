@@ -188,6 +188,12 @@ pub struct App {
     pub image_releases: u64 = 0u64
     pub image_decodes: u64 = 0u64
     pub image_failures: u64 = 0u64
+    /// Chats cuyo avatar ya se pidio al backend (GetChatAvatar).
+    pub avatar_attempted: Set<str> = Set.new()
+    /// Participantes cuyo avatar ya se pidio (GetParticipantAvatar).
+    pub participant_avatar_attempted: Set<str> = Set.new()
+    /// Ruta local del avatar de cada participante, por participant_id.
+    pub participant_avatars: Map<str, str> = Map.new()
     /// Hay imagenes referenciadas esperando turno de decodificacion/subida.
     pub image_pending: bool = false
     pub statuses_loaded: bool = false
@@ -520,6 +526,148 @@ priv fn App.fake_envs(
     out
 }
 
+/// Sends one request through the fake backend, assigning the next id.
+pub fn App.fake_request(
+    mut app: App,
+    request: wf.protocol.RpcRequest_Request,
+) -> Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
+    let id = app.next_request_id
+    app.next_request_id = id + 1u64
+    app.fake_envs(id, request)
+}
+
+priv fn add_participant_id(mut seen: Map<str, bool>, mut out: Vec<str>, raw: str) {
+    let id = raw.trim().clone()
+    if id.is_empty() || id == "me@s.whatsapp.net" || seen.lookup_str(id.clone()).is_some() {
+        return
+    }
+    seen.insert(id.clone(), true)
+    out.push(id)
+}
+
+/// Ids de remitentes y participantes del chat abierto cuyos avatares se pueden pedir.
+priv fn App.selected_participant_ids(app: App, selected: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    if selected.is_empty() {
+        return out
+    }
+    let messages = app.store.messages_for(selected)
+    for i in 0..messages.len() {
+        let message = messages[i].clone()
+        if !message.from_me {
+            add_participant_id(mut seen, mut out, message.sender_id.clone())
+        }
+        for ri in 0..message.reactions.len() {
+            let reaction = message.reactions[ri].clone()
+            if !reaction.from_me {
+                add_participant_id(mut seen, mut out, reaction.sender_id.clone())
+            }
+        }
+    }
+    match app.store.group_info_by_chat.lookup_str(selected) {
+        .Some(info) => {
+            for pi in 0..info.participants.len() {
+                let participant = info.participants[pi].clone()
+                if !participant.is_me {
+                    add_participant_id(mut seen, mut out, participant.participant_id.clone())
+                }
+            }
+        },
+        .None => (),
+    }
+    out
+}
+
+/// Pide una vez los avatares de los chats visibles y del chat abierto
+/// (GetChatAvatar / GetParticipantAvatar) y guarda las rutas resultantes.
+pub fn App.ensure_avatars(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    let selected = match app.store.selected_chat_id.clone() {
+        .Some(id) => id
+        .None => "".clone(),
+    }
+    let chat_ids: Vec<str> = []
+    let limit: u64 = if app.real_mode { 16u64 } else { 20u64 }
+    for i in 0..app.store.chats.len() {
+        let chat = app.store.chats[i].clone()
+        if chat.id.is_empty() {
+            continue
+        }
+        if i >= limit && chat.id != selected {
+            continue
+        }
+        if app.avatar_attempted.contains(chat.id.clone()) {
+            continue
+        }
+        chat_ids.push(chat.id)
+    }
+    let participant_ids = app.selected_participant_ids(selected.clone())
+    if app.real_mode {
+        for i in 0..chat_ids.len() {
+            let _ = app.avatar_attempted.insert(chat_ids[i].clone())
+        }
+        for i in 0..participant_ids.len() {
+            let _ = app.participant_avatar_attempted.insert(participant_ids[i].clone())
+        }
+        if chat_ids.is_empty() && participant_ids.is_empty() {
+            return
+        }
+        match move app.backend {
+            .Real(client) => {
+                for i in 0..chat_ids.len() {
+                    let _ = client.request_get_chat_avatar(chat_ids[i].clone())
+                }
+                for i in 0..participant_ids.len() {
+                    let _ = client.request_get_participant_avatar(participant_ids[i].clone())
+                }
+                app.backend = .Real(client)
+            },
+            .Fake(fake) => {
+                app.backend = .Fake(fake)
+            },
+        }
+        return
+    }
+    for i in 0..chat_ids.len() {
+        let cid = chat_ids[i].clone()
+        let _ = app.avatar_attempted.insert(cid.clone())
+        let envs = app.fake_request(wf.protocol.RpcRequest_Request.GetChatAvatar(wf.protocol.GetChatAvatarRequest {
+            chat_id: cid.clone()
+        }))
+        for j in 0..envs.len() {
+            let env = envs[j].clone()
+            match env.body {
+                .Some(.Response(response)) => match response.result.clone() {
+                    .Some(.GetChatAvatar(avatar)) => {
+                        app.store.set_chat_avatar(cid.clone(), avatar.avatar_path)
+                    },
+                    _ => (),
+                },
+                _ => (),
+            }
+        }
+    }
+    for i in 0..participant_ids.len() {
+        let pid = participant_ids[i].clone()
+        let _ = app.participant_avatar_attempted.insert(pid.clone())
+        let envs = app.fake_request(wf.protocol.RpcRequest_Request.GetParticipantAvatar(wf.protocol.GetParticipantAvatarRequest {
+            participant_id: pid.clone()
+        }))
+        for j in 0..envs.len() {
+            let env = envs[j].clone()
+            match env.body {
+                .Some(.Response(response)) => match response.result.clone() {
+                    .Some(.GetParticipantAvatar(avatar)) => {
+                        app.participant_avatars.insert(pid.clone(), avatar.avatar_path)
+                    },
+                    _ => (),
+                },
+                _ => (),
+            }
+        }
+    }
+}
+
 /// Applies the initial view requested by `--screen <name>` / `--settings`
 /// without altering interactive defaults when `screen` is empty or `"chats"`.
 pub fn App.apply_cli_screen(mut app: App, screen: str) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
@@ -704,6 +852,17 @@ pub fn App.sync_derived(mut app: App) {
     app.screens.statuses.muted_senders = settings.muted_status_senders.clone()
     app.screens.statuses.gallery = settings.statuses_gallery
     app.screens.newsletters.now_ms = app.now_ms
+    // Participantes del grupo abierto (GetChatInfo) para resolver menciones
+    // @id y el subtitulo del encabezado.
+    let selected_group: Vec<wf.protocol.ChatParticipant> = []
+    match app.store.selected_chat_id.clone() {
+        .Some(selected_id) => match app.store.group_info_by_chat.lookup_str(selected_id) {
+            .Some(info) => selected_group = info.participants.clone(),
+            .None => (),
+        },
+        .None => (),
+    }
+    app.conversation.group_participants = selected_group
     let members = app.members.clone()
     members.set_open(app.conversation.member_panel_open)
     app.members = members
@@ -752,6 +911,36 @@ pub fn App.sync_derived(mut app: App) {
     mini.video = app.video.clone()
     app.mini_player = mini
     app.mirror_overlays()
+    app.refresh_chat_info_media_images()
+}
+
+/// Enlaza las miniaturas ya cargadas de ListChatMedia con el estado de
+/// ChatInfo (ruta -> ImageId) para que la pestana Media dibuje fotos reales.
+pub fn App.refresh_chat_info_media_images(mut app: App) {
+    let panel = app.chat_info.clone()
+    match panel.state.clone() {
+        .Some(info_state) => {
+            let map: Map<str, ui.ImageId> = Map.new()
+            for i in 0..info_state.media_items.len() {
+                let item = info_state.media_items[i].clone()
+                match wf.app.chat_info.media_thumb_path(item) {
+                    .Some(path) => match app.image_ids.lookup_str(path.clone()) {
+                        .Some(id) => if !id.is_none() {
+                            map.insert(path, id)
+                        },
+                        .None => (),
+                    },
+                    .None => (),
+                }
+            }
+            let updated = info_state.clone()
+            updated.media_images = map
+            let next_panel = panel.clone()
+            next_panel.state = Option<wf.app.chat_info.ChatInfoState>.Some(updated)
+            app.chat_info = next_panel
+        },
+        .None => (),
+    }
 }
 
 /// Handshake plus the first page of chats from the backend, then selects the
@@ -833,6 +1022,8 @@ priv fn pending_tag(pending: wf.app.rpc.PendingRequest) -> u8 {
         .NewsletterMessages { .. } => 15u8,
         .SubscribeNewsletter => 16u8,
         .Shutdown => 17u8,
+        .Avatar { .. } => 18u8,
+        .ParticipantAvatar { .. } => 19u8,
         _ => 0u8,
     }
 }
@@ -877,6 +1068,14 @@ priv fn pending_matches(expected: wf.app.rpc.PendingRequest, got: wf.app.rpc.Pen
         },
         .MarkRead { chat_id, .. } => match got.clone() {
             .MarkRead { chat_id: other, .. } => other == chat_id,
+            _ => false,
+        },
+        .Avatar { chat_id } => match got.clone() {
+            .Avatar { chat_id: other } => other == chat_id,
+            _ => false,
+        },
+        .ParticipantAvatar { participant_id } => match got.clone() {
+            .ParticipantAvatar { participant_id: other } => other == participant_id,
             _ => false,
         },
         _ => pending_tag(expected) == pending_tag(got),
@@ -1522,6 +1721,22 @@ priv fn App.apply_real_response(
                         },
                         .None => (),
                     }
+                },
+                _ => (),
+            }
+        },
+        .Avatar { chat_id } => {
+            match response.result.clone() {
+                .Some(.GetChatAvatar(avatar)) => {
+                    app.store.set_chat_avatar(chat_id.clone(), avatar.avatar_path)
+                },
+                _ => (),
+            }
+        },
+        .ParticipantAvatar { participant_id } => {
+            match response.result.clone() {
+                .Some(.GetParticipantAvatar(avatar)) => {
+                    app.participant_avatars.insert(participant_id.clone(), avatar.avatar_path)
                 },
                 _ => (),
             }
@@ -3047,6 +3262,42 @@ priv fn collect_zap_paths(
     }
 }
 
+/// Ruta en disco donde el shell materializa la miniatura JPEG de un link
+/// preview (ui 0.0.23 solo carga imagenes desde archivos).
+pub fn link_preview_thumb_path(profile_dir: str, message_id: str, url: str) -> str {
+    let key = wf.app.image_cache.path_key("${message_id}|${url}")
+    wf.model.join_path(profile_dir, "link-${key}.jpg")
+}
+
+/// Escribe la miniatura del link preview (si falta) y agrega su ruta a la
+/// lista de imagenes a cargar.
+priv fn collect_link_thumb_path(
+    profile_dir: str,
+    mut seen: Map<str, bool>,
+    mut out: Vec<str>,
+    message: wf.protocol.Message,
+) needs { std.sys.Fs } {
+    let preview = match message.content.clone() {
+        .Some(.Text(text)) => match text.link_preview.clone() {
+            .Some(value) => value,
+            .None => return,
+        },
+        _ => return,
+    }
+    if preview.jpeg_thumbnail.is_empty() {
+        return
+    }
+    let path = link_preview_thumb_path(profile_dir, message.id.clone(), preview.url.clone())
+    if !image_file_exists(path.clone()) {
+        try {
+            let _ = std.sys.Fs.write(path.clone(), preview.jpeg_thumbnail.clone())?
+        } catch {
+            _ => return,
+        }
+    }
+    add_image_path(mut seen, mut out, path)
+}
+
 /// Todas las rutas de imagen que la interfaz actual puede dibujar, en orden y
 /// sin duplicados: avatares de chats, fotos del hilo, stickers, GIFs, fondo,
 /// estados, canales y las capas de visores/zaps/reacciones.
@@ -3056,6 +3307,9 @@ pub fn App.collect_image_paths(app: App) -> Vec<str> needs { std.sys.Fs } {
     for i in 0..app.store.chats.len() {
         let chat = app.store.chats[i].clone()
         add_image_path(mut seen, mut out, chat.avatar_path)
+    }
+    for pair in app.participant_avatars.entries() {
+        add_image_path(mut seen, mut out, pair.1.clone())
     }
     let selected = match app.store.selected_chat_id.clone() {
         .Some(id) => id,
@@ -3068,6 +3322,19 @@ pub fn App.collect_image_paths(app: App) -> Vec<str> needs { std.sys.Fs } {
     }
     for i in 0..messages.len() {
         collect_message_paths_one(mut seen, mut out, messages[i])
+        collect_link_thumb_path(app.profile_dir.clone(), mut seen, mut out, messages[i])
+    }
+    // Miniaturas de la pestana Media de ChatInfo (ListChatMedia).
+    match app.chat_info.state.clone() {
+        .Some(info_state) => {
+            for i in 0..info_state.media_items.len() {
+                match wf.app.chat_info.media_thumb_path(info_state.media_items[i].clone()) {
+                    .Some(path) => add_image_path(mut seen, mut out, path),
+                    .None => (),
+                }
+            }
+        },
+        .None => (),
     }
     for pi in 0..app.conversation.sticker_packs.len() {
         let pack = app.conversation.sticker_packs[pi].clone()
@@ -3164,15 +3431,31 @@ pub fn App.message_image_ids(app: App, messages: Vec<wf.protocol.Message>) -> Ma
     let out: Map<str, ui.ImageId> = Map.new()
     for i in 0..messages.len() {
         let message = messages[i].clone()
-        let path = message_image_path(message)
-        if path.is_empty() {
-            continue
+        let path = message_image_path(message.clone())
+        if !path.is_empty() {
+            match app.image_ids.lookup_str(path) {
+                .Some(id) => if !id.is_none() {
+                    out.insert(message.id.clone(), id)
+                },
+                .None => (),
+            }
         }
-        match app.image_ids.lookup_str(path) {
-            .Some(id) => if !id.is_none() {
-                out.insert(message.id, id)
+        // Miniatura del link preview: clave "<message.id>#link".
+        let preview_url = match message.content.clone() {
+            .Some(.Text(text)) => match text.link_preview.clone() {
+                .Some(preview) => if preview.jpeg_thumbnail.is_empty() { "" } else { preview.url.clone() },
+                .None => "",
             },
-            .None => (),
+            _ => "",
+        }
+        if !preview_url.is_empty() {
+            let thumb_path = link_preview_thumb_path(app.profile_dir.clone(), message.id.clone(), preview_url)
+            match app.image_ids.lookup_str(thumb_path) {
+                .Some(id) => if !id.is_none() {
+                    out.insert("${message.id}#link", id)
+                },
+                .None => (),
+            }
         }
     }
     out
@@ -3239,6 +3522,17 @@ pub fn App.avatar_images(app: App) -> Map<str, ui.ImageId> {
             }
         }
     }
+    // Avatares pedidos por GetParticipantAvatar (clave participant_id).
+    for pair in app.participant_avatars.entries() {
+        let pid = pair.0.clone()
+        let path = pair.1.clone()
+        match app.image_ids.lookup_str(path) {
+            .Some(id) => if !id.is_none() {
+                out.insert(pid, id)
+            },
+            .None => (),
+        }
+    }
     // Participantes del grupo: su id puede venir del directorio y no coincidir
     // con el sender_id del mensaje; se enlaza por telefono cuando hace falta.
     match app.store.group_info_by_chat.lookup_str(selected) {
@@ -3249,7 +3543,11 @@ pub fn App.avatar_images(app: App) -> Map<str, ui.ImageId> {
                     continue
                 }
                 match out.lookup_str(participant.phone_number) {
-                    .Some(id) => out.insert(participant.participant_id, id),
+                    .Some(id) => out.insert(participant.participant_id.clone(), id),
+                    .None => (),
+                }
+                match out.lookup_str(participant.participant_id) {
+                    .Some(id) => out.insert(participant.phone_number, id),
                     .None => (),
                 }
             }
@@ -3587,9 +3885,10 @@ pub fn App.pump_images(mut app: App, mut sh: ui.Window, now_ms: u64) needs {
     app.drain_image_evictions(mut sh)
     app.image_pending = more
     app.prepare_image_maps()
+    app.refresh_chat_info_media_images()
 }
 
-priv fn App.overlay_context(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.OverlayHostCtx {
+pub fn App.overlay_context(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.OverlayHostCtx {
     let ctx = wf.app.overlay_host.OverlayHostCtx.new()
     ctx.store = app.store.clone()
     ctx.pal = active_palette(app)
@@ -8147,7 +8446,7 @@ priv fn App.paste_clipboard(mut app: App) needs {
     }
 }
 
-priv fn App.handle_chat_info_action(mut app: App, action: wf.app.chat_info.ChatInfoAction) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+pub fn App.handle_chat_info_action(mut app: App, action: wf.app.chat_info.ChatInfoAction) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     match action {
         .OpenRequests { chat_id, media_category, media_limit } => {
             app.rpc_chat_info(chat_id, media_category, media_limit)
@@ -9049,16 +9348,26 @@ pub fn bubble_ctx(
         _ => false,
     }
     let sender_name = sender_fallback(app, row.message)
+    let mention_participants: Option<Vec<wf.protocol.ChatParticipant>> = if is_group
+        && !app.conversation.group_participants.is_empty()
+    {
+        Option<Vec<wf.protocol.ChatParticipant>>.Some(app.conversation.group_participants.clone())
+    } else {
+        Option<Vec<wf.protocol.ChatParticipant>>.None
+    }
     wf.app.message_view.BubbleCtx {
         pal: pal
         catalog: app.catalog.clone()
         scale: scale
         is_group: is_group
         sender_name: sender_name
+        mention_names: row.message.mention_texts.clone()
         reply_author: row.reply_author.clone()
         reply_preview: row.reply_preview.clone()
         tz_offset_min: app.tz_offset_min
         starts_cluster: row.starts_cluster
+        participants: mention_participants
+        chats: app.store.chats.clone()
     }
 }
 
@@ -10062,6 +10371,43 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
             host_ctx,
             { m => Msg.Overlay { msg: m.clone() } },
         )
+        // Visor de estados como overlay raiz (render/mod.rs:1460-1473): se
+        // dibuja sobre todo el layout (riel, columna y panel) y la
+        // confirmacion de borrado queda encima del visor. Escape lo cierra
+        // desde ScreensState.handle_escape.
+        let status_viewer_open = app.screens.statuses.strip.viewer.is_some()
+        let status_confirm_open = app.screens.statuses.confirm_delete.is_some()
+        if status_viewer_open || status_confirm_open {
+            let status_state = app.screens.statuses.clone()
+            let status_ctx = app.screen_context()
+            v.scope(
+                "status-viewer-scope",
+                { move m => Msg.Screen {
+                    msg: wf.app.screens.ScreenMsg.Status { msg: move m }
+                } },
+                { mut child =>
+                    wf.app.statuses.draw_viewer_overlay(
+                        mut child,
+                        status_state.clone(),
+                        pal,
+                        scale,
+                        status_ctx.tz_offset_min,
+                        app.catalog,
+                        status_ctx.avatars,
+                        status_ctx.images,
+                        status_ctx.playback,
+                        status_ctx.now_ms,
+                    )
+                    wf.app.statuses.draw_confirm_delete_overlay(
+                        mut child,
+                        status_state,
+                        pal,
+                        scale,
+                        app.catalog,
+                    )
+                },
+            )
+        }
         // Toasts host on top of everything.
         draw_toasts(mut v, app, pal, scale)
     })
@@ -10241,19 +10587,10 @@ priv fn draw_chat_layout(
         .Some(kind) => inline_has_panel(kind)
         .None => false,
     }
-    let inline_panel_fixed = match inline_kind.clone() {
-        .Some(kind) => if kind == wf.app.screens.ScreenKind.Statuses {
-            300.0 * scale
-        } else {
-            0.0
-        },
-        .None => 0.0,
-    }
-    let conv_w = if inline_panel && inline_panel_fixed <= 0.0 {
-        std.f32.max((vw - rail_w - left_w) * 0.5, 240.0)
-    } else {
-        std.f32.max(vw - rail_w - left_w - dock_w - inline_panel_fixed, 240.0)
-    }
+    // Las vistas inline con panel (States, Channels, Newsletters y Agents)
+    // reemplazan la conversacion: el panel ocupa todo el ancho restante
+    // (sidebar.rs:159-204). Archive conserva la conversacion.
+    let conv_w = std.f32.max(vw - rail_w - left_w - dock_w, 240.0)
     let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
     let show_tabs = app.tabs.tabs.len() > 1u64
     let tabs_h = if show_tabs { 36.0 * scale } else { 0.0 }
@@ -10266,6 +10603,7 @@ priv fn draw_chat_layout(
         now_u64,
     )
     let bar_w = std.f32.max(conv_w - 32.0 * scale, 80.0)
+    if !inline_panel {
     v.col("conversation-column", ui.Box { w: .Fill, h: .Fill }, { mut v =>
         if show_tabs {
             v.col("tabs-host", ui.Box {
@@ -10338,6 +10676,7 @@ priv fn draw_chat_layout(
             }
         })
     })
+    }
     if inline_panel {
         let kind = match inline_kind.clone() {
             .Some(k) => k
@@ -10701,6 +11040,7 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         let now_ms = std.sys.Clock.now() / 1_000_000u64
+                        app.ensure_avatars()
                         app.pump_images(mut lw.sh, now_ms)
                         draw(app, mut lw.session.scene.draft)
                     }

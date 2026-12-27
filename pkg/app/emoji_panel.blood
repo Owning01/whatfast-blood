@@ -730,6 +730,10 @@ priv fn draw_cell(
         hover_bg: .Some(pal.bg_hover)
         radius: 8.0 * scale
     })
+    // ui 0.0.23 rasteriza los glifos en un atlas R8 monocromo (sin CBLC/CBDT
+    // ni COLR): la Noto Color Emoji registrada en FACE_USER + 1 no produce
+    // pixeles y aqui se usa la cara normal con el fallback simbolico de
+    // DirectWrite. Los emojis a color no se pueden dibujar todavia.
     let txt = v.style(wf.app.theme.text_style(glyph_size, pal.fg))
     let prefix = if item.recent { "recent" } else { "emoji" }
     let key = "${prefix}-${item.index}"

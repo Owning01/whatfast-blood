@@ -1251,26 +1251,110 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             }, { mut v =>
                 v.text("inline-statuses-empty-label", empty_label, muted_st)
             })
+        } else if statuses.gallery {
+            let tz = ctx.tz_offset_min
+            let now = ctx.now_ms
+            let avail_w = std.f32.max(width - 32.0 * scale, 64.0 * scale)
+            v.scope(
+                "inline-statuses-gallery-scope",
+                { move m => ScreenMsg.Status { msg: move m } },
+                { mut child =>
+                    wf.app.statuses.draw_gallery_in(
+                        mut child,
+                        statuses.clone(),
+                        ctx.avatars.clone(),
+                        ctx.images.clone(),
+                        pal,
+                        scale,
+                        tz,
+                        catalog.clone(),
+                        now,
+                        avail_w,
+                    )
+                },
+            )
         } else {
             let tz = ctx.tz_offset_min
             let now = ctx.now_ms
+            let avatars = ctx.avatars.clone()
             v.scroll("inline-statuses-list", ui.Box {
                 w: .Fill
                 h: .Fill
                 gap: 0.0
             }, { mut v =>
-                for i in 0..statuses.groups.len() {
-                    draw_inline_status_row(
-                        mut v,
-                        i,
-                        statuses.groups[i].clone(),
-                        statuses.strip.clone(),
-                        pal,
-                        scale,
-                        tz,
-                        now,
-                        catalog.clone(),
-                    )
+                // Fila "Mi estado" (status-my-status del oraculo).
+                v.col("inline-status-own", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    gap: 4.0 * scale
+                    pad: ui.Insets {
+                        left: 16.0 * scale
+                        top: 12.0 * scale
+                        right: 16.0 * scale
+                        bottom: 12.0 * scale
+                    }
+                }, { mut v =>
+                    v.row("inline-status-own-row", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        gap: 12.0 * scale
+                        align: .Center
+                    }, { mut v =>
+                        v.on_click(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto })
+                        let ring_st = v.style(ui.Style {
+                            bg: .Some(pal.bg_elevated)
+                            radius: 23.0 * scale
+                        })
+                        v.row("inline-status-own-ring", ui.Box {
+                            w: .Fixed { pt: 46.0 * scale }
+                            h: .Fixed { pt: 46.0 * scale }
+                            align: .Center
+                            justify: .Center
+                            style: ring_st
+                        }, { mut v =>
+                            wf.app.uix.icon_view(mut v, "ic", 22.0 * scale, .Users, pal.fg_muted, 1.6)
+                        })
+                        v.col("inline-status-own-text", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            gap: 2.0 * scale
+                        }, { mut v =>
+                            v.text("own-title", catalog.t("My status"), v.style(wf.app.theme.semi_style(15.0 * scale, pal.fg)))
+                            v.text("own-sub", catalog.t("Click to add a status update"), v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted)))
+                        })
+                    })
+                })
+                if !statuses.groups.is_empty() {
+                    let recent_st = v.style(ui.Style {
+                        font: ui.Font.aligned(11.5 * scale, ui.FACE_SEMIBOLD, .Left)
+                        color: .Some(pal.fg_muted)
+                    })
+                    v.row("inline-status-recent", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        pad: ui.Insets {
+                            left: 19.0 * scale
+                            top: 45.0 * scale
+                            right: 19.0 * scale
+                            bottom: 22.0 * scale
+                        }
+                    }, { mut v =>
+                        v.text("recent-label", catalog.t("RECENT"), recent_st)
+                    })
+                    for i in 0..statuses.groups.len() {
+                        draw_inline_status_row(
+                            mut v,
+                            i,
+                            statuses.groups[i].clone(),
+                            statuses.strip.clone(),
+                            avatars.clone(),
+                            pal,
+                            scale,
+                            tz,
+                            now,
+                            catalog.clone(),
+                        )
+                    }
                 }
             })
         }
@@ -1283,6 +1367,7 @@ priv fn draw_inline_status_row(
     index: u64,
     group: wf.protocol.StatusGroup,
     strip: wf.app.statuses.StatusStripState,
+    avatars: Map<str, ui.ImageId>,
     pal: wf.app.theme.Palette,
     scale: f32,
     tz: i32,
@@ -1313,29 +1398,33 @@ priv fn draw_inline_status_row(
         hover_bg: .Some(pal.bg_hover)
         radius: 8.0 * scale
     })
+    let mark = strip.seen.lookup_str(group.sender_id.clone())
+    let ring_segments = wf.app.statuses.status_segments(group.clone(), mark)
+    let avatar_img: ui.ImageId = match avatars.lookup_str(group.sender_id.clone()) {
+        .Some(id) => id,
+        .None => match avatars.lookup_str(group.sender_phone_number.clone()) {
+            .Some(id) => id,
+            .None => ui.ImageId.none(),
+        },
+    }
     v.row("inline-status-${index}", ui.Box {
         w: .Fill
         h: .Hug
         gap: 12.0 * scale
-        pad: ui.Insets.xy(16.0 * scale, 8.0 * scale)
+        pad: ui.Insets.xy(19.0 * scale, 13.0 * scale)
         align: .Center
         style: row_st
     }, { mut v =>
         v.on_click(open_msg)
-        let avatar_st = v.style(ui.Style {
-            bg: .Some(if unseen { pal.accent } else { pal.bg_elevated })
-            radius: 22.0 * scale
-        })
-        v.col("inline-status-avatar", ui.Box {
-            w: .Fixed { pt: 44.0 * scale }
-            h: .Fixed { pt: 44.0 * scale }
-            align: .Center
-            justify: .Center
-            style: avatar_st
-        }, { mut v =>
-            let initial = wf.app.statuses.avatar_label(label.clone())
-            v.text("inline-status-initial", initial, v.style(wf.app.theme.semi_style(14.0 * scale, if unseen { pal.bg_app } else { pal.fg })))
-        })
+        wf.app.statuses.status_avatar(
+            mut v,
+            "inline-status-avatar",
+            group.clone(),
+            ring_segments,
+            avatar_img,
+            46.0 * scale,
+            pal,
+        )
         v.col("inline-status-text", ui.Box {
             w: .Fill
             h: .Hug
@@ -1349,41 +1438,30 @@ priv fn draw_inline_status_row(
     })
 }
 
-/// Panel derecho de Statuses: el panel de compartir (w: 300*scale en
-/// statuses.draw). Se recorta al ancho del panel para que la lista no se
-/// cuele; el visor/confirmacion se dibujan como overlays del host.
+/// Panel derecho de Statuses: el panel de compartir ocupando todo el ancho
+/// restante (sidebar.rs:159-204; statuses.rs render_panel). El visor y la
+/// confirmacion se dibujan como overlays raiz en el shell.
 pub fn draw_inline_status_panel(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: ScreenContext) {
     let pal = ctx.pal
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
-    let panel_w = 300.0 * scale
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
     v.col("inline-statuses-panel-wrap", ui.Box {
-        w: .Fixed { pt: panel_w }
+        w: .Fill
         h: .Fill
         style: root_st
     }, { mut v =>
         let statuses = state.statuses.clone()
-        let avatars = ctx.avatars.clone()
-        let images = ctx.images.clone()
-        let playback = ctx.playback.clone()
-        let tz = ctx.tz_offset_min
-        let now = ctx.now_ms
         v.scope(
             "statuses-panel-scope",
             { move m => ScreenMsg.Status { msg: move m } },
             { mut child =>
-                wf.app.statuses.draw(
+                wf.app.statuses.draw_share_panel(
                     mut child,
                     statuses,
                     pal,
                     scale,
-                    tz,
                     catalog.clone(),
-                    avatars,
-                    images,
-                    playback,
-                    now,
                 )
             },
         )
@@ -1611,16 +1689,16 @@ pub fn draw_inline_agents(
             "agents-scope",
             { move m => ScreenMsg.Agents { msg: move m } },
             { mut child =>
-                wf.app.agents_panel.draw(mut child, panel, store, pal, scale, now, catalog.clone())
+                wf.app.agents_panel.draw_harness_list(mut child, panel, pal, scale, catalog.clone())
             },
         )
     })
 }
 
-/// Panel derecho de Agents: automations_panel, que el oraculo dibuja debajo
-/// de los borradores dentro del panel de agentes (agents_panel.rs:673-678).
-/// agents_panel no expone su pane por separado; el resto del panel se obtiene
-/// con draw_screen_agents (draw completo).
+/// Panel derecho de Agents: la ficha, permisos, auditoria y borradores
+/// (agents_panel.draw_pane) con automations_panel debajo, tal como el
+/// oraculo los anida dentro del mismo pane scrolleable (agents_panel.rs
+/// render_panel).
 pub fn draw_inline_agents_panel(
     mut v: ui.View<ScreenMsg>,
     state: ScreensState,
@@ -1638,17 +1716,49 @@ pub fn draw_inline_agents_panel(
         v.scroll("inline-agents-panel-scroll", ui.Box {
             w: .Fill
             h: .Fill
-            pad: ui.Insets.all(16.0 * scale)
         }, { mut v =>
-            let automations = state.automations.clone()
-            let now = ctx.now_ms
-            v.scope(
-                "automations-scope",
-                { move m => ScreenMsg.Automations { msg: move m } },
-                { mut child =>
-                    wf.app.automations_panel.draw(mut child, automations, pal, scale, catalog.clone(), now)
-                },
-            )
+            v.col("inline-agents-panel-body", ui.Box {
+                w: .Fill
+                h: .Hug
+            }, { mut v =>
+                let panel = state.agents.clone()
+                let store = ctx.store.clone()
+                let now = ctx.now_ms
+                v.scope(
+                    "agents-panel-scope",
+                    { move m => ScreenMsg.Agents { msg: move m } },
+                    { mut child =>
+                        wf.app.agents_panel.draw_pane(
+                            mut child,
+                            panel,
+                            store,
+                            pal,
+                            scale,
+                            now,
+                            catalog.clone(),
+                        )
+                    },
+                )
+                v.col("agents-automations-wrap", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets {
+                        left: 16.0 * scale
+                        top: 0.0
+                        right: 16.0 * scale
+                        bottom: 24.0 * scale
+                    }
+                }, { mut v =>
+                    let automations = state.automations.clone()
+                    v.scope(
+                        "automations-scope",
+                        { move m => ScreenMsg.Automations { msg: move m } },
+                        { mut child =>
+                            wf.app.automations_panel.draw(mut child, automations, pal, scale, catalog.clone(), now)
+                        },
+                    )
+                })
+            })
         })
     })
 }

@@ -13,9 +13,11 @@ namespace wf.app.chat_info
 // - El calentado de avatares (take(24) de participantes sin avatar en cache)
 //   no se lanza desde draw: pending_avatar_ids() devuelve los ids que el
 //   llamador debe pedir, con el mismo filtro y tope que el oracle.
-// - Las miniaturas de la pestana "Media" no pueden cargar archivos locales
-//   con ui 0.0.23: se dibujan celdas de 64 px con el icono de imagen. Las
-//   pestanas de docs/links dibujan las mismas etiquetas que el oracle.
+// - Las miniaturas de la pestana "Media" usan `state.media_images` (ruta ->
+//   ImageId): el shell carga las fotos de ListChatMedia y refresca el mapa.
+//   Si una miniatura todavia no cargo, la celda de 64 px muestra el icono de
+//   imagen. Las pestanas de docs/links dibujan las mismas etiquetas que el
+//   oracle.
 // - El fondo oscuro del backdrop y el deslizamiento de entrada (motion)
 //   se omiten: el panel es una columna que ocupa el alto disponible.
 // - format_epoch_date usa el offset local que recibe draw (tz_offset_min)
@@ -98,6 +100,9 @@ pub struct ChatInfoState {
     pub media_items: Vec<wf.protocol.Message> = []
     /// (fotos, documentos, links) que devolvio ListChatMedia.
     pub media_counts: Option<(u32, u32, u32)> = .None
+    /// Imagenes ya cargadas de las miniaturas de media (ruta -> ImageId),
+    /// refrescadas por el shell desde image_ids.
+    pub media_images: Map<str, ui.ImageId> = Map.new()
 }
 
 /// Un panel abierto o cerrado: el equivalente de `self.chat_info: Option<_>`.
@@ -1856,7 +1861,7 @@ priv fn draw_media_card(
             v.text("chat-info-media-empty", catalog.t("Nothing shared yet"), hint_st)
         } else if active_tab == "media" {
             let count = if state.media_items.len() > MEDIA_TAKE { MEDIA_TAKE } else { state.media_items.len() }
-            draw_media_thumbs(mut v, count, pal, scale)
+            draw_media_thumbs(mut v, state.clone(), count, pal, scale)
         } else {
             let count = if state.media_items.len() > MEDIA_LIST_TAKE {
                 MEDIA_LIST_TAKE
@@ -1926,6 +1931,7 @@ priv fn draw_media_tab(
 
 priv fn draw_media_thumbs(
     mut v: ui.View<ChatInfoMsg>,
+    state: ChatInfoState,
     count: u64,
     pal: wf.app.theme.Palette,
     scale: f32,
@@ -1934,6 +1940,7 @@ priv fn draw_media_thumbs(
     let cell_st = v.style(ui.Style {
         bg: .Some(pal.bg_panel)
         radius: 6.0 * scale
+        clip_children: true
     })
     let rows = (count + 4u64) / 5u64
     v.col("chat-info-media-thumbs", ui.Box {
@@ -1950,6 +1957,14 @@ priv fn draw_media_thumbs(
                 for col in 0..5u64 {
                     let index = row * 5u64 + col
                     if index < count {
+                        let item = state.media_items[index].clone()
+                        let img: Option<ui.ImageId> = match media_thumb_path(item.clone()) {
+                            Option.Some(path) => match state.media_images.lookup_str(path) {
+                                Option.Some(id) => if id.is_none() { Option<ui.ImageId>.None } else { Option<ui.ImageId>.Some(id) },
+                                Option.None => Option<ui.ImageId>.None,
+                            },
+                            Option.None => Option<ui.ImageId>.None,
+                        }
                         v.row("chat-info-media-cell-${index}", ui.Box {
                             w: .Fixed { pt: cell }
                             h: .Fixed { pt: cell }
@@ -1957,7 +1972,10 @@ priv fn draw_media_thumbs(
                             justify: .Center
                             style: cell_st
                         }, { mut v =>
-                            wf.app.uix.icon_view(mut v, "ph", 22.0 * scale, .Image, pal.fg_muted, 1.6)
+                            match img {
+                                Option.Some(id) => v.image("thumb", ui.Size { w: cell, h: cell }, id),
+                                Option.None => wf.app.uix.icon_view(mut v, "ph", 22.0 * scale, .Image, pal.fg_muted, 1.6),
+                            }
                         })
                     }
                 }

@@ -4,7 +4,10 @@ struct CliArgs {
     pub is_mcp: bool = false
     pub mcp_args: Vec<str> = []
     pub fake_backend: bool = false
+    pub demo: bool = false
     pub screen: str = ""
+    pub theme: str = ""
+    pub locale: str = ""
     pub headless_render: str = ""
     pub width: f32 = 1280.0
     pub height: f32 = 800.0
@@ -24,11 +27,19 @@ priv fn parse_cli(args: Vec<str>) -> CliArgs {
         let a = args[i].clone()
         if a == "--fake-backend" {
             out.fake_backend = true
+        } else if a == "--demo" {
+            out.demo = true
         } else if a == "--settings" {
             out.screen = "settings"
         } else if a == "--screen" && i + 1u64 < args.len() {
             i += 1u64
             out.screen = args[i].clone()
+        } else if a == "--theme" && i + 1u64 < args.len() {
+            i += 1u64
+            out.theme = args[i].clone()
+        } else if a == "--locale" && i + 1u64 < args.len() {
+            i += 1u64
+            out.locale = args[i].clone()
         } else if (a == "--headless-render" || a == "--screenshot") && i + 1u64 < args.len() {
             i += 1u64
             out.headless_render = args[i].clone()
@@ -70,6 +81,7 @@ priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h:
     ui.WindowHost,
     std.sys.Env,
     std.sys.Fs,
+    std.sys.Clock,
     wf.platform.WinPlatform,
 } {
     let theme = if app.light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark }
@@ -84,6 +96,7 @@ priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h:
     if !emoji.path.is_empty() {
         let _ = sh.font(ui.FACE_USER + 1u8, emoji.path, 0u8)
     }
+    app.ensure_avatars()
     let now_ms = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
     let pumps: u64 = 0u64
     while pumps < 64u64 {
@@ -175,7 +188,32 @@ pub fn main() -> u8 {
                 .None => (),
             }
         }
-        if !cli.screen.is_empty() {
+        if !cli.theme.is_empty() || !cli.locale.is_empty() {
+            let settings = app.screens.settings.settings.clone()
+            let theme = std.text.lower(cli.theme.trim())
+            if !theme.is_empty() {
+                if theme == "light" || theme == "claro" {
+                    settings.theme_id = "whatsapp-light".clone()
+                } else if theme == "dark" || theme == "oscuro" {
+                    settings.theme_id = "whatsapp-dark".clone()
+                } else {
+                    settings.theme_id = theme
+                }
+            }
+            let locale = std.text.lower(cli.locale.trim())
+            if !locale.is_empty() {
+                settings.language = locale
+            }
+            app.apply_loaded_settings(settings)
+        }
+        if cli.demo {
+            wf.app.visual_demo.seed_demo(mut app)
+            if !cli.screen.is_empty() {
+                wf.app.visual_demo.apply_screen(mut app, cli.screen)
+            } else {
+                app.apply_cli_screen("chats")
+            }
+        } else if !cli.screen.is_empty() {
             app.apply_cli_screen(cli.screen)
         }
         let title = wf.app.profiles.window_title()

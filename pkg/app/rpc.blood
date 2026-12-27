@@ -850,6 +850,32 @@ pub fn RpcClient.request_list_messages(
     )
 }
 
+/// Asks the backend for the avatar file of a conversation.
+pub fn RpcClient.request_get_chat_avatar(
+    mut client: RpcClient,
+    chat_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.GetChatAvatar(wf.protocol.GetChatAvatarRequest {
+            chat_id: chat_id.clone(),
+        }),
+        PendingRequest.Avatar { chat_id: chat_id.clone() },
+    )
+}
+
+/// Asks the backend for the avatar file of one participant.
+pub fn RpcClient.request_get_participant_avatar(
+    mut client: RpcClient,
+    participant_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.GetParticipantAvatar(wf.protocol.GetParticipantAvatarRequest {
+            participant_id: participant_id.clone(),
+        }),
+        PendingRequest.ParticipantAvatar { participant_id: participant_id.clone() },
+    )
+}
+
 /// Sends a text to a conversation under a fresh client message id.
 pub fn RpcClient.request_send_text(
     mut client: RpcClient,

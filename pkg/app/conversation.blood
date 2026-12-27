@@ -5270,6 +5270,13 @@ pub fn message_bubble_ctx(
         message.clone(),
         catalog,
     )
+    let mention_participants: Option<Vec<wf.protocol.ChatParticipant>> = if is_group
+        && !state.group_participants.is_empty()
+    {
+        Option<Vec<wf.protocol.ChatParticipant>>.Some(state.group_participants.clone())
+    } else {
+        Option<Vec<wf.protocol.ChatParticipant>>.None
+    }
     wf.app.message_view.BubbleCtx {
         pal: pal
         catalog: catalog.clone()
@@ -5288,7 +5295,13 @@ pub fn message_bubble_ctx(
             .Some(id) => id,
             .None => ui.ImageId.none(),
         }
+        link_image_id: match state.message_images.lookup_str("${message.id}#link") {
+            .Some(id) => id,
+            .None => ui.ImageId.none(),
+        }
         mention_names: message.mention_texts.clone()
+        participants: mention_participants
+        chats: store.chats.clone()
         max_width: bubble_width
     }
 }

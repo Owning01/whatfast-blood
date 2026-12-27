@@ -1032,3 +1032,137 @@ test "message_view: bubble_with routes poll and interactive option clicks" {
     }
 }
 
+
+
+test "message_view: resolved mentions rewrite tokens and HTML" {
+    let members: Vec<wf.protocol.ChatParticipant> = [wf.protocol.ChatParticipant {
+        participant_id: "549381550115:2@s.whatsapp.net"
+        display_name: "Elena Bazán"
+        phone_number: "+54 9 381 550-115"
+    }, wf.protocol.ChatParticipant {
+        participant_id: "abc123@lid"
+        display_name: "Bruno"
+    }]
+    let participants = Option<Vec<wf.protocol.ChatParticipant>>.Some(members)
+    let chats: Vec<wf.protocol.Chat> = [wf.protocol.Chat {
+        id: "549000@s.whatsapp.net"
+        kind: .Group
+        title: "Familia Bazán"
+    }]
+    match wf.app.message_view.resolve_mention("@549381550115", participants.clone(), chats.clone()) {
+        .Some(parts) => {
+            assert parts.prefix.is_empty()
+            assert parts.name == "Elena Bazán"
+            assert parts.suffix.is_empty()
+        },
+        .None => assert false,
+    }
+    match wf.app.message_view.resolve_mention("hola @abc123!", participants.clone(), chats.clone()) {
+        .Some(parts) => {
+            assert parts.prefix == "hola "
+            assert parts.name == "Bruno"
+            assert parts.suffix == "!"
+        },
+        .None => assert false,
+    }
+    match wf.app.message_view.resolve_mention("@549000", Option.None, chats.clone()) {
+        .Some(parts) => assert parts.name == "Familia Bazán",
+        .None => assert false,
+    }
+    assert wf.app.message_view.resolve_mention("@desconocido", participants.clone(), chats.clone()) is Option.None
+    assert wf.app.message_view.resolve_mention("@", participants.clone(), chats.clone()) is Option.None
+    assert wf.app.message_view.resolve_mention("sin arroba", participants.clone(), chats.clone()) is Option.None
+
+    let resolved = wf.app.message_view.resolve_text_mentions(
+        "Hola @549381550115 y @abc123",
+        participants.clone(),
+        chats.clone(),
+        [("@Elena".clone())],
+    )
+    assert resolved.text == "Hola @Elena Bazán y @Bruno"
+    assert resolved.names.len() == 3u64
+    assert resolved.names[0u64] == "Elena"
+    assert resolved.names[1u64] == "Elena Bazán"
+    assert resolved.names[2u64] == "Bruno"
+    match wf.app.message_view.resolved_mention_options(resolved.clone()) {
+        .Some(names) => assert names.len() == 3u64,
+        .None => assert false,
+    }
+    match wf.app.message_view.resolved_mention_options(wf.app.message_view.ResolvedMentions {}) {
+        .Some(_) => assert false,
+        .None => (),
+    }
+
+    let html = wf.app.message_view.message_html_with_mentions(
+        "Hola @549381550115\n<a> https://x.test/a?b=1",
+        participants.clone(),
+        chats.clone(),
+    )
+    assert html.contains("Hola <a href=\"#\">@Elena Bazán</a>")
+    assert html.contains("&lt;a&gt;")
+    assert html.contains("<a href=\"https://x.test/a?b=1\">https://x.test/a?b=1</a>")
+    assert html.contains("</pre></div><div><pre>")
+    let empty_line = wf.app.message_view.message_html_with_mentions(" \nfin", participants, chats)
+    assert empty_line.contains("&#8203;")
+}
+
+test "message_view: cluster bubble tail sits beside the bubble on both sides" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let base = test_ctx(true)
+        let msg = wf.protocol.Message {
+            id: "m1"
+            chat_id: "g1"
+            sender_id: "s1"
+            content: .Some(.Text(wf.protocol.TextContent { text: "hola" }))
+        }
+        let in_ctx = wf.app.message_view.BubbleCtx {
+            pal: base.pal
+            catalog: base.catalog.clone()
+            starts_cluster: true
+        }
+        let w = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let in_app = HitApp { key: "bt".clone(), message: msg.clone(), ctx: in_ctx }
+        let _ = w.step_with(in_app, mut sh, ui.OutlineText {}, hit_app_draw)
+        let root = ui.Id.root().child("root").child("bt")
+        let col = hit_rect_of(w, root.child("bt-b-col"))
+        let tail = hit_rect_of(w, root.child("bt-b-tail"))
+        assert tail.x + tail.w <= col.x + 0.5
+
+        let own_msg = wf.protocol.Message {
+            id: "m2"
+            chat_id: "g1"
+            sender_id: "me@s.whatsapp.net"
+            from_me: true
+            content: .Some(.Text(wf.protocol.TextContent { text: "hola" }))
+        }
+        let own_ctx = wf.app.message_view.BubbleCtx {
+            pal: base.pal
+            catalog: base.catalog.clone()
+            starts_cluster: true
+        }
+        let ow = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+        let osh = ui.FakeShell {}
+        ow.prefer(.Instant)
+        let own_app = HitApp { key: "bt".clone(), message: own_msg, ctx: own_ctx }
+        let _ = ow.step_with(own_app, mut osh, ui.OutlineText {}, hit_app_draw)
+        let oroot = ui.Id.root().child("root").child("bt")
+        let ocol = hit_rect_of(ow, oroot.child("bt-b-col"))
+        let otail = hit_rect_of(ow, oroot.child("bt-b-tail"))
+        assert otail.x >= ocol.x + ocol.w - 0.5
+
+        let mid_ctx = wf.app.message_view.BubbleCtx {
+            pal: base.pal
+            catalog: base.catalog.clone()
+            starts_cluster: false
+        }
+        let mw = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+        let msh = ui.FakeShell {}
+        mw.prefer(.Instant)
+        let mid_app = HitApp { key: "bt".clone(), message: msg, ctx: mid_ctx }
+        let _ = mw.step_with(mid_app, mut msh, ui.OutlineText {}, hit_app_draw)
+        let mroot = ui.Id.root().child("root").child("bt")
+        assert mw.slab.shown.find(mroot.child("bt-b-tail")) is .None
+    }
+}

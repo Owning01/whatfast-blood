@@ -1,0 +1,52 @@
+namespace wf.app.visual_demo_tests
+
+// Regresiones del sembrado --demo y de las pantallas curadas de audit.
+
+priv fn demo_app() -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: ""
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: 1_770_000_000_000i64
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), "", 0i32)
+}
+
+test "visual_demo: seed syncs preview and autoreply and screens seed curated chats" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = demo_app()
+        let _ = app.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app)
+        let messages = app.store.messages_for("chat-0".clone())
+        assert messages.len() == 4u64
+        let last = messages[messages.len() - 1u64].clone()
+        match app.store.chat_by_id("chat-0".clone()) {
+            .Some(chat) => {
+                assert chat.last_message_from_me
+                assert chat.last_message_timestamp_ms == last.timestamp_ms
+                assert !chat.last_message_preview.is_empty()
+            },
+            .None => assert false,
+        }
+        assert app.screens.settings.autoreply.state.config.enabled
+        let label = wf.app.autoreply_panel.status(app.screens.settings.autoreply.state.clone(), app.catalog.clone())
+        assert label.contains("2")
+        assert label != app.catalog.t("Off")
+
+        wf.app.visual_demo.apply_screen(mut app, "statuses-gallery")
+        assert app.screens.settings.settings.statuses_gallery
+        assert app.screens.statuses.gallery
+        wf.app.visual_demo.apply_screen(mut app, "chats")
+        assert app.store.messages_for("chat-0".clone()).len() == 4u64
+        wf.app.visual_demo.apply_screen(mut app, "chat-location")
+        assert app.store.messages_for("chat-0".clone()).len() == 2u64
+        wf.app.visual_demo.apply_screen(mut app, "chat-gif")
+        assert app.store.messages_for("chat-0".clone()).len() == 1u64
+        wf.app.visual_demo.apply_screen(mut app, "chat-zaps")
+        assert app.store.messages_for("chat-0".clone()).len() == 2u64
+        wf.app.visual_demo.apply_screen(mut app, "chat-interactive")
+        assert app.store.messages_for("chat-0".clone()).len() == 2u64
+        app.close()
+    }
+}

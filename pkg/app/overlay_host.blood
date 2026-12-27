@@ -2632,19 +2632,24 @@ pub fn draw(
             v.stack("poll-composer-layer", ui.Box {
                 w: .Fill
                 h: .Fill
-                align: .Center
-                justify: .Center
-                pad: ui.Insets.all(16.0 * scale)
                 style: backdrop
             }, { mut v =>
                 v.on_click(OverlayMsg.Close { kind: OverlayKind.PollComposer })
-                v.scope(
-                    "poll-composer-scope",
-                    { move m => OverlayMsg.Poll { msg: move m } },
-                    { mut child =>
-                        wf.app.message_actions.draw_poll(mut child, poll.clone(), pal, catalog.clone())
-                    },
-                )
+                v.col("poll-composer-center", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                    pad: ui.Insets.all(16.0 * scale)
+                }, { mut v =>
+                    v.scope(
+                        "poll-composer-scope",
+                        { move m => OverlayMsg.Poll { msg: move m } },
+                        { mut child =>
+                            wf.app.message_actions.draw_poll(mut child, poll.clone(), pal, catalog.clone())
+                        },
+                    )
+                })
             })
         }
         .None => ()
@@ -2672,72 +2677,76 @@ pub fn draw(
             let call_avatar = state.call_avatar
             let ringing = call.incoming && call.phase == "incoming"
             let layer_st = v.style(ui.Style { overlay: true, blocks_input: false })
-            let layer_box = if ringing {
-                ui.Box {
-                    w: .Fill
-                    h: .Fill
-                    align: .Center
-                    justify: .Center
-                    style: layer_st
-                }
+            let center_justify = if ringing {
+                ui.Justify.Center
             } else {
-                ui.Box {
-                    w: .Fill
-                    h: .Fill
-                    align: .Center
-                    justify: .Start
-                    pad: ui.Insets { left: 0.0, top: 40.0 * scale, right: 0.0, bottom: 0.0 }
-                    style: layer_st
-                }
+                ui.Justify.Start
+            }
+            let center_pad = if ringing {
+                ui.Insets.all(12.0 * scale)
+            } else {
+                ui.Insets { left: 0.0, top: 40.0 * scale, right: 0.0, bottom: 0.0 }
             }
             let max_card_w = std.f32.min(
                 400.0 * scale,
                 std.f32.max(viewport_w - 24.0, 240.0),
             )
-            v.stack("call-layer", layer_box, { mut v =>
-                v.scope(
-                    "call-scope",
-                    { move m => OverlayMsg.Call { msg: move m } },
-                    { mut cv =>
-                        cv.col("call-column", ui.Box {
-                            w: .Hug
-                            h: .Hug
-                            gap: 8.0 * scale
-                            align: .Center
-                        }, { mut cv =>
-                            if ringing {
-                                wf.app.calls.render_call_card(
-                                    mut cv,
-                                    store.clone(),
-                                    call.clone(),
-                                    call_avatar,
-                                    max_card_w,
-                                    scale,
-                                    catalog.clone(),
-                                )
-                            } else {
-                                wf.app.calls.render_call_bar(
-                                    mut cv,
-                                    store.clone(),
-                                    call.clone(),
-                                    call_video.clone(),
-                                    call_avatar,
-                                    scale,
-                                    catalog.clone(),
-                                )
-                            }
-                            if call.video && (call.phase == "connecting" || call.phase == "active") {
-                                wf.app.calls.render_call_video(
-                                    mut cv,
-                                    "call-video",
-                                    call_video.clone(),
-                                    scale,
-                                    catalog.clone(),
-                                )
-                            }
-                        })
-                    },
-                )
+            v.stack("call-layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                style: layer_st
+            }, { mut v =>
+                v.col("call-center", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: center_justify
+                    pad: center_pad
+                }, { mut v =>
+                    v.scope(
+                        "call-scope",
+                        { move m => OverlayMsg.Call { msg: move m } },
+                        { mut cv =>
+                            cv.col("call-column", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                gap: 8.0 * scale
+                                align: .Center
+                            }, { mut cv =>
+                                if ringing {
+                                    wf.app.calls.render_call_card(
+                                        mut cv,
+                                        store.clone(),
+                                        call.clone(),
+                                        call_avatar,
+                                        max_card_w,
+                                        scale,
+                                        catalog.clone(),
+                                    )
+                                } else {
+                                    wf.app.calls.render_call_bar(
+                                        mut cv,
+                                        store.clone(),
+                                        call.clone(),
+                                        call_video.clone(),
+                                        call_avatar,
+                                        scale,
+                                        catalog.clone(),
+                                    )
+                                }
+                                if call.video && (call.phase == "connecting" || call.phase == "active") {
+                                    wf.app.calls.render_call_video(
+                                        mut cv,
+                                        "call-video",
+                                        call_video.clone(),
+                                        scale,
+                                        catalog.clone(),
+                                    )
+                                }
+                            })
+                        },
+                    )
+                })
             })
         }
         .None => ()

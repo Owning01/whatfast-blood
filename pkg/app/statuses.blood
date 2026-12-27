@@ -2372,6 +2372,7 @@ pub fn draw(
                         tz_offset_min,
                         catalog,
                         now_ms,
+                        0.0,
                     )
                 } else {
                     draw_list(
@@ -2405,6 +2406,77 @@ pub fn draw(
             draw_confirm_delete(mut v, pal, scale, catalog)
         }
     })
+}
+
+/// Visor de estados como overlay raiz (render/mod.rs:1460-1478): se dibuja
+/// sobre la ventana completa aunque la pantalla States este embebida.
+pub fn draw_viewer_overlay(
+    mut v: ui.View<StatusMsg>,
+    state: StatusState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    avatars: Map<str, ui.ImageId>,
+    images: Map<str, ui.ImageId>,
+    playback: Option<wf.app.video.VideoPlayback>,
+    now_ms: i64,
+) {
+    if state.strip.viewer.is_some() {
+        draw_viewer(
+            mut v,
+            state,
+            pal,
+            scale,
+            tz_offset_min,
+            catalog,
+            avatars,
+            images,
+            playback,
+            now_ms,
+        )
+    }
+}
+
+/// Confirmacion de borrado de un estado (encima del visor).
+pub fn draw_confirm_delete_overlay(
+    mut v: ui.View<StatusMsg>,
+    state: StatusState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    if state.confirm_delete.is_some() {
+        draw_confirm_delete(mut v, pal, scale, catalog)
+    }
+}
+
+/// Galeria de estados embebida en una columna de ancho conocido (vista
+/// inline de States): `available_w` es el ancho interior para las tarjetas.
+pub fn draw_gallery_in(
+    mut v: ui.View<StatusMsg>,
+    state: StatusState,
+    avatars: Map<str, ui.ImageId>,
+    images: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    now_ms: i64,
+    available_w: f32,
+) {
+    draw_gallery(
+        mut v,
+        state,
+        avatars,
+        images,
+        pal,
+        scale,
+        tz_offset_min,
+        catalog,
+        now_ms,
+        available_w,
+    )
 }
 
 /// The header of the states panel: title, gallery toggle and the add button.
@@ -2455,9 +2527,11 @@ priv fn draw_header(
     })
 }
 
-/// The share panel on the left: glyph, title, subtitle and the two starters
-/// (or the text composer when it is open).
-priv fn draw_panel(
+/// El panel de compartir (port de statuses.rs render_panel): el dibujo, el
+/// titulo, la explicacion, los dos botones y el formulario de texto debajo
+/// cuando esta abierto. Ocupa todo el ancho disponible y centra su contenido
+/// (en el layout inline vive en el panel derecho del oraculo).
+pub fn draw_share_panel(
     mut v: ui.View<StatusMsg>,
     state: StatusState,
     pal: wf.app.theme.Palette,
@@ -2474,49 +2548,80 @@ priv fn draw_panel(
         font: ui.Font.aligned(15.0 * scale, ui.FACE_REGULAR, .Center)
         color: .Some(pal.fg_muted)
     })
-    v.col("statuses-panel", ui.Box {
-        w: .Fixed { pt: 300.0 * scale }
+    v.col("status-panel-root", ui.Box {
+        w: .Fill
         h: .Fill
-        gap: 16.0 * scale
-        pad: ui.Insets.all(16.0 * scale)
         align: .Center
+        justify: .Center
         style: panel_st
     }, { mut v =>
-        if state.strip.text_composer_open {
-            draw_text_composer(mut v, state.clone(), pal, scale, catalog)
-        } else {
-            v.canvas_static("panel-glyph", ui.Size { w: glyph_size, h: glyph_size }, { mut c =>
-                paint_status_glyph(mut c, glyph_size, pal.fg)
-            })
-            v.text_box("panel-title", catalog.t(TEXT_SHARE_STATUS), .Fill, .Hug, title_st)
-            v.text_box("panel-subtitle", catalog.t(TEXT_SHARE_EXPLANATION), .Fill, .Hug, subtitle_st)
-            v.row("panel-actions", ui.Box {
+        v.scroll("status-panel-scroll", ui.Box {
+            w: .Fill
+            h: .Hug
+            max_w: 560.0 * scale
+            align: .Center
+        }, { mut v =>
+            v.col("statuses-panel", ui.Box {
                 w: .Fill
                 h: .Hug
-                gap: PANEL_BUTTON_GAP * scale
-                justify: .Center
-                align: .Start
+                gap: 16.0 * scale
+                pad: ui.Insets.all(16.0 * scale)
+                align: .Center
             }, { mut v =>
-                draw_panel_button(
-                    mut v,
-                    "panel-text",
-                    catalog.t(TEXT_TEXT_STATUS),
-                    0u8,
-                    pal,
-                    scale,
-                    StatusMsg.ToggleTextComposer,
-                )
-                draw_panel_button(
-                    mut v,
-                    "panel-photo",
-                    catalog.t(TEXT_PHOTO_AND_VIDEO),
-                    1u8,
-                    pal,
-                    scale,
-                    StatusMsg.ChoosePhoto,
-                )
+                v.canvas_static("panel-glyph", ui.Size { w: glyph_size, h: glyph_size }, { mut c =>
+                    paint_status_glyph(mut c, glyph_size, pal.fg)
+                })
+                v.text_box("panel-title", catalog.t(TEXT_SHARE_STATUS), .Fill, .Hug, title_st)
+                v.text_box("panel-subtitle", catalog.t(TEXT_SHARE_EXPLANATION), .Fill, .Hug, subtitle_st)
+                v.row("panel-actions", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    gap: PANEL_BUTTON_GAP * scale
+                    justify: .Center
+                    align: .Start
+                }, { mut v =>
+                    draw_panel_button(
+                        mut v,
+                        "panel-text",
+                        catalog.t(TEXT_TEXT_STATUS),
+                        0u8,
+                        pal,
+                        scale,
+                        StatusMsg.ToggleTextComposer,
+                    )
+                    draw_panel_button(
+                        mut v,
+                        "panel-photo",
+                        catalog.t(TEXT_PHOTO_AND_VIDEO),
+                        1u8,
+                        pal,
+                        scale,
+                        StatusMsg.ChoosePhoto,
+                    )
+                })
+                if state.strip.text_composer_open {
+                    draw_text_composer(mut v, state.clone(), pal, scale, catalog)
+                }
             })
-        }
+        })
+    })
+}
+
+/// The share panel on the left of the full statuses screen (w: 300 fija).
+priv fn draw_panel(
+    mut v: ui.View<StatusMsg>,
+    state: StatusState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let panel_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
+    v.col("statuses-panel-column", ui.Box {
+        w: .Fixed { pt: 300.0 * scale }
+        h: .Fill
+        style: panel_st
+    }, { mut v =>
+        draw_share_panel(mut v, state, pal, scale, catalog)
     })
 }
 
@@ -3103,6 +3208,8 @@ priv fn draw_status_row(
 }
 
 /// The gallery: one row of cards per author, wrapping by viewport width.
+/// `avail_override` (si es > 0) reemplaza el ancho derivado del viewport para
+/// el layout inline, donde la galeria vive en la columna de chats.
 priv fn draw_gallery(
     mut v: ui.View<StatusMsg>,
     state: StatusState,
@@ -3113,6 +3220,7 @@ priv fn draw_gallery(
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
     now_ms: i64,
+    avail_override: f32,
 ) {
     let groups = state.groups.clone()
     let visible: Vec<u64> = []
@@ -3126,7 +3234,11 @@ priv fn draw_gallery(
     let vp = v.vp()
     let card_w = GALLERY_CARD_WIDTH * scale
     let gap = GALLERY_CARD_GAP * scale
-    let available = std.f32.max(vp.w - 332.0 * scale - 32.0 * scale, card_w)
+    let available = if avail_override > 0.0 {
+        std.f32.max(avail_override, card_w)
+    } else {
+        std.f32.max(vp.w - 332.0 * scale - 32.0 * scale, card_w)
+    }
     let raw_cols = std.f32.floor((available + gap) / (card_w + gap))
     let cols = if raw_cols < 1.0 { 1u64 } else if raw_cols > 12.0 { 12u64 } else { raw_cols.to_u64() }
     v.scroll("statuses-gallery", ui.Box {
