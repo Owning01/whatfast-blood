@@ -76,6 +76,10 @@ pub struct DocumentStyle {
     pub accent: ui.Color
     /// Si el tema es oscuro.
     pub dark: bool
+    /// Ancho disponible para envolver el texto (0 = desconocido).
+    pub max_width: f32 = 0.0
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 /// El estilo del texto de un bloque del documento.
@@ -118,7 +122,24 @@ pub fn render_document<Msg>(
             match parts[index].clone() {
                 .Html { html } => {
                     let text = plain_text_of_html(html)
-                    v.text_box(key, text, .Fill, .Hug, v.style(style.text_style()))
+                    let st = v.style(style.text_style())
+                    if style.emoji.enabled && wf.app.emoji_color.has_emoji(text.clone()) && style.max_width > 1.0 {
+                        wf.app.emoji_color.wrapped_text_with_emoji(
+                            mut v,
+                            key,
+                            text,
+                            style.max_width,
+                            .Fill,
+                            st,
+                            st,
+                            ui.Font.sized(style.font_size, ui.FACE_REGULAR),
+                            style.font_size,
+                            .Start,
+                            style.emoji.clone(),
+                        )
+                    } else {
+                        v.text_box(key, text, .Fill, .Hug, st)
+                    }
                 }
                 .Diagram { diagram } => {
                     render_diagram(mut v, key, diagram, style, catalog)

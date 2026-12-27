@@ -914,6 +914,24 @@ pub fn draw(
     catalog: wf.i18n.Catalog,
     now_ms: u64,
 ) {
+    draw_with_emoji(
+        mut v,
+        state,
+        pal,
+        catalog,
+        now_ms,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_with_emoji(
+    mut v: ui.View<TabsMsg>,
+    state: TabStrip,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+    now_ms: u64,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let scale = state.scale
     register_keys(mut v)
     let slots = ordered_slots(state.clone())
@@ -949,14 +967,14 @@ pub fn draw(
                             .Some(id) => id == entry.chat_id,
                             .None => false,
                         }
-                        draw_tab(mut v, entry, active, dragging, scale, pal, catalog.clone())
+                        draw_tab(mut v, entry, active, dragging, scale, pal, catalog.clone(), emoji.clone())
                     }
                 },
                 .Closing { closing_index } => {
                     if closing_index < closing.len() {
                         let ghost = closing[closing_index].clone()
                         if closing_visible(now_ms, ghost.clone()) {
-                            draw_closing(mut v, ghost, now_ms, scale, pal)
+                            draw_closing(mut v, ghost, now_ms, scale, pal, emoji.clone())
                         }
                     }
                 },
@@ -994,6 +1012,7 @@ priv fn draw_tab(
     scale: f32,
     pal: wf.app.theme.Palette,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let chat_id = entry.chat_id.clone()
     let title = entry.title.clone()
@@ -1057,7 +1076,16 @@ priv fn draw_tab(
                     pal,
                 )
                 let txt_st = v.style(wf.app.theme.text_style(TITLE_SIZE * scale, pal.fg))
-                v.text_box("title", title.clone(), .Fill, .Hug, txt_st)
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
+                    "title",
+                    title.clone(),
+                    .Fill,
+                    .Hug,
+                    txt_st,
+                    TITLE_SIZE * scale,
+                    emoji.clone(),
+                )
                 if unread > 0u32 {
                     draw_tab_badge(mut v, unread, scale, pal)
                 }
@@ -1103,6 +1131,7 @@ priv fn draw_closing(
     now_ms: u64,
     scale: f32,
     pal: wf.app.theme.Palette,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let remaining = closing_remaining(now_ms, closing.clone())
     if remaining <= 0.0 {
@@ -1159,7 +1188,16 @@ priv fn draw_closing(
                     pal,
                 )
                 let txt_st = v.style(wf.app.theme.text_style(TITLE_SIZE * scale, pal.fg))
-                v.text_box("title", entry.title.clone(), .Fill, .Hug, txt_st)
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
+                    "title",
+                    entry.title.clone(),
+                    .Fill,
+                    .Hug,
+                    txt_st,
+                    TITLE_SIZE * scale,
+                    emoji.clone(),
+                )
                 if entry.unread_count > 0u32 {
                     draw_tab_badge(mut v, entry.unread_count, scale, pal)
                 }

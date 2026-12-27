@@ -880,6 +880,8 @@ pub struct SidebarState {
     pub now_ms: i64 = 0i64
     pub tz_offset_min: i32 = 0i32
     pub focus_search: bool = false
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 /// Una columna de chats recien creada.
@@ -2176,6 +2178,7 @@ pub fn draw_row(
     image_id: ui.ImageId,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let highlighted = checked || (row.selected && !selecting)
     let row_bg: Option<ui.Color> = if highlighted { .Some(pal.bg_active) } else { .None }
@@ -2250,10 +2253,10 @@ pub fn draw_row(
             gap: ROW_LINE_GAP * scale
         }) { mut v =>
             v.row("title-line", ui.Box { w: .Fill, h: .Fixed { pt: title_line }, align: .Center }) { mut v =>
-                v.text("name", title_text.clone(), title_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "name", title_text.clone(), title_st, font_size(scale), emoji.clone())
             }
             v.row("preview-line", ui.Box { w: .Fill, h: .Fixed { pt: preview_line }, align: .Center }) { mut v =>
-                v.text("preview", preview_text.clone(), preview_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "preview", preview_text.clone(), preview_st, font_size(scale) * PREVIEW_FONT_RATIO, emoji.clone())
             }
         }
         v.col("meta", ui.Box {
@@ -2508,7 +2511,7 @@ priv fn draw_chat_id_row(
                 .Some(value) => value,
                 .None => ui.ImageId.none()
             }
-            draw_row(mut v, index, row, selecting, checked, image_id, pal, scale)
+            draw_row(mut v, index, row, selecting, checked, image_id, pal, scale, state.emoji.clone())
         },
         .None => ()
     }
@@ -3386,6 +3389,7 @@ pub fn draw_chat_switcher(
                     pal,
                     scale,
                     catalog,
+                    state.emoji.clone(),
                 )
             }
             wf.app.uix.divider_h(mut v, "switcher-footer-div", pal.border)
@@ -3412,6 +3416,7 @@ priv fn draw_switcher_row(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let chat = match store.chat_by_id(chat_id) {
         .Some(value) => value,
@@ -3467,8 +3472,8 @@ priv fn draw_switcher_row(
             h: .Hug
             gap: 2.0 * scale
         }) { mut v =>
-            v.text("recent-chat-title", title_text.clone(), title_st)
-            v.text("recent-chat-preview", preview_text.clone(), preview_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "recent-chat-title", title_text.clone(), title_st, 14.0 * scale, emoji.clone())
+            wf.app.emoji_color.text_with_emoji(mut v, "recent-chat-preview", preview_text.clone(), preview_st, 12.25 * scale, emoji.clone())
         }
         if chat.archived {
             v.text("recent-chat-archived", catalog.t(LABEL_ARCHIVED), tag_st)

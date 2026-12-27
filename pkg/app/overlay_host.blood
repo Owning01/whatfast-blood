@@ -273,6 +273,8 @@ pub struct OverlayHostCtx {
     pub chat_sounds: Map<str, str> = Map.new()
     pub pinned_messages: Map<str, Vec<wf.protocol.PinnedMessage>> = Map.new()
     pub starred: Map<str, Set<str>> = Map.new()
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 pub fn OverlayHostCtx.new() -> OverlayHostCtx {
@@ -2372,11 +2374,12 @@ pub fn draw(
             "reaction-details-scope",
             { move m => OverlayMsg.ReactionDetails { msg: move m } },
             { mut child =>
-                wf.app.chat_info.draw_reaction_details(
+                wf.app.chat_info.draw_reaction_details_with(
                     mut child,
                     state.reaction_details.clone(),
                     ctx.avatars.clone(),
                     pal,
+                    ctx.emoji.clone(),
                 )
             },
         )
@@ -2411,7 +2414,7 @@ pub fn draw(
             "image-viewer-scope",
             { move m => OverlayMsg.Viewer { msg: move m } },
             { mut child =>
-                wf.app.viewers.render_image_viewer(
+                wf.app.viewers.render_image_viewer_with(
                     mut child,
                     state.viewers.clone(),
                     state.viewer_status,
@@ -2425,6 +2428,7 @@ pub fn draw(
                     state.viewer_pinned,
                     ctx.images.clone(),
                     state.image_fit_override.clone(),
+                    ctx.emoji.clone(),
                 )
             },
         )
@@ -2521,7 +2525,7 @@ pub fn draw(
             "create-group-scope",
             { move m => OverlayMsg.Overlays { msg: move m } },
             { mut child =>
-                wf.app.overlays.draw_create_group(
+                wf.app.overlays.draw_create_group_with_emoji(
                     state.overlays.clone(),
                     chats.clone(),
                     ctx.connected,
@@ -2529,6 +2533,7 @@ pub fn draw(
                     pal,
                     catalog.clone(),
                     mut child,
+                    ctx.emoji.clone(),
                 )
             },
         )
@@ -2539,7 +2544,7 @@ pub fn draw(
                 "avatar-viewer-scope",
                 { move m => OverlayMsg.Viewer { msg: move m } },
                 { mut child =>
-                    wf.app.viewers.render_avatar_viewer(
+                    wf.app.viewers.render_avatar_viewer_with(
                         mut child,
                         avatar.clone(),
                         state.avatar_viewer_image,
@@ -2547,6 +2552,7 @@ pub fn draw(
                         viewport_h,
                         scale,
                         catalog.clone(),
+                        ctx.emoji.clone(),
                     )
                 },
             )
@@ -2580,7 +2586,7 @@ pub fn draw(
             "participant-menu-scope",
             { move m => OverlayMsg.ParticipantMenu { msg: move m } },
             { mut child =>
-                wf.app.chat_info.draw_participant_menu(
+                wf.app.chat_info.draw_participant_menu_with(
                     mut child,
                     state.participant_menu.clone(),
                     viewport_w,
@@ -2588,6 +2594,7 @@ pub fn draw(
                     pal,
                     scale,
                     catalog.clone(),
+                    ctx.emoji.clone(),
                 )
             },
         )
@@ -2616,7 +2623,7 @@ pub fn draw(
                 "forward-picker-scope",
                 { move m => OverlayMsg.Forward { msg: move m } },
                 { mut child =>
-                    wf.app.message_actions.draw_forward(mut child, picker.clone(), pal, catalog.clone())
+                    wf.app.message_actions.draw_forward_with(mut child, picker.clone(), pal, catalog.clone(), ctx.emoji.clone())
                 },
             )
         }

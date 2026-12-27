@@ -1053,6 +1053,22 @@ pub fn draw_forward(
     pal: wf.app.theme.Palette,
     catalog: wf.i18n.Catalog,
 ) {
+    draw_forward_with(
+        mut v,
+        picker,
+        pal,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_forward_with(
+    mut v: ui.View<ForwardMsg>,
+    picker: ForwardPicker,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let scale = normalized_ui_scale(picker.scale)
     let scrim_st = v.style(ui.Style {
         overlay: true
@@ -1121,7 +1137,14 @@ pub fn draw_forward(
             }) { mut v =>
                 v.text("forward-title", title, title_st)
                 match picker.share_text.clone() {
-                    .Some(text) => v.text("forward-share-text", text, share_st),
+                    .Some(text) => wf.app.emoji_color.text_with_emoji(
+                        mut v,
+                        "forward-share-text",
+                        text,
+                        share_st,
+                        12.0 * scale,
+                        emoji.clone(),
+                    ),
                     .None => (),
                 }
                 // Search: margin-top 16 plus its padding 8/10.
@@ -1196,8 +1219,22 @@ pub fn draw_forward(
                                     h: .Hug
                                     gap: 2.0 * scale
                                 }) { mut v =>
-                                    v.text("forward-chat-title", row_title, row_title_st)
-                                    v.text("forward-chat-preview", preview, row_preview_st)
+                                    wf.app.emoji_color.text_with_emoji(
+                                        mut v,
+                                        "forward-chat-title",
+                                        row_title,
+                                        row_title_st,
+                                        13.5 * scale,
+                                        emoji.clone(),
+                                    )
+                                    wf.app.emoji_color.text_with_emoji(
+                                        mut v,
+                                        "forward-chat-preview",
+                                        preview,
+                                        row_preview_st,
+                                        12.0 * scale,
+                                        emoji.clone(),
+                                    )
                                 }
                             }
                         }

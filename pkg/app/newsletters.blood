@@ -664,6 +664,28 @@ pub fn draw(
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
 ) {
+    draw_with_emoji(
+        mut v,
+        state,
+        images,
+        pal,
+        scale,
+        tz_offset_min,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_with_emoji(
+    mut v: ui.View<NewsletterMsg>,
+    state: NewsletterPanelState,
+    images: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let selected = selected_newsletter(state.newsletters.clone(), state.selected.clone())
     let posts = selected_posts(state.clone())
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
@@ -676,7 +698,7 @@ pub fn draw(
             w: .Fill
             h: .Fill
         }, { mut v =>
-            draw_header(mut v, state.clone(), selected.clone(), pal, scale, catalog.clone())
+            draw_header(mut v, state.clone(), selected.clone(), pal, scale, catalog.clone(), emoji.clone())
             draw_posts(
                 mut v,
                 state.clone(),
@@ -687,6 +709,7 @@ pub fn draw(
                 scale,
                 tz_offset_min,
                 catalog.clone(),
+                emoji.clone(),
             )
             if !state.subscribe_open && !state.create_open {
                 draw_footer(mut v, pal, scale, catalog.clone())
@@ -709,6 +732,7 @@ priv fn draw_header(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let newsletter = match selected {
         Option.Some(value) => value,
@@ -772,12 +796,15 @@ priv fn draw_header(
                     gap: 6.0 * scale
                     align: .Center
                 }, { mut v =>
-                    v.text_box(
+                    wf.app.emoji_color.text_box_with_emoji(
+                        mut v,
                         "name",
                         wf.app.uix.ellipsize_chars(newsletter.name.clone(), 30u64),
                         .Fill,
                         .Hug,
                         name_st,
+                        12.5 * scale,
+                        emoji.clone(),
                     )
                     if badge {
                         draw_badge(mut v, "newsletter-local-badge", catalog.t("local"), pal, scale)
@@ -786,10 +813,13 @@ priv fn draw_header(
                         draw_badge(mut v, "newsletter-muted-badge", catalog.t("muted"), pal, scale)
                     }
                 })
-                v.text(
+                wf.app.emoji_color.text_with_emoji(
+                    mut v,
                     "subtitle",
                     wf.app.uix.ellipsize_chars(subtitle.clone(), 44u64),
                     subtitle_st,
+                    10.5 * scale,
+                    emoji.clone(),
                 )
             })
         })
@@ -845,6 +875,7 @@ priv fn draw_posts(
     scale: f32,
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let muted_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
     if state.loading {
@@ -906,6 +937,7 @@ priv fn draw_posts(
                 scale,
                 tz_offset_min,
                 catalog.clone(),
+                emoji.clone(),
             )
         }
     })
@@ -921,6 +953,7 @@ priv fn draw_post_card(
     scale: f32,
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let card_st = v.style(ui.Style {
         bg: .Some(pal.bg_elevated)
@@ -948,10 +981,17 @@ priv fn draw_post_card(
             gap: 8.0 * scale
             align: .Center
         }, { mut v =>
-            v.text("name", name.clone(), name_st)
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
+                "name",
+                name.clone(),
+                name_st,
+                12.5 * scale,
+                emoji.clone(),
+            )
             v.text("time", time.clone(), time_st)
         })
-        render_post(mut v, post.clone(), image_id, pal, scale)
+        render_post(mut v, post.clone(), image_id, pal, scale, emoji.clone())
     })
 }
 
@@ -962,6 +1002,7 @@ priv fn render_post(
     image_id: ui.ImageId,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     match post.content.clone() {
         Option.Some(.Image(image)) => {
@@ -992,14 +1033,28 @@ priv fn render_post(
                     })
                 }
                 let caption_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg))
-                v.text("caption", image.caption.clone(), caption_st)
+                wf.app.emoji_color.text_with_emoji(
+                    mut v,
+                    "caption",
+                    image.caption.clone(),
+                    caption_st,
+                    12.5 * scale,
+                    emoji.clone(),
+                )
                 return
             }
         },
         _ => (),
     }
     let body_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg))
-    v.text("body", wf.model.message_text(post.clone()), body_st)
+    wf.app.emoji_color.text_with_emoji(
+        mut v,
+        "body",
+        wf.model.message_text(post.clone()),
+        body_st,
+        12.5 * scale,
+        emoji.clone(),
+    )
 }
 
 /// Los botones que siguen a un canal o que crean uno.
@@ -1107,6 +1162,26 @@ pub fn draw_list(
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
 ) {
+    draw_list_with_emoji(
+        mut v,
+        state,
+        pal,
+        scale,
+        tz_offset_min,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_list_with_emoji(
+    mut v: ui.View<NewsletterMsg>,
+    state: NewsletterPanelState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let visible = visible_newsletters(state.newsletters.clone(), state.search.clone())
     v.scroll("newsletter-list", ui.Box {
         w: .Fill
@@ -1123,9 +1198,10 @@ pub fn draw_list(
                 scale,
                 tz_offset_min,
                 catalog.clone(),
+                emoji.clone(),
             )
         }
-        draw_suggestions(mut v, pal, scale, catalog.clone())
+        draw_suggestions(mut v, pal, scale, catalog.clone(), emoji.clone())
     })
 }
 
@@ -1138,6 +1214,7 @@ priv fn draw_list_row(
     scale: f32,
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let active = match state.selected.clone() {
         Option.Some(jid) => jid == newsletter.jid,
@@ -1192,22 +1269,28 @@ priv fn draw_list_row(
                 gap: 8.0 * scale
                 align: .Center
             }, { mut v =>
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "name",
                     wf.app.uix.ellipsize_chars(newsletter.name.clone(), 26u64),
                     .Fill,
                     .Hug,
                     name_st,
+                    12.5 * scale,
+                    emoji.clone(),
                 )
                 if badge {
                     draw_badge(mut v, "newsletter-local-badge", catalog.t("local"), pal, scale)
                 }
                 v.text("time", time.clone(), time_st)
             })
-            v.text(
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
                 "preview",
                 wf.app.uix.ellipsize_chars(preview.clone(), 42u64),
                 preview_st,
+                12.0 * scale,
+                emoji.clone(),
             )
         })
     })
@@ -1219,6 +1302,7 @@ priv fn draw_suggestions(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let title_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.fg_muted))
     v.col("newsletter-suggestions", ui.Box {
@@ -1246,6 +1330,7 @@ priv fn draw_suggestions(
                 pal,
                 scale,
                 catalog.clone(),
+                emoji.clone(),
             )
             index += 1u64
         }
@@ -1260,6 +1345,7 @@ priv fn draw_suggestion_row(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let name_st = v.style(wf.app.theme.semi_style(12.5 * scale, pal.fg))
     let tick_st = v.style(ui.Style {
@@ -1294,10 +1380,13 @@ priv fn draw_suggestion_row(
                 gap: 6.0 * scale
                 align: .Center
             }, { mut v =>
-                v.text(
+                wf.app.emoji_color.text_with_emoji(
+                    mut v,
                     "name",
                     wf.app.uix.ellipsize_chars(name.clone(), 22u64),
                     name_st,
+                    12.5 * scale,
+                    emoji.clone(),
                 )
                 v.row("verified", ui.Box {
                     w: .Fixed { pt: 16.0 * scale }
@@ -1316,7 +1405,14 @@ priv fn draw_suggestion_row(
                     )
                 })
             })
-            v.text("followers", followers_label.clone(), followers_st)
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
+                "followers",
+                followers_label.clone(),
+                followers_st,
+                12.0 * scale,
+                emoji.clone(),
+            )
         })
         draw_outline_pill(
             mut v,

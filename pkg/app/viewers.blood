@@ -1021,6 +1021,28 @@ pub fn render_avatar_viewer(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
+    render_avatar_viewer_with(
+        mut v,
+        viewer,
+        avatar_image,
+        viewport_w,
+        viewport_h,
+        scale,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn render_avatar_viewer_with(
+    mut v: ui.View<ViewerMsg>,
+    viewer: AvatarViewer,
+    avatar_image: ui.ImageId,
+    viewport_w: f32,
+    viewport_h: f32,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let side = avatar_viewer_side(viewport_w, viewport_h)
     let name = viewer.name.trim().clone()
     let root_st = v.style(ui.Style { bg: .Some(avatar_backdrop_color()) })
@@ -1063,7 +1085,14 @@ pub fn render_avatar_viewer(
             })
         }
         if !name.is_empty() {
-            v.text("avatar-viewer-name", name.clone(), name_st)
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
+                "avatar-viewer-name",
+                name.clone(),
+                name_st,
+                16.0 * scale,
+                emoji.clone(),
+            )
         }
     })
 }
@@ -1075,12 +1104,22 @@ priv fn viewer_info_row(
     label: str,
     value: str,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let label_st = v.style(wf.app.theme.text_style(11.0 * scale, viewer_muted_color()))
     let value_st = v.style(wf.app.theme.text_style(13.5 * scale, rgb_hex(0xffffffu32)))
     v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0 * scale }, { mut v =>
         v.text("label", label, label_st)
-        v.text("value", value, value_st)
+        wf.app.emoji_color.text_box_with_emoji(
+            mut v,
+            "value",
+            value,
+            ui.Sizing.Hug,
+            ui.Sizing.Hug,
+            value_st,
+            13.5 * scale,
+            emoji.clone(),
+        )
     })
 }
 
@@ -1092,6 +1131,26 @@ pub fn render_viewer_info_card(
     status_label: str,
     scale: f32,
     catalog: wf.i18n.Catalog,
+) {
+    render_viewer_info_card_with(
+        mut v,
+        sender_name,
+        date_label,
+        status_label,
+        scale,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn render_viewer_info_card_with(
+    mut v: ui.View<ViewerMsg>,
+    sender_name: str,
+    date_label: str,
+    status_label: str,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let backdrop_st = v.style(ui.Style {
         overlay: true
@@ -1144,9 +1203,9 @@ pub fn render_viewer_info_card(
                     wf.app.uix.icon_view(mut v, "ic", VIEWER_INFO_CLOSE_ICON * scale, .Close, close_color, 1.7)
                 })
             })
-            viewer_info_row(mut v, "viewer-info-sender", catalog.t("Sender"), sender_name, scale)
-            viewer_info_row(mut v, "viewer-info-date", catalog.t("Date"), date_label, scale)
-            viewer_info_row(mut v, "viewer-info-status", catalog.t("Status"), status_label, scale)
+            viewer_info_row(mut v, "viewer-info-sender", catalog.t("Sender"), sender_name, scale, emoji.clone())
+            viewer_info_row(mut v, "viewer-info-date", catalog.t("Date"), date_label, scale, emoji.clone())
+            viewer_info_row(mut v, "viewer-info-status", catalog.t("Status"), status_label, scale, emoji.clone())
         })
     })
 }
@@ -1168,6 +1227,40 @@ pub fn render_image_viewer(
     pinned: bool,
     images: Map<str, ui.ImageId>,
     fit_override: Option<(f32, f32)>,
+) {
+    render_image_viewer_with(
+        mut v,
+        state,
+        status,
+        pal,
+        catalog,
+        scale,
+        viewport_w,
+        viewport_h,
+        tz_offset_min,
+        starred,
+        pinned,
+        images,
+        fit_override,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn render_image_viewer_with(
+    mut v: ui.View<ViewerMsg>,
+    state: ViewerState,
+    status: wf.protocol.MessageStatus,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+    scale: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+    tz_offset_min: i32,
+    starred: bool,
+    pinned: bool,
+    images: Map<str, ui.ImageId>,
+    fit_override: Option<(f32, f32)>,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let viewer: ImageViewer = match state.image_viewer.clone() {
         .Some(value) => value,
@@ -1290,7 +1383,14 @@ pub fn render_image_viewer(
                     )
                     v.col("viewer-header-text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 * scale }, { mut v =>
                         let short_name = wf.app.uix.ellipsize_chars(sender_name.clone(), 30u64)
-                        v.text("sender", short_name, name_st)
+                        wf.app.emoji_color.text_with_emoji(
+                            mut v,
+                            "sender",
+                            short_name,
+                            name_st,
+                            13.5 * scale,
+                            emoji.clone(),
+                        )
                         v.text("date", date_label.clone(), date_st)
                     })
                 })
@@ -1349,7 +1449,7 @@ pub fn render_image_viewer(
                     style: reactions_st
                 }, { mut v =>
                     for r in 0..quick.len() {
-                        let emoji = quick[r].clone()
+                        let glyph = quick[r].clone()
                         let btn_key = "viewer-reaction-${r}"
                         v.row(btn_key, ui.Box {
                             w: .Fixed { pt: VIEWER_REACTION_BUTTON * scale }
@@ -1358,8 +1458,15 @@ pub fn render_image_viewer(
                             justify: .Center
                             style: reaction_btn_st
                         }, { mut v =>
-                            v.on_click(ViewerMsg.React { emoji: emoji.clone() })
-                            v.text("emoji", emoji.clone(), reaction_txt)
+                            v.on_click(ViewerMsg.React { emoji: glyph.clone() })
+                            wf.app.emoji_color.text_with_emoji(
+                                mut v,
+                                "emoji",
+                                glyph.clone(),
+                                reaction_txt,
+                                16.0 * scale,
+                                emoji.clone(),
+                            )
                         })
                     }
                 })
@@ -1415,7 +1522,19 @@ pub fn render_image_viewer(
                             max_w: VIEWER_CAPTION_MAX_WIDTH * scale
                             style: caption_box_st
                         }, { mut v =>
-                            v.text_box("viewer-caption", short, ui.Sizing.Fill, ui.Sizing.Hug, caption_txt)
+                            wf.app.emoji_color.wrapped_text_with_emoji(
+                                mut v,
+                                "viewer-caption",
+                                short,
+                                VIEWER_CAPTION_MAX_WIDTH * scale - 48.0 * scale,
+                                ui.Sizing.Fill,
+                                caption_txt,
+                                caption_txt,
+                                ui.Font.sized(13.5 * scale, ui.FACE_REGULAR),
+                                13.5 * scale,
+                                .Center,
+                                emoji.clone(),
+                            )
                         })
                     }
                 })
@@ -1503,13 +1622,14 @@ pub fn render_image_viewer(
         })
         if info_open {
             let status_label = viewer_status_label(status.clone(), catalog.clone())
-            render_viewer_info_card(
+            render_viewer_info_card_with(
                 mut v,
                 sender_name.clone(),
                 date_label.clone(),
                 status_label.clone(),
                 scale,
                 catalog.clone(),
+                emoji.clone(),
             )
         }
     })

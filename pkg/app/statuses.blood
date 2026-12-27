@@ -328,6 +328,8 @@ pub struct StatusState {
     pub connected: bool = true
     /// The chat id that carries the statuses of the account.
     pub statuses_chat: str = ""
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 // ---------------------------------------------------------------------------
@@ -3810,7 +3812,11 @@ priv fn draw_viewer(
                     h: .Hug
                     gap: 2.0 * scale
                 }, { mut v =>
-                    v.text("viewer-name", name_text.clone(), name_st)
+                    if state.emoji.enabled && wf.app.emoji_color.has_emoji(name_text.clone()) {
+                        wf.app.emoji_color.text_with_emoji(mut v, "viewer-name", name_text.clone(), name_st, 13.5 * scale, state.emoji.clone())
+                    } else {
+                        v.text("viewer-name", name_text.clone(), name_st)
+                    }
                     v.row("viewer-meta", ui.Box {
                         w: .Fill
                         h: .Hug
@@ -3868,6 +3874,7 @@ priv fn draw_viewer(
                         scale,
                         catalog,
                         playback.clone(),
+                        state.emoji.clone(),
                     )
                 })
                 if can_navigate {
@@ -3912,7 +3919,7 @@ priv fn draw_viewer(
     })
 }
 
-priv fn draw_caption<Msg>(mut v: ui.View<Msg>, key: str, caption: str, content_w: f32, scale: f32) {
+priv fn draw_caption<Msg>(mut v: ui.View<Msg>, key: str, caption: str, content_w: f32, scale: f32, emoji: wf.app.emoji_color.EmojiImages) {
     if caption.trim().is_empty() {
         return
     }
@@ -3924,6 +3931,26 @@ priv fn draw_caption<Msg>(mut v: ui.View<Msg>, key: str, caption: str, content_w
         font: ui.Font.aligned(15.0 * scale, ui.FACE_REGULAR, .Center)
         color: .Some(white(1.0))
     })
+    if emoji.enabled && wf.app.emoji_color.has_emoji(caption.clone()) {
+        let txt_st = v.style(ui.Style {
+            font: ui.Font.aligned(15.0 * scale, ui.FACE_REGULAR, .Center)
+            color: .Some(white(1.0))
+        })
+        wf.app.emoji_color.wrapped_text_with_emoji(
+            mut v,
+            key,
+            caption.trim().clone(),
+            max_w,
+            ui.Sizing.Fixed { pt: max_w },
+            st,
+            txt_st,
+            ui.Font.aligned(15.0 * scale, ui.FACE_REGULAR, .Center),
+            15.0 * scale,
+            .Center,
+            emoji,
+        )
+        return
+    }
     v.text_box(key, caption.trim().clone(), .Fixed { pt: max_w }, .Hug, st)
 }
 
@@ -3939,6 +3966,7 @@ priv fn draw_message_content(
     scale: f32,
     catalog: wf.i18n.Catalog,
     playback: Option<wf.app.video.VideoPlayback>,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     match message.content.clone() {
         .Some(.Text(text_content)) => {
@@ -3952,7 +3980,23 @@ priv fn draw_message_content(
             } else {
                 text_content.text.clone()
             }
-            v.text_box("status-text", body, .Fixed { pt: text_w }, .Hug, st)
+            if emoji.enabled && wf.app.emoji_color.has_emoji(body.clone()) {
+                wf.app.emoji_color.wrapped_text_with_emoji(
+                    mut v,
+                    "status-text",
+                    body,
+                    text_w,
+                    ui.Sizing.Fixed { pt: text_w },
+                    st,
+                    st,
+                    ui.Font.aligned(26.0 * scale, ui.FACE_BOLD, .Center),
+                    26.0 * scale,
+                    .Center,
+                    emoji,
+                )
+            } else {
+                v.text_box("status-text", body, .Fixed { pt: text_w }, .Hug, st)
+            }
         },
         .Some(.Image(image)) => {
             let image_id = image_of(images.clone(), message.id.clone())
@@ -3985,7 +4029,7 @@ priv fn draw_message_content(
                     })
                 },
             }
-            draw_caption(mut v, "status-caption", image.caption.clone(), content_w, scale)
+            draw_caption(mut v, "status-caption", image.caption.clone(), content_w, scale, emoji.clone())
         },
         .Some(.Attachment(attachment)) => {
             let caption = attachment.caption.clone()
@@ -4010,15 +4054,15 @@ priv fn draw_message_content(
                     { fraction => StatusMsg.VideoSeekTo { message_id: id.clone(), fraction: fraction } },
                     Option<StatusMsg>.Some(StatusMsg.VideoMute),
                 )
-                draw_caption(mut v, "status-video-caption", caption.clone(), content_w, scale)
+                draw_caption(mut v, "status-video-caption", caption.clone(), content_w, scale, emoji.clone())
             } else {
                 let label = if attachment.file_name.trim().is_empty() {
                     catalog.t(TEXT_DOCUMENT)
                 } else {
                     attachment.file_name.clone()
                 }
-                draw_caption(mut v, "status-attachment-caption", label, content_w, scale)
-                draw_caption(mut v, "status-attachment-extra", caption.clone(), content_w, scale)
+                draw_caption(mut v, "status-attachment-caption", label, content_w, scale, emoji.clone())
+                draw_caption(mut v, "status-attachment-extra", caption.clone(), content_w, scale, emoji.clone())
             }
         },
         _ => {

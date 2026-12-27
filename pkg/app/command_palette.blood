@@ -433,6 +433,26 @@ pub fn draw(
     scale: f32,
     mut v: ui.View<CommandPaletteMsg>,
 ) {
+    draw_with_emoji(
+        state,
+        chats,
+        catalog,
+        pal,
+        scale,
+        mut v,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_with_emoji(
+    state: CommandPaletteState,
+    chats: [wf.protocol.Chat],
+    catalog: wf.i18n.Catalog,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    mut v: ui.View<CommandPaletteMsg>,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let matches = palette_matches(state.query.clone(), chats, catalog.clone())
     let commands = matches.commands.clone()
     let chat_results = matches.chats.clone()
@@ -556,7 +576,7 @@ pub fn draw(
                                 .Some(idx) => idx == cmd_count + i,
                                 .None => false,
                             }
-                            draw_chat_row(mut v, i, chat, selected, pal, scale, item_st)
+                            draw_chat_row(mut v, i, chat, selected, pal, scale, item_st, emoji.clone())
                         }
                     }
                     if total == 0u64 {
@@ -619,6 +639,7 @@ priv fn draw_chat_row(
     pal: wf.app.theme.Palette,
     scale: f32,
     item_st: ui.StyleId,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let st = row_style(mut v, selected, pal, scale)
     let key = "palette-chat-${index}"
@@ -636,7 +657,16 @@ priv fn draw_chat_row(
         v.on_click(CommandPaletteMsg.ExecuteChat { chat_id: id.clone() })
         wf.app.uix.avatar_circle(mut v, "av", chat.id.clone(), title.clone(), 20.0 * scale, pal.is_dark, ui.ImageId.none())
         v.col("title-wrap", ui.Box { w: .Fill, h: .Hug }, { mut v =>
-            v.text("title", title.clone(), item_st)
+            wf.app.emoji_color.text_box_with_emoji(
+                mut v,
+                "title",
+                title.clone(),
+                .Hug,
+                .Hug,
+                item_st,
+                14.0 * scale,
+                emoji.clone(),
+            )
         })
         if unread > 0u32 {
             draw_unread(mut v, unread, pal, scale)

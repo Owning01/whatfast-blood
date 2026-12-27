@@ -997,6 +997,7 @@ priv fn draw_participant_menu_row(
     label: str,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
     move msg: ParticipantMenuMsg,
 ) {
     let row_st = v.style(ui.Style {
@@ -1015,7 +1016,14 @@ priv fn draw_participant_menu_row(
     }, { mut v =>
         v.on_click(move msg)
         wf.app.uix.icon_view(mut v, "ic", 16.0 * scale, icon, fg, 1.7)
-        v.text("lbl", label.clone(), label_st)
+        wf.app.emoji_color.text_with_emoji(
+            mut v,
+            "lbl",
+            label.clone(),
+            label_st,
+            12.5 * scale,
+            emoji.clone(),
+        )
     })
 }
 
@@ -1029,6 +1037,28 @@ pub fn draw_participant_menu(
     pal: wf.app.theme.Palette,
     scale_in: f32,
     catalog: wf.i18n.Catalog,
+) {
+    draw_participant_menu_with(
+        mut v,
+        panel,
+        viewport_width,
+        viewport_height,
+        pal,
+        scale_in,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_participant_menu_with(
+    mut v: ui.View<ParticipantMenuMsg>,
+    panel: ParticipantMenuPanel,
+    viewport_width: f32,
+    viewport_height: f32,
+    pal: wf.app.theme.Palette,
+    scale_in: f32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let menu = match panel.state {
         Option.Some(value) => value,
@@ -1068,7 +1098,14 @@ pub fn draw_participant_menu(
                 gap: 2.0 * scale
                 pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
             }, { mut v =>
-                v.text("participant-menu-name", menu.name.clone(), name_st)
+                wf.app.emoji_color.text_with_emoji(
+                    mut v,
+                    "participant-menu-name",
+                    menu.name.clone(),
+                    name_st,
+                    12.5 * scale,
+                    emoji.clone(),
+                )
                 if menu.shows_number {
                     v.text("participant-menu-phone", participant_menu_phone(menu.clone()), phone_st)
                 }
@@ -1082,6 +1119,7 @@ pub fn draw_participant_menu(
                 message_label,
                 pal,
                 scale,
+                emoji.clone(),
                 ParticipantMenuMsg.Message,
             )
             draw_participant_menu_row(
@@ -1091,6 +1129,7 @@ pub fn draw_participant_menu(
                 catalog.t("Reply privately"),
                 pal,
                 scale,
+                emoji.clone(),
                 ParticipantMenuMsg.ReplyPrivately,
             )
             if menu.shows_number {
@@ -1101,6 +1140,7 @@ pub fn draw_participant_menu(
                     catalog.t("Copy number"),
                     pal,
                     scale,
+                    emoji.clone(),
                     ParticipantMenuMsg.CopyNumber,
                 )
             }
@@ -1279,6 +1319,22 @@ pub fn draw_reaction_details(
     avatars: Map<str, ui.ImageId>,
     pal: wf.app.theme.Palette,
 ) {
+    draw_reaction_details_with(
+        mut v,
+        panel,
+        avatars,
+        pal,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_reaction_details_with(
+    mut v: ui.View<ReactionDetailsMsg>,
+    panel: ReactionDetailsPanel,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let details = match panel.state {
         Option.Some(value) => value,
         Option.None => return,
@@ -1322,7 +1378,14 @@ pub fn draw_reaction_details(
                     w: .Hug
                     h: .Hug
                 }, { mut v =>
-                    v.text("reaction-details-title", reaction_details_title(details.emoji.clone()), title_st)
+                    wf.app.emoji_color.text_with_emoji(
+                        mut v,
+                        "reaction-details-title",
+                        reaction_details_title(details.emoji.clone()),
+                        title_st,
+                        13.5,
+                        emoji.clone(),
+                    )
                     v.text("reaction-details-count", reaction_details_count_label(count), sub_st)
                 })
                 let close_row_st = v.style(ui.Style {
@@ -1387,7 +1450,14 @@ pub fn draw_reaction_details(
                             h: .Hug
                             gap: 1.0
                         }, { mut v =>
-                            v.text("reaction-detail-name", name.clone(), name_st)
+                            wf.app.emoji_color.text_with_emoji(
+                                mut v,
+                                "reaction-detail-name",
+                                name.clone(),
+                                name_st,
+                                12.5,
+                                emoji.clone(),
+                            )
                             v.text("reaction-detail-detail", detail_text.clone(), detail_st)
                         })
                     })
@@ -1415,6 +1485,38 @@ pub fn draw(
     scale_in: f32,
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
+) {
+    draw_with_emoji(
+        mut v,
+        panel,
+        chat,
+        chats,
+        messages,
+        is_favorite,
+        chat_avatar,
+        avatars,
+        pal,
+        scale_in,
+        tz_offset_min,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_with_emoji(
+    mut v: ui.View<ChatInfoMsg>,
+    panel: ChatInfoPanel,
+    chat: Option<wf.protocol.Chat>,
+    chats: Vec<wf.protocol.Chat>,
+    messages: Vec<wf.protocol.Message>,
+    is_favorite: bool,
+    chat_avatar: ui.ImageId,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale_in: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let state = match panel.state.clone() {
         Option.Some(value) => value,
@@ -1458,6 +1560,7 @@ pub fn draw(
                 is_group,
                 pal,
                 scale,
+                emoji.clone(),
             )
             if state.loading {
                 let loading_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
@@ -1488,6 +1591,7 @@ pub fn draw(
                     scale,
                     tz_offset_min,
                     catalog,
+                    emoji.clone(),
                 )
             }
         })
@@ -1536,6 +1640,7 @@ priv fn draw_identity(
     is_group: bool,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let title_st = v.style(wf.app.theme.semi_style(17.5 * scale, pal.fg))
     let sub_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
@@ -1560,7 +1665,14 @@ priv fn draw_identity(
             h: .Hug
             justify: .Center
         }, { mut v =>
-            v.text("chat-info-name", title.clone(), title_st)
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
+                "chat-info-name",
+                title.clone(),
+                title_st,
+                17.5 * scale,
+                emoji.clone(),
+            )
         })
         if !subtitle_text.is_empty() {
             v.row("chat-info-sub-row", ui.Box {
@@ -1568,7 +1680,14 @@ priv fn draw_identity(
                 h: .Hug
                 justify: .Center
             }, { mut v =>
-                v.text("chat-info-sub", subtitle_text.clone(), sub_st)
+                wf.app.emoji_color.text_with_emoji(
+                    mut v,
+                    "chat-info-sub",
+                    subtitle_text.clone(),
+                    sub_st,
+                    12.5 * scale,
+                    emoji.clone(),
+                )
             })
         }
     })
@@ -1608,6 +1727,7 @@ priv fn draw_section(
     row: InfoRow,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let label_st = v.style(wf.app.theme.semi_style(13.0 * scale, pal.fg))
     let value_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
@@ -1617,7 +1737,14 @@ priv fn draw_section(
         gap: 4.0 * scale
     }, { mut v =>
         v.text("label", row.title.clone(), label_st)
-        v.text("value", row.value.clone(), value_st)
+        wf.app.emoji_color.text_with_emoji(
+            mut v,
+            "value",
+            row.value.clone(),
+            value_st,
+            12.5 * scale,
+            emoji.clone(),
+        )
     })
 }
 
@@ -1661,13 +1788,14 @@ priv fn draw_info_body(
     scale: f32,
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
-    draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog)
+    draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog, emoji.clone())
     draw_timer_card(mut v, info.clone(), pal, scale, catalog)
     if !is_group {
         let rows = detail_rows(info.clone(), chat.clone(), false, catalog)
         for i in 0..rows.len() {
-            draw_section(mut v, "chat-info-row-${i}", rows[i].clone(), pal, scale)
+            draw_section(mut v, "chat-info-row-${i}", rows[i].clone(), pal, scale, emoji.clone())
         }
     } else {
         let description = if info.description.is_empty() {
@@ -1681,6 +1809,7 @@ priv fn draw_info_body(
             InfoRow { title: catalog.t("Description"), value: description },
             pal,
             scale,
+            emoji.clone(),
         )
         if info.created_at_ms > 0i64 {
             match created_label_at_offset(
@@ -1709,6 +1838,7 @@ priv fn draw_info_body(
                 },
                 pal,
                 scale,
+                emoji.clone(),
             )
         }
         let notes = group_notes(info.clone(), catalog)
@@ -1720,7 +1850,14 @@ priv fn draw_info_body(
                 gap: 4.0 * scale
             }, { mut v =>
                 for i in 0..notes.len() {
-                    v.text("note-${i}", "• ${notes[i]}", note_st)
+                    wf.app.emoji_color.text_with_emoji(
+                        mut v,
+                        "note-${i}",
+                        "• ${notes[i]}",
+                        note_st,
+                        11.0 * scale,
+                        emoji.clone(),
+                    )
                 }
             })
         }
@@ -1732,6 +1869,7 @@ priv fn draw_info_body(
                 pal,
                 scale,
                 catalog,
+                emoji.clone(),
             )
         }
     }
@@ -1785,6 +1923,7 @@ priv fn draw_info_body(
             InfoRow { title: catalog.t("WhatsApp address"), value: info.address.clone() },
             pal,
             scale,
+            emoji.clone(),
         )
     }
     wf.app.uix.divider_h(mut v, "chat-info-footer-div", pal.border)
@@ -1824,6 +1963,7 @@ priv fn draw_media_card(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let counts = resolve_media_counts(state.media_counts, messages)
     let active_tab = state.media_tab.clone()
@@ -1885,7 +2025,16 @@ priv fn draw_media_card(
                         h: .Hug
                         style: row_st
                     }, { mut v =>
-                        v.text("lbl", shown.clone(), item_st)
+                        wf.app.emoji_color.text_box_with_emoji(
+                            mut v,
+                            "lbl",
+                            shown.clone(),
+                            ui.Sizing.Hug,
+                            ui.Sizing.Hug,
+                            item_st,
+                            11.0 * scale,
+                            emoji.clone(),
+                        )
                     })
                 }
             })
@@ -2022,6 +2171,7 @@ priv fn draw_members(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let count = info.participants.len()
     let shown = if count > MAX_MEMBER_ROWS { MAX_MEMBER_ROWS } else { count }
@@ -2080,7 +2230,14 @@ priv fn draw_members(
                     h: .Hug
                     gap: 1.0 * scale
                 }, { mut v =>
-                    v.text("member-name", shown_name.clone(), name_st)
+                    wf.app.emoji_color.text_with_emoji(
+                        mut v,
+                        "member-name",
+                        shown_name.clone(),
+                        name_st,
+                        12.5 * scale,
+                        emoji.clone(),
+                    )
                     if !phone_detail.is_empty() {
                         v.text("member-phone", phone_detail.clone(), phone_st)
                     }

@@ -2086,6 +2086,28 @@ pub fn draw_create_group(
     catalog: wf.i18n.Catalog,
     mut v: ui.View<OverlaysMsg>,
 ) {
+    draw_create_group_with_emoji(
+        state,
+        chats,
+        connected,
+        scale,
+        pal,
+        catalog,
+        mut v,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_create_group_with_emoji(
+    state: OverlaysState,
+    chats: [wf.protocol.Chat],
+    connected: bool,
+    scale: f32,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+    mut v: ui.View<OverlaysMsg>,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     let group = match state.create_group.clone() {
         .Some(value) => value
         .None => return
@@ -2257,10 +2279,13 @@ pub fn draw_create_group(
                                     w: .Fill
                                     h: .Hug
                                 }) { mut v =>
-                                    v.text(
+                                    wf.app.emoji_color.text_with_emoji(
+                                        mut v,
                                         "title",
                                         wf.app.uix.ellipsize_chars(title.clone(), GROUP_TITLE_MAX_CHARS),
                                         row_title_st,
+                                        GROUP_ROW_TITLE_SIZE * s,
+                                        emoji.clone(),
                                     )
                                 }
                                 if selected {
@@ -2342,6 +2367,30 @@ pub fn draw_overlays(
     catalog: wf.i18n.Catalog,
     mut v: ui.View<OverlaysMsg>,
 ) {
+    draw_overlays_with_emoji(
+        state,
+        messages,
+        chats,
+        connected,
+        scale,
+        pal,
+        catalog,
+        mut v,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_overlays_with_emoji(
+    state: OverlaysState,
+    messages: [wf.protocol.Message],
+    chats: [wf.protocol.Chat],
+    connected: bool,
+    scale: f32,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+    mut v: ui.View<OverlaysMsg>,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     if state.confirm_logout_open {
         draw_logout_confirm(scale, pal.clone(), catalog.clone(), mut v)
     }
@@ -2365,7 +2414,7 @@ pub fn draw_overlays(
         )
     }
     if state.create_group.is_some() {
-        draw_create_group(
+        draw_create_group_with_emoji(
             state.clone(),
             chats,
             connected,
@@ -2373,6 +2422,7 @@ pub fn draw_overlays(
             pal.clone(),
             catalog.clone(),
             mut v,
+            emoji.clone(),
         )
     }
     if state.pin_dialog.is_some() {

@@ -83,6 +83,8 @@ pub struct EmojiPanelState {
     pub last_picked: str = ""
     /// La pestana activa del pie (emojis, GIF o stickers).
     pub tab: ComposerTab = ComposerTab.Emoji
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 /// Un estado nuevo y vacio (los recientes se leen al abrir o con
@@ -484,6 +486,7 @@ pub fn draw(
     let reaction_mode = state.reaction_mode
     let has_own_reaction = state.has_own_reaction
     let tab = state.tab
+    let emoji = state.emoji.clone()
     let layout = panel_layout(category, query.clone(), recent.clone(), viewport_height, scale)
     let cell = EMOJI_CELL * scale
     let gap = EMOJI_GAP * scale
@@ -501,7 +504,7 @@ pub fn draw(
         h: .Fixed { pt: layout.height }
         style: panel_st
     }, { mut v =>
-        draw_categories(mut v, category, pal, scale)
+        draw_categories(mut v, category, pal, scale, emoji.clone())
         draw_search(mut v, query.clone(), reaction_mode, has_own_reaction, pal, scale, catalog.clone())
         let rows = panel_rows(category, query.clone(), recent.clone(), layout.columns, catalog.clone())
         v.scroll("emoji-results", ui.Box {
@@ -511,7 +514,7 @@ pub fn draw(
             for i in 0..rows.len() {
                 let row = rows[i].clone()
                 let row_key = row_key_of(row.row)
-                draw_panel_row(mut v, row_key, row, hovered.clone(), pal, scale, cell, gap, padding, glyph_size)
+                draw_panel_row(mut v, row_key, row, hovered.clone(), pal, scale, cell, gap, padding, glyph_size, emoji.clone())
             }
         })
         if reaction_mode {
@@ -540,6 +543,7 @@ priv fn draw_categories(
     active: wf.model.EmojiCategory,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let cats = wf.model.ALL
     let tab_size = CATEGORY_SIZE * scale
@@ -574,7 +578,7 @@ priv fn draw_categories(
                 style: tab_st
             }, { mut v =>
                 v.on_click(EmojiMsg.SelectCategory { category: category })
-                v.text("glyph", label.clone(), txt_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "glyph", label.clone(), txt_st, label_size, emoji.clone())
                 v.rect("line", ui.Box { w: .Fixed { pt: CATEGORY_LINE * scale }, h: .Fixed { pt: 2.0 }, style: line_st })
             })
         }
@@ -636,6 +640,7 @@ priv fn draw_panel_row(
     gap: f32,
     padding: f32,
     glyph_size: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     match row.kind {
         .RecentTitle { label } => {
@@ -650,7 +655,7 @@ priv fn draw_panel_row(
             })
         },
         .RecentRow { cells } => {
-            draw_cell_row(mut v, key, cells, hovered.clone(), pal, scale, cell, gap, padding, glyph_size)
+            draw_cell_row(mut v, key, cells, hovered.clone(), pal, scale, cell, gap, padding, glyph_size, emoji.clone())
         },
         .SectionTitle { label } => {
             let st = v.style(wf.app.theme.semi_style(13.0 * scale, pal.fg))
@@ -676,7 +681,7 @@ priv fn draw_panel_row(
             })
         },
         .GridRow { cells } => {
-            draw_cell_row(mut v, key, cells, hovered.clone(), pal, scale, cell, gap, padding, glyph_size)
+            draw_cell_row(mut v, key, cells, hovered.clone(), pal, scale, cell, gap, padding, glyph_size, emoji.clone())
         },
     }
 }
@@ -693,6 +698,7 @@ priv fn draw_cell_row(
     gap: f32,
     padding: f32,
     glyph_size: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let row_key = "${key}-row"
     v.row(row_key, ui.Box {
@@ -704,7 +710,7 @@ priv fn draw_cell_row(
     }, { mut v =>
         for i in 0..cells.len() {
             let item = cells[i].clone()
-            draw_cell(mut v, item, hovered.clone(), pal, scale, cell, glyph_size)
+            draw_cell(mut v, item, hovered.clone(), pal, scale, cell, glyph_size, emoji.clone())
         }
     })
 }
@@ -718,6 +724,7 @@ priv fn draw_cell(
     scale: f32,
     cell: f32,
     glyph_size: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let glyph = item.emoji.clone()
     let is_hovered = match hovered {
@@ -745,7 +752,23 @@ priv fn draw_cell(
         style: st
     }, { mut v =>
         v.on_click(EmojiMsg.PickEmoji { emoji: glyph.clone() })
-        v.text("g", glyph.clone(), txt)
+        if emoji.enabled && wf.app.emoji_color.has_emoji(glyph.clone()) {
+            match emoji.ids.lookup_str(glyph.clone()) {
+                .Some(id) => if !id.is_none() {
+                    v.image("g", ui.Size { w: glyph_size, h: glyph_size }, id)
+                } else {
+                    v.spacer("g", ui.Sizing.Fixed { pt: glyph_size }, ui.Sizing.Fixed { pt: glyph_size })
+                },
+                .None => if emoji.failed.contains_str(glyph.clone()) {
+                    v.text("g", glyph.clone(), txt)
+                } else {
+                    // Pendiente: reserva el hueco sin caer a monocromo.
+                    v.spacer("g", ui.Sizing.Fixed { pt: glyph_size }, ui.Sizing.Fixed { pt: glyph_size })
+                },
+            }
+        } else {
+            v.text("g", glyph.clone(), txt)
+        }
     })
 }
 

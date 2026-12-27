@@ -188,6 +188,27 @@ pub struct App {
     pub image_releases: u64 = 0u64
     pub image_decodes: u64 = 0u64
     pub image_failures: u64 = 0u64
+    /// Emojis a color: fuente CBDT/CBLC parseada y cache de glifos.
+    pub emoji_font_data: wf.app.emoji_color.FontData = wf.app.emoji_color.FontData.empty()
+    pub emoji_font_loaded: bool = false
+    pub emoji_glyph_cache: Map<str, u32> = Map.new()
+    pub emoji_glyph_rgba: Map<u32, wf.app.emoji_color.GlyphRgba> = Map.new()
+    pub emoji_image_ids: Map<u32, ui.ImageId> = Map.new()
+    pub emoji_lru: Vec<u32> = []
+    pub emoji_attempted: Set<str> = Set.new()
+    pub emoji_failed: Set<str> = Set.new()
+    pub emoji_failed_glyphs: Set<u32> = Set.new()
+    pub emoji_attempted_glyphs: Set<u32> = Set.new()
+    pub emoji_uploads: u64 = 0u64
+    pub emoji_decodes: u64 = 0u64
+    pub emoji_failures: u64 = 0u64
+    pub emoji_pending: bool = false
+    pub emoji_queue: Vec<str> = []
+    pub emoji_queued: Set<str> = Set.new()
+    /// Clusters visibles en el ultimo descubrimiento (para no re-encolar en bucle
+    /// los que se desalojan estando todavia en pantalla).
+    pub emoji_visible: Set<str> = Set.new()
+    pub emoji_images: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
     /// Chats cuyo avatar ya se pidio al backend (GetChatAvatar).
     pub avatar_attempted: Set<str> = Set.new()
     /// Participantes cuyo avatar ya se pidio (GetParticipantAvatar).
@@ -3168,7 +3189,7 @@ pub fn App.image_of(app: App, path: str) -> Option<ui.ImageId> {
 
 /// Si el pipeline dejo imagenes referenciadas esperando otro cuadro.
 pub fn App.images_pending(app: App) -> bool {
-    app.image_pending
+    app.image_pending || app.emoji_pending
 }
 
 /// Ajusta el presupuesto del cache de imagenes (tests y memoria).
@@ -3756,6 +3777,372 @@ pub fn App.prepare_image_maps(mut app: App) needs { std.sys.Fs } {
         }
     }
     app.conversation = conv
+    app.prepare_emoji_images()
+}
+
+// ---------------------------------------------------------------------------
+// Emojis a color (CBDT/CBLC): descubrimiento, cache y subida GPU
+// ---------------------------------------------------------------------------
+
+/// Cuantos emojis distintos se mantienen subidos antes de reciclar el mas
+/// viejo (comparten el tope de 256 imagenes de Windows con avatares/fotos).
+pub const EMOJI_IMAGE_LIMIT: u64 = 192u64
+
+priv fn collect_text(text: str, mut out: Vec<str>, mut seen: Set<str>) {
+    wf.app.emoji_color.append_clusters(text, mut out, mut seen)
+}
+
+priv fn scan_protocol_message(m: wf.protocol.Message, mut out: Vec<str>, mut seen: Set<str>) {
+    collect_text(m.sender_name.clone(), mut out, mut seen)
+    match m.content.clone() {
+        .Some(.Text(t)) => {
+            collect_text(t.text, mut out, mut seen)
+            match t.link_preview {
+                .Some(lp) => {
+                    collect_text(lp.title, mut out, mut seen)
+                    collect_text(lp.description, mut out, mut seen)
+                    collect_text(lp.url, mut out, mut seen)
+                },
+                .None => (),
+            }
+        },
+        .Some(.Image(i)) => collect_text(i.caption, mut out, mut seen),
+        .Some(.Attachment(a)) => {
+            collect_text(a.caption, mut out, mut seen)
+            collect_text(a.file_name, mut out, mut seen)
+        },
+        .Some(.Location(l)) => {
+            collect_text(l.name, mut out, mut seen)
+            collect_text(l.address, mut out, mut seen)
+        },
+        .Some(.Contacts(cs)) => {
+            for ci in 0..cs.contacts.len() {
+                collect_text(cs.contacts[ci].display_name.clone(), mut out, mut seen)
+            }
+        },
+        .Some(.Poll(p)) => {
+            collect_text(p.question, mut out, mut seen)
+            for oi in 0..p.options.len() {
+                collect_text(p.options[oi].name.clone(), mut out, mut seen)
+            }
+        },
+        .Some(.Interactive(i)) => {
+            collect_text(i.title, mut out, mut seen)
+            collect_text(i.text, mut out, mut seen)
+            collect_text(i.footer, mut out, mut seen)
+            collect_text(i.button_text, mut out, mut seen)
+            for oi in 0..i.options.len() {
+                collect_text(i.options[oi].label.clone(), mut out, mut seen)
+                collect_text(i.options[oi].description.clone(), mut out, mut seen)
+            }
+        },
+        .Some(.Bot(b)) => collect_text(b.text, mut out, mut seen),
+        .Some(.Unsupported(u)) => collect_text(u.fallback_text, mut out, mut seen),
+        .None => (),
+    }
+    for ri in 0..m.reactions.len() {
+        collect_text(m.reactions[ri].emoji.clone(), mut out, mut seen)
+    }
+}
+
+priv fn scan_message_list(messages: Vec<wf.protocol.Message>, mut out: Vec<str>, mut seen: Set<str>) {
+    for i in 0..messages.len() {
+        scan_protocol_message(messages[i].clone(), mut out, mut seen)
+    }
+}
+
+priv fn scan_status_groups(groups: Vec<wf.protocol.StatusGroup>, mut out: Vec<str>, mut seen: Set<str>) {
+    for gi in 0..groups.len() {
+        let g = groups[gi].clone()
+        collect_text(g.sender_name, mut out, mut seen)
+        scan_message_list(g.messages, mut out, mut seen)
+    }
+}
+
+/// Reune los clusters emoji de todo lo visible que puede dibujarse a color:
+/// chat abierto (mensajes, reacciones, polls, interactive, replies), lista
+/// de chats (titulos y previews), estados, participantes y, si esta abierto,
+/// la parte visible del panel de emojis.
+pub fn App.discover_emoji_clusters(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    // Chat abierto: todos sus mensajes (incluye citas, reacciones, polls...).
+    match app.store.selected_chat_id.clone() {
+        .Some(id) => match app.store.messages_by_chat.lookup_str(id) {
+            .Some(list) => scan_message_list(list, mut out, mut seen),
+            .None => (),
+        },
+        .None => (),
+    }
+    // Lista de chats: titulos y previews.
+    for ci in 0..app.store.chats.len() {
+        let chat = app.store.chats[ci].clone()
+        collect_text(chat.title, mut out, mut seen)
+        collect_text(chat.last_message_preview, mut out, mut seen)
+        collect_text(chat.contact_name, mut out, mut seen)
+        collect_text(chat.push_name, mut out, mut seen)
+        collect_text(chat.business_name, mut out, mut seen)
+    }
+    // Estados (store y estado de la pantalla).
+    scan_status_groups(app.store.statuses, mut out, mut seen)
+    let st = app.screens.statuses.clone()
+    scan_status_groups(st.groups, mut out, mut seen)
+    // Participantes del grupo abierto (chat info / members).
+    for pair in app.store.group_info_by_chat.entries() {
+        let info = pair.1
+        collect_text(info.address, mut out, mut seen)
+        collect_text(info.about, mut out, mut seen)
+        collect_text(info.verified_name, mut out, mut seen)
+        collect_text(info.description, mut out, mut seen)
+        for pi in 0..info.participants.len() {
+            collect_text(info.participants[pi].display_name.clone(), mut out, mut seen)
+        }
+    }
+    // Recientes y filas visibles del panel de emojis.
+    for ri in 0..app.screens.emoji.recent.len() {
+        collect_text(app.screens.emoji.recent[ri].clone(), mut out, mut seen)
+    }
+    for ri in 0..app.conversation.emoji_panel.recent.len() {
+        collect_text(app.conversation.emoji_panel.recent[ri].clone(), mut out, mut seen)
+    }
+    if app.screens.emoji.open || app.conversation.emoji_panel.open {
+        let panel = if app.screens.emoji.open {
+            app.screens.emoji.clone()
+        } else {
+            app.conversation.emoji_panel.clone()
+        }
+        let cols = wf.app.emoji_panel.columns()
+        let rows = wf.app.emoji_panel.panel_rows(
+            panel.category,
+            panel.query,
+            panel.recent,
+            cols,
+            app.catalog.clone(),
+        )
+        // Solo las primeras filas (parte visible arriba del scroll).
+        let limit_rows = std.num.min<u64>(rows.len(), 10u64)
+        for r in 0..limit_rows {
+            match rows[r].kind.clone() {
+                .RecentRow { cells } => {
+                    for c in 0..cells.len() {
+                        collect_text(cells[c].emoji.clone(), mut out, mut seen)
+                    }
+                },
+                .GridRow { cells } => {
+                    for c in 0..cells.len() {
+                        collect_text(cells[c].emoji.clone(), mut out, mut seen)
+                    }
+                },
+                _ => (),
+            }
+        }
+        let cats = wf.model.ALL
+        for i in 0..cats.len {
+            let label = wf.app.emoji_panel.category_glyph(cats[i])
+            collect_text(label, mut out, mut seen)
+        }
+    }
+    // Reacciones rapidas fijas de visores/estados.
+    collect_text("👍 ❤️ 😂 😮 😢 🙏".clone(), mut out, mut seen)
+    out
+}
+
+/// Carga la fuente de emojis (usuario o Noto incluida) una sola vez.
+priv fn App.ensure_emoji_font(mut app: App) needs { std.sys.Env, std.sys.Fs } {
+    if app.emoji_font_loaded {
+        return
+    }
+    app.emoji_font_loaded = true
+    let emoji = wf.app.emoji_font.load()
+    let bytes = emoji.bytes
+    app.emoji_font_data = wf.app.emoji_color.parse_font(move bytes)
+}
+
+/// Instala bytes de fuente ya leidos (tests deterministas con SystemFs).
+pub fn App.install_emoji_font(mut app: App, move bytes: Vec<u8>) {
+    app.emoji_font_loaded = true
+    app.emoji_font_data = wf.app.emoji_color.parse_font(move bytes)
+}
+
+/// Arma el snapshot inmutable que consumen los helpers de dibujo.
+pub fn App.prepare_emoji_images(mut app: App) {
+    let em = wf.app.emoji_color.EmojiImages {
+        enabled: app.emoji_font_data.valid
+        failed: app.emoji_failed.clone()
+    }
+    for pair in app.emoji_glyph_cache.entries() {
+        let cluster = pair.0.clone()
+        let gid = pair.1
+        if gid != 0u32 {
+            match app.emoji_image_ids.lookup(gid) {
+                .Some(id) => if !id.is_none() {
+                    em.ids.insert(cluster, id)
+                },
+                .None => (),
+            }
+        }
+    }
+    app.emoji_images = em
+    // Estampa el snapshot en los estados que dibujan sin App.
+    let conv = app.conversation.clone()
+    conv.emoji = app.emoji_images.clone()
+    conv.emoji_panel.emoji = app.emoji_images.clone()
+    app.conversation = conv
+    let sidebar = app.sidebar.clone()
+    sidebar.emoji = app.emoji_images.clone()
+    app.sidebar = sidebar
+    let screens = app.screens.clone()
+    screens.statuses.emoji = app.emoji_images.clone()
+    screens.emoji.emoji = app.emoji_images.clone()
+    app.screens = screens
+}
+
+priv fn App.mark_emoji_failed(mut app: App, cluster: str, glyph: Option<u32>) {
+    app.emoji_failed.insert(cluster.clone())
+    app.emoji_failures += 1u64
+    match glyph {
+        .Some(g) => {
+            let _ = app.emoji_failed_glyphs.insert(g)
+            ()
+        },
+        .None => (),
+    }
+}
+
+priv fn App.process_emoji_cluster(mut app: App, cluster: str, mut sh: ui.Window) needs { ui.WindowHost } {
+    let gid_opt = wf.app.emoji_color.cluster_glyph(app.emoji_font_data, cluster.clone())
+    let gid = match gid_opt {
+        .Some(g) => g,
+        .None => {
+            app.emoji_glyph_cache.insert(cluster.clone(), 0u32)
+            app.mark_emoji_failed(cluster, Option<u32>.None)
+            return
+        },
+    }
+    if app.emoji_failed_glyphs.contains(gid) {
+        app.mark_emoji_failed(cluster, Option<u32>.Some(gid))
+        return
+    }
+    app.emoji_glyph_cache.insert(cluster.clone(), gid)
+    let already_uploaded = match app.emoji_image_ids.lookup(gid) {
+        .Some(id) => !id.is_none(),
+        .None => false,
+    }
+    if already_uploaded {
+        return
+    }
+    let rgba = match app.emoji_glyph_rgba.lookup(gid) {
+        .Some(r) => r,
+        .None => {
+            if app.emoji_attempted_glyphs.contains(gid) {
+                app.mark_emoji_failed(cluster, Option<u32>.Some(gid))
+                return
+            }
+            app.emoji_attempted_glyphs.insert(gid)
+            let png_opt = wf.app.emoji_color.glyph_png(app.emoji_font_data, gid)
+            let png = match png_opt {
+                .Some(p) => p,
+                .None => {
+                    app.mark_emoji_failed(cluster, Option<u32>.Some(gid))
+                    return
+                },
+            }
+            let decoded = wf.app.emoji_color.decode_glyph_png(png)
+            let r = match decoded {
+                .Some(value) => value,
+                .None => {
+                    app.mark_emoji_failed(cluster, Option<u32>.Some(gid))
+                    return
+                },
+            }
+            app.emoji_decodes += 1u64
+            app.emoji_glyph_rgba.insert(gid, r.clone())
+            r
+        },
+    }
+    // Tope de imagenes GPU: recicla el glifo usado hace mas tiempo.
+    if app.emoji_image_ids.len() >= EMOJI_IMAGE_LIMIT && !app.emoji_lru.is_empty() {
+        let old = app.emoji_lru.remove(0u64) ?? 0u32
+        match app.emoji_image_ids.remove(old) {
+            .Some(old_id) => {
+                if !old_id.is_none() {
+                    sh.release_image(old_id)
+                }
+            },
+            .None => (),
+        }
+        let keys = app.emoji_glyph_cache.keys()
+        for ki in 0..keys.len() {
+            let k = keys[ki].clone()
+            match app.emoji_glyph_cache.lookup_str(k.clone()) {
+                .Some(g) => if g == old {
+                    let _ = app.emoji_glyph_cache.remove(k.clone())
+                    if app.emoji_visible.contains_str(k.clone()) {
+                        // Sigue en pantalla: se queda monocromo para no girar en vano.
+                        app.emoji_failed.insert(k.clone())
+                    } else {
+                        // Fuera de pantalla: podra volver a subirse si reaparece.
+                        let _ = app.emoji_attempted.remove(k.clone())
+                        let _ = app.emoji_queued.remove(k.clone())
+                    }
+                },
+                .None => (),
+            }
+        }
+    }
+    let id = sh.upload_image(rgba.pixels.view_of(), rgba.width.to_u64(), rgba.height.to_u64())
+    if id.is_none() {
+        app.mark_emoji_failed(cluster, Option<u32>.Some(gid))
+        return
+    }
+    app.emoji_image_ids.insert(gid, id)
+    app.emoji_lru.push(gid)
+    app.emoji_uploads += 1u64
+}
+
+/// Bombea la cola de emojis: descubre los clusters visibles, procesa hasta
+/// `limit` (8..16 por cuadro) y sube cada PNG CBDT como imagen GPU. Los
+/// glifos faltantes quedan marcados como fallidos para no girar en vano.
+pub fn App.pump_emoji_images(mut app: App, mut sh: ui.Window, limit: u64) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    ui.WindowHost,
+} {
+    app.ensure_emoji_font()
+    if !app.emoji_font_data.valid {
+        app.emoji_pending = false
+        app.prepare_emoji_images()
+        return
+    }
+    let candidates = app.discover_emoji_clusters()
+    app.emoji_visible.clear()
+    for i in 0..candidates.len() {
+        app.emoji_visible.insert(candidates[i].clone())
+    }
+    for i in 0..candidates.len() {
+        let c = candidates[i].clone()
+        if !app.emoji_attempted.contains_str(c.clone()) && !app.emoji_queued.contains_str(c.clone()) {
+            app.emoji_queued.insert(c.clone())
+            app.emoji_queue.push(c)
+        }
+    }
+    let cap = if limit == 0u64 { 1u64 } else { limit }
+    let processed: u64 = 0u64
+    while processed < cap && !app.emoji_queue.is_empty() {
+        let cluster = app.emoji_queue.remove(0u64) ?? "".clone()
+        if cluster.is_empty() {
+            continue
+        }
+        let _ = app.emoji_queued.remove(cluster.clone())
+        processed += 1u64
+        if app.emoji_attempted.contains_str(cluster.clone()) {
+            continue
+        }
+        app.emoji_attempted.insert(cluster.clone())
+        app.process_emoji_cluster(cluster, mut sh)
+    }
+    app.emoji_pending = !app.emoji_queue.is_empty()
+    app.prepare_emoji_images()
 }
 
 priv fn App.drain_image_evictions(mut app: App, mut sh: ui.Window) needs { ui.WindowHost } {
@@ -3808,6 +4195,7 @@ priv fn App.upload_cached_image(
 /// decodifica hasta [[IMAGE_DECODES_PER_PUMP]] por llamada y libera de la GPU
 /// las que el cache desalojo. Deja los mapas de dibujo actualizados.
 pub fn App.pump_images(mut app: App, mut sh: ui.Window, now_ms: u64) needs {
+    std.sys.Env,
     std.sys.Fs,
     ui.WindowHost,
 } {
@@ -3886,6 +4274,7 @@ pub fn App.pump_images(mut app: App, mut sh: ui.Window, now_ms: u64) needs {
     app.image_pending = more
     app.prepare_image_maps()
     app.refresh_chat_info_media_images()
+    app.pump_emoji_images(mut sh, 8u64)
 }
 
 pub fn App.overlay_context(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.OverlayHostCtx {
@@ -3911,6 +4300,7 @@ pub fn App.overlay_context(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.Ov
     ctx.chat_sounds = sounds
     ctx.pinned_messages = app.pinned_messages.clone()
     ctx.starred = app.starred.clone()
+    ctx.emoji = app.emoji_images.clone()
     ctx
 }
 
@@ -4280,6 +4670,7 @@ priv fn App.screen_context(app: App) -> wf.app.screens.ScreenContext needs { std
     ctx.sidebar_width = app.sidebar.sidebar_width
     ctx.playback = Option<wf.app.video.VideoPlayback>.Some(app.video.clone())
     ctx.zap_playback = app.video.clone()
+    ctx.emoji = app.emoji_images.clone()
     ctx
 }
 
@@ -9368,6 +9759,7 @@ pub fn bubble_ctx(
         starts_cluster: row.starts_cluster
         participants: mention_participants
         chats: app.store.chats.clone()
+        emoji: app.emoji_images.clone()
     }
 }
 
@@ -10614,12 +11006,13 @@ priv fn draw_chat_layout(
                     "tabs-scope",
                     { move m => Msg.Tabs { msg: move m } },
                     { mut child =>
-                        wf.app.tabs.draw(
+                        wf.app.tabs.draw_with_emoji(
                             mut child,
                             app.tabs,
                             pal,
                             app.catalog,
                             now_u64,
+                            app.emoji_images.clone(),
                         )
                     },
                 )
@@ -10727,7 +11120,7 @@ priv fn draw_legacy_chat_info(
             } else {
                 app.sidebar.favorites.contains_str(selected_id)
             }
-            wf.app.chat_info.draw(
+            wf.app.chat_info.draw_with_emoji(
                 mut child,
                 app.chat_info,
                 chat_opt,
@@ -10740,6 +11133,7 @@ priv fn draw_legacy_chat_info(
                 scale,
                 app.tz_offset_min,
                 app.catalog,
+                app.emoji_images.clone(),
             )
         },
     )
@@ -10770,7 +11164,7 @@ priv fn draw_legacy_members(
                 },
                 .None => (),
             }
-            wf.app.members.draw(
+            wf.app.members.draw_with_emoji(
                 mut child,
                 app.members,
                 selected_id,
@@ -10781,6 +11175,7 @@ priv fn draw_legacy_members(
                 pal,
                 scale,
                 app.catalog,
+                app.emoji_images.clone(),
             )
         },
     )

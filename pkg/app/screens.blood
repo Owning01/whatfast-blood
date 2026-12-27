@@ -604,6 +604,8 @@ pub struct ScreenContext {
     pub participant_count: u32
     pub group_chat_id: str
     pub group_is_group: bool
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 /// Un contexto por defecto: catalogo fallback, tema oscuro, escala 1.0.
@@ -1576,13 +1578,14 @@ pub fn draw_inline_newsletters(
                         scale,
                         catalog.clone(),
                     )
-                    wf.app.newsletters.draw_list(
+                    wf.app.newsletters.draw_list_with_emoji(
                         mut child,
                         newsletters.clone(),
                         pal,
                         scale,
                         tz,
                         catalog.clone(),
+                        ctx.emoji.clone(),
                     )
                     wf.app.newsletters.draw_list_footer(mut child, pal, scale, catalog.clone())
                 })
@@ -1631,7 +1634,7 @@ pub fn draw_inline_newsletters_panel(
         "newsletter-panel-scope",
         { move m => ScreenMsg.Newsletter { msg: move m } },
         { mut child =>
-            wf.app.newsletters.draw(mut child, newsletters, images, pal, scale, tz, catalog.clone())
+            wf.app.newsletters.draw_with_emoji(mut child, newsletters, images, pal, scale, tz, catalog.clone(), ctx.emoji.clone())
         },
     )
 }
@@ -1952,7 +1955,7 @@ pub fn draw_screen_command_palette(
         "palette-scope",
         { move m => ScreenMsg.Palette { msg: move m } },
         { mut child =>
-            wf.app.command_palette.draw(palette, chats, catalog, pal, scale, mut child)
+            wf.app.command_palette.draw_with_emoji(palette, chats, catalog, pal, scale, mut child, ctx.emoji.clone())
         },
     )
 }
@@ -2019,7 +2022,7 @@ priv fn draw_chat_info_body(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
         "chat-info-scope",
         { move m => ScreenMsg.ChatInfo { msg: move m } },
         { mut child =>
-            wf.app.chat_info.draw(
+            wf.app.chat_info.draw_with_emoji(
                 mut child,
                 panel,
                 chat,
@@ -2032,6 +2035,7 @@ priv fn draw_chat_info_body(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                 scale,
                 tz,
                 catalog.clone(),
+                ctx.emoji.clone(),
             )
         },
     )
@@ -2315,7 +2319,7 @@ pub fn draw_screen_overlays(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             "overlays-scope",
             { move m => ScreenMsg.Overlays { msg: move m } },
             { mut child =>
-                wf.app.overlays.draw_overlays(
+                wf.app.overlays.draw_overlays_with_emoji(
                     overlays,
                     messages,
                     chats,
@@ -2324,6 +2328,7 @@ pub fn draw_screen_overlays(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                     pal,
                     catalog.clone(),
                     mut child,
+                    ctx.emoji.clone(),
                 )
             },
         )
@@ -2394,7 +2399,7 @@ pub fn draw_screen_members(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: 
             "members-scope",
             { move m => ScreenMsg.Member { msg: move m } },
             { mut child =>
-                wf.app.members.draw(
+                wf.app.members.draw_with_emoji(
                     mut child,
                     members,
                     chat_id,
@@ -2405,6 +2410,7 @@ pub fn draw_screen_members(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: 
                     pal,
                     scale,
                     catalog.clone(),
+                    ctx.emoji.clone(),
                 )
             },
         )

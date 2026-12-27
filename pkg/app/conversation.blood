@@ -324,6 +324,8 @@ pub struct ConversationState {
     pub voice: wf.app.audio.VoiceState = wf.app.audio.VoiceState.default()
     /// Transcripcion local de la nota de voz activa (whisper).
     pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
+    /// Emojis a color ya subidos (snapshot que estampa el shell).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -3692,19 +3694,25 @@ pub fn draw_header(
                 min_w: 0.0
                 gap: 1.0
             }, { mut v =>
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "header-title",
                     chat.title.clone(),
                     ui.Sizing.Hug,
                     ui.Sizing.Hug,
                     title_st,
+                    15.0 * scale,
+                    state.emoji.clone(),
                 )
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "header-subtitle",
                     identity_line.clone(),
                     ui.Sizing.Hug,
                     ui.Sizing.Hug,
                     sub_st,
+                    12.0 * scale,
+                    state.emoji.clone(),
                 )
             })
         })
@@ -3917,6 +3925,7 @@ pub fn draw_pinned_bar(
     info: PinnedBarInfo,
     pal: wf.app.theme.Palette,
     scale: f32,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let bar_st = v.style(ui.Style { bg: .Some(pal.bg_elevated) })
     let label_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.accent))
@@ -3942,19 +3951,25 @@ pub fn draw_pinned_bar(
             min_w: 0.0
             gap: 1.0
         }, { mut v =>
-            v.text_box(
+            wf.app.emoji_color.text_box_with_emoji(
+                mut v,
                 "pinned-label",
                 info.label.clone(),
                 ui.Sizing.Fill,
                 ui.Sizing.Hug,
                 label_st,
+                12.0 * scale,
+                emoji.clone(),
             )
-            v.text_box(
+            wf.app.emoji_color.text_box_with_emoji(
+                mut v,
                 "pinned-preview",
                 info.preview.clone(),
                 ui.Sizing.Fill,
                 ui.Sizing.Hug,
                 preview_st,
+                14.0 * scale,
+                emoji.clone(),
             )
         })
     })
@@ -4271,9 +4286,15 @@ pub fn draw_composer_link(
                 min_w: 0.0
                 gap: 4.0 * scale
             }, { mut v =>
-                v.text_box("title", title.clone(), ui.Sizing.Fill, ui.Sizing.Hug, title_st)
-                v.text_box("host", host.clone(), ui.Sizing.Fill, ui.Sizing.Hug, host_st)
-                v.text_box("url", url.clone(), ui.Sizing.Fill, ui.Sizing.Hug, url_st)
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v, "title", title.clone(), ui.Sizing.Fill, ui.Sizing.Hug, title_st, 14.0 * scale, state.emoji.clone()
+                )
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v, "host", host.clone(), ui.Sizing.Fill, ui.Sizing.Hug, host_st, 12.0 * scale, state.emoji.clone()
+                )
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v, "url", url.clone(), ui.Sizing.Fill, ui.Sizing.Hug, url_st, 12.0 * scale, state.emoji.clone()
+                )
             })
             tool_button(
                 mut v,
@@ -4776,12 +4797,15 @@ pub fn draw_mention_picker(
                         MENTION_AVATAR_SIZE * scale,
                         pal,
                     )
-                    v.text_box(
+                    wf.app.emoji_color.text_box_with_emoji(
+                        mut v,
                         "mention-name",
                         name.clone(),
                         ui.Sizing.Fill,
                         ui.Sizing.Hug,
                         name_st,
+                        14.0 * scale,
+                        state.emoji.clone(),
                     )
                     if !phone.is_empty() {
                         v.text_box(
@@ -4856,7 +4880,14 @@ pub fn draw_quick_templates(
                     style: chip_st
                 }, { mut v =>
                     v.on_click(ConversationMsg.QuickTemplate { body: body.clone() })
-                    v.text("label", label.clone(), txt_st)
+                    wf.app.emoji_color.text_with_emoji(
+                        mut v,
+                        "label",
+                        label.clone(),
+                        txt_st,
+                        12.0 * scale,
+                        state.emoji.clone(),
+                    )
                 })
             }
         })
@@ -4897,7 +4928,14 @@ pub fn draw_typing_line(
         h: .Fixed { pt: 24.0 * scale }
         pad: ui.Insets { left: 16.0 * scale, top: 4.0 * scale, right: 16.0 * scale, bottom: 0.0 }
     }, { mut v =>
-        v.text("label", line.clone(), txt_st)
+        wf.app.emoji_color.text_with_emoji(
+            mut v,
+            "label",
+            line.clone(),
+            txt_st,
+            12.0 * scale,
+            state.emoji.clone(),
+        )
     })
 }
 
@@ -4910,6 +4948,7 @@ pub fn draw_edit_bar(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let preview = match store.message_by_id(chat.id.clone(), message_id.clone()) {
         Option.Some(message) => wf.app.helpers.one_line(wf.model.message_text(message)),
@@ -4951,12 +4990,15 @@ pub fn draw_edit_bar(
                     ui.Sizing.Hug,
                     label_st,
                 )
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "edit-preview",
                     preview.clone(),
                     ui.Sizing.Fill,
                     ui.Sizing.Hug,
                     preview_st,
+                    14.0 * scale,
+                    emoji.clone(),
                 )
             })
             tool_button(
@@ -4997,6 +5039,7 @@ pub fn draw_reply_bar(
                 pal,
                 scale,
                 catalog,
+                state.emoji.clone(),
             )
             return
         }
@@ -5036,19 +5079,25 @@ pub fn draw_reply_bar(
                 min_w: 0.0
                 gap: 1.0
             }, { mut v =>
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "reply-sender",
                     sender_label.clone(),
                     ui.Sizing.Fill,
                     ui.Sizing.Hug,
                     sender_st,
+                    12.0 * scale,
+                    state.emoji.clone(),
                 )
-                v.text_box(
+                wf.app.emoji_color.text_box_with_emoji(
+                    mut v,
                     "reply-preview",
                     wf.app.helpers.one_line(context.preview.clone()),
                     ui.Sizing.Fill,
                     ui.Sizing.Hug,
                     preview_st,
+                    14.0 * scale,
+                    state.emoji.clone(),
                 )
             })
             tool_button(
@@ -5303,6 +5352,7 @@ pub fn message_bubble_ctx(
         participants: mention_participants
         chats: store.chats.clone()
         max_width: bubble_width
+        emoji: state.emoji.clone()
     }
 }
 
@@ -6086,6 +6136,7 @@ pub fn draw_search_highlighted_text(
     scale: f32,
     font_size: f32,
     semibold: bool,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let segments = search_highlight_segments(text.clone(), query)
     let accent_st = if semibold {
@@ -6109,12 +6160,15 @@ pub fn draw_search_highlighted_text(
                 continue
             }
             let st = if seg.highlighted { accent_st } else { normal_st }
-            v.text_box(
+            wf.app.emoji_color.text_box_with_emoji(
+                mut v,
                 "seg-${i}",
                 seg.text.clone(),
                 ui.Sizing.Hug,
                 ui.Sizing.Hug,
                 st,
+                font_size * scale,
+                emoji.clone(),
             )
         }
     })
@@ -6187,6 +6241,7 @@ pub fn draw_search_result_row(
                     scale,
                     14.0,
                     true,
+                    state.emoji.clone(),
                 )
             })
         }
@@ -6262,6 +6317,7 @@ pub fn draw_search_result_row(
                             scale,
                             14.0,
                             true,
+                            state.emoji.clone(),
                         )
                         let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
                         v.text_box("time", time.clone(), ui.Sizing.Hug, ui.Sizing.Hug, time_st)
@@ -6275,6 +6331,7 @@ pub fn draw_search_result_row(
                         scale,
                         13.0,
                         false,
+                        state.emoji.clone(),
                     )
                 })
             })
@@ -6351,6 +6408,7 @@ pub fn draw_search_result_row(
                             scale,
                             14.0,
                             true,
+                            state.emoji.clone(),
                         )
                         let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
                         v.text_box("time", time.clone(), ui.Sizing.Hug, ui.Sizing.Hug, time_st)
@@ -6364,6 +6422,7 @@ pub fn draw_search_result_row(
                         scale,
                         13.0,
                         false,
+                        state.emoji.clone(),
                     )
                 })
             })
@@ -6573,7 +6632,7 @@ pub fn draw(
         }
         match pinned_bar_info(state.pinned_messages.clone(), catalog) {
             Option.Some(info) => {
-                draw_pinned_bar(mut v, info, pal, scale)
+                draw_pinned_bar(mut v, info, pal, scale, state.emoji.clone())
                 wf.app.uix.divider_h(mut v, "pinned-divider", pal.border)
             }
             Option.None => ()
@@ -6682,11 +6741,12 @@ pub fn draw(
                 "forward-picker-scope",
                 { move m => ConversationMsg.ForwardPicker { msg: move m } },
                 { mut child =>
-                    wf.app.message_actions.draw_forward(
+                    wf.app.message_actions.draw_forward_with(
                         mut child,
                         picker.clone(),
                         pal,
                         catalog,
+                        state.emoji.clone(),
                     )
                 },
             )

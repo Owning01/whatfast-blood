@@ -122,6 +122,8 @@ pub struct BubbleCtx {
     /// Chats del store para resolver menciones a un chat por su id.
     pub chats: Vec<wf.protocol.Chat> = []
     pub max_width: f32 = MAX_BUBBLE_WIDTH
+    /// Emojis a color ya subidos (lo estampa el shell en cada pump).
+    pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
 }
 
 /// La escala saneada del contexto: una escala no positiva vale 1.
@@ -1450,7 +1452,7 @@ priv fn bubble_surface<Msg>(
         if !text.is_empty() {
             if m.revoked {
                 let deleted_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, pal.fg_muted))
-                v.text("${key}-deleted", text.clone(), deleted_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-deleted", text.clone(), deleted_st, BUBBLE_FONT_SIZE * scale, ctx.emoji.clone())
             } else if use_document(text.clone(), ctx.clone()) {
                 let resolved = resolve_bubble_mentions(text.clone(), ctx.clone())
                 let opts = resolved_mention_options(resolved.clone())
@@ -1465,6 +1467,8 @@ priv fn bubble_surface<Msg>(
                             surface: pal.bg_elevated
                             accent: pal.accent
                             dark: pal.is_dark
+                            max_width: text_width(ctx)
+                            emoji: ctx.emoji.clone()
                         }
                         wf.app.document.render_document(mut v, "${key}-doc", parts, doc_style, ctx.catalog)
                     }
@@ -1515,9 +1519,9 @@ priv fn sender_header<Msg>(
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
-        v.text_box("${key}-name", name.clone(), ui.Sizing.Hug, ui.Sizing.Hug, name_st)
+        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-name", name.clone(), ui.Sizing.Hug, ui.Sizing.Hug, name_st, 12.0 * scale, ctx.emoji.clone())
         if show_phone {
-            v.text_box("${key}-phone", phone_text.clone(), ui.Sizing.Hug, ui.Sizing.Hug, phone_st)
+            wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-phone", phone_text.clone(), ui.Sizing.Hug, ui.Sizing.Hug, phone_st, 10.5 * scale, ctx.emoji.clone())
         }
     })
 }
@@ -1584,9 +1588,9 @@ priv fn quote_block<Msg>(
                 bottom: 5.0 * scale
             }
         }, { mut v =>
-            v.text("${key}-author", author.clone(), author_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-author", author.clone(), author_st, 11.5 * scale, ctx.emoji.clone())
             if !preview.is_empty() {
-                v.text("${key}-preview", preview.clone(), preview_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview.clone(), preview_st, 12.0 * scale, ctx.emoji.clone())
             }
         })
     })
@@ -1733,11 +1737,11 @@ priv fn link_preview_block<Msg>(
                 v.image("${key}-thumb", ui.Size { w: max_w - 20.0 * scale, h: 150.0 * scale }, ctx.link_image_id)
             })
         }
-        v.text("${key}-title", title.clone(), title_st)
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-title", title.clone(), title_st, 12.5 * scale, ctx.emoji.clone())
         if !description.is_empty() {
-            v.text("${key}-desc", description.clone(), desc_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-desc", description.clone(), desc_st, 11.5 * scale, ctx.emoji.clone())
         }
-        v.text("${key}-host", host.clone(), host_st)
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-host", host.clone(), host_st, 10.5 * scale, ctx.emoji.clone())
     })
 }
 
@@ -1810,9 +1814,9 @@ priv fn attachment_block<Msg>(
             })
         }
         v.col("${key}-meta", ui.Box { w: .Fill, h: .Hug, gap: 2.0 * scale }, { mut v =>
-            v.text("${key}-name", name.clone(), name_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-name", name.clone(), name_st, 13.5 * scale, ctx.emoji.clone())
             if !details.is_empty() {
-                v.text("${key}-details", details.clone(), details_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-details", details.clone(), details_st, 11.0 * scale, ctx.emoji.clone())
             }
         })
         if has_download {
@@ -1864,8 +1868,8 @@ priv fn location_block<Msg>(
             wf.app.uix.icon_view(mut v, "${key}-ic", CARD_ICON_SIZE * scale, .Location, pal.accent, 1.7)
         })
         v.col("${key}-meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 * scale }, { mut v =>
-            v.text("${key}-title", title.clone(), title_st)
-            v.text("${key}-sub", subtitle.clone(), sub_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-title", title.clone(), title_st, 13.5 * scale, ctx.emoji.clone())
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-sub", subtitle.clone(), sub_st, 11.0 * scale, ctx.emoji.clone())
         })
     })
 }
@@ -1930,8 +1934,8 @@ priv fn contact_card_view<Msg>(
             v.text_box("${key}-in", initials.clone(), ui.Sizing.Hug, ui.Sizing.Hug, initials_st)
         })
         v.col("${key}-meta", ui.Box { w: .Fill, h: .Hug, gap: 3.0 * scale }, { mut v =>
-            v.text("${key}-title", title.clone(), title_st)
-            v.text("${key}-sub", subtitle.clone(), sub_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-title", title.clone(), title_st, 13.5 * scale, ctx.emoji.clone())
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-sub", subtitle.clone(), sub_st, 11.0 * scale, ctx.emoji.clone())
         })
     })
 }
@@ -1963,8 +1967,8 @@ priv fn poll_block<Msg>(
         gap: 6.0 * scale
         pad: ui.Insets.xy(2.0 * scale, 2.0 * scale)
     }, { mut v =>
-        v.text("${key}-q", poll.question.clone(), q_st)
-        v.text("${key}-hint", hint.clone(), hint_st)
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-q", poll.question.clone(), q_st, 14.0 * scale, ctx.emoji.clone())
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-hint", hint.clone(), hint_st, 11.0 * scale, ctx.emoji.clone())
         for i in 0..poll.options.len() {
             poll_option_view(mut v, "${key}-o-${i}", i, poll.options[i].clone(), single, ctx, fg, meta_fg, on_hit)
         }
@@ -2028,7 +2032,7 @@ priv fn poll_option_view<Msg>(
             h: .Fixed { pt: 16.0 * scale }
             style: mark_st
         })
-        v.text("${key}-name", option.name.clone(), name_st)
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-name", option.name.clone(), name_st, 13.0 * scale, ctx.emoji.clone())
         if option.vote_count > 0u32 {
             v.text_box("${key}-count", count_text.clone(), ui.Sizing.Hug, ui.Sizing.Hug, count_st)
         }
@@ -2054,7 +2058,7 @@ priv fn interactive_block<Msg>(
             let option = interactive.options[i].clone()
             if !option.section.is_empty() && option.section != last_section {
                 last_section = option.section.clone()
-                v.text("${key}-sec-${i}", option.section.clone(), sec_st)
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-sec-${i}", option.section.clone(), sec_st, 11.0 * scale, ctx.emoji.clone())
             }
             interactive_option_view(mut v, "${key}-o-${i}", i, option, interactive.button_text.clone(), ctx, fg, meta_fg, on_hit)
         }
@@ -2092,9 +2096,9 @@ priv fn interactive_option_view<Msg>(
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
-        v.text("${key}-label", option.label.clone(), label_st)
+        wf.app.emoji_color.text_with_emoji(mut v, "${key}-label", option.label.clone(), label_st, 13.0 * scale, ctx.emoji.clone())
         if !option.description.is_empty() {
-            v.text("${key}-desc", option.description.clone(), desc_st)
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-desc", option.description.clone(), desc_st, 11.0 * scale, ctx.emoji.clone())
         }
     })
 }
@@ -2181,7 +2185,7 @@ priv fn reaction_chip_view<Msg>(
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
-        v.text_box("${key}-txt", label.clone(), ui.Sizing.Hug, ui.Sizing.Hug, txt)
+        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-txt", label.clone(), ui.Sizing.Hug, ui.Sizing.Hug, txt, 11.0 * scale, ctx.emoji.clone())
     })
     let aux_emoji = reaction.emoji.clone()
     v.on_input(|move ev| {
@@ -2276,9 +2280,10 @@ priv fn draw_format_line<Msg>(
                 line.runs[0u64].text.clone()
             }
             let run = TextRun { text: body.clone(), monospace: true }
-            let st = run_style(mut v, run, ctx, fg)
+            let runs: Vec<TextRun> = [run]
+            let avail = text_width(ctx) - 12.0 * scale
             v.row("${key}-code", ui.Box { w: .Fill, h: .Hug, style: code_st }, { mut v =>
-                v.text("${key}-codet", body.clone(), st)
+                draw_runs(mut v, "${key}-codet", runs.clone(), ctx, fg, avail)
             })
         }
         .Quote => {
@@ -2293,8 +2298,9 @@ priv fn draw_format_line<Msg>(
                 }
             })
             let quote_fg = fg.with_alpha(0.82)
+            let avail = text_width(ctx) - 14.0 * scale
             v.row("${key}-quote", ui.Box { w: .Fill, h: .Hug, style: quote_st }, { mut v =>
-                draw_runs(mut v, "${key}-q", line.runs.clone(), ctx, quote_fg)
+                draw_runs(mut v, "${key}-q", line.runs.clone(), ctx, quote_fg, avail)
             })
         }
         .Bullet => {
@@ -2304,7 +2310,7 @@ priv fn draw_format_line<Msg>(
             draw_marked_line(mut v, key.clone(), line.clone(), line.marker.clone(), ctx, fg)
         }
         .Paragraph => {
-            draw_runs(mut v, key.clone(), line.runs.clone(), ctx, fg)
+            draw_runs(mut v, key.clone(), line.runs.clone(), ctx, fg, text_width(ctx))
         }
     }
 }
@@ -2319,6 +2325,11 @@ priv fn draw_marked_line<Msg>(
 ) {
     let scale = effective_scale(ctx)
     let marker_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, fg.with_alpha(0.8)))
+    let avail = text_width(ctx)
+    if ctx.emoji.enabled {
+        let mw = v.measure_text(marker.clone(), ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR))
+        avail = avail - mw - 6.0 * scale
+    }
     v.row("${key}-mark", ui.Box {
         w: .Fill
         h: .Hug
@@ -2326,7 +2337,231 @@ priv fn draw_marked_line<Msg>(
         gap: 6.0 * scale
     }, { mut v =>
         v.text_box("${key}-m", marker.clone(), ui.Sizing.Hug, ui.Sizing.Hug, marker_st)
-        draw_runs(mut v, "${key}-r", line.runs.clone(), ctx, fg)
+        draw_runs(mut v, "${key}-r", line.runs.clone(), ctx, fg, avail)
+    })
+}
+
+/// Un tramo atomico de una linea envuelta: una palabra/espacio de texto o
+/// un cluster emoji con su estilo y fuente ya resueltos.
+struct WrapPiece {
+    pub text: str = ""
+    pub cluster: str = ""
+    pub emoji: bool = false
+    pub space: bool = false
+    pub width: f32 = 0.0
+    pub style: ui.StyleId = ui.StyleId.none()
+    pub font: ui.Font = ui.Font.body()
+    pub font_size: f32 = 13.0
+}
+
+priv fn run_font_size(run: TextRun, scale: f32) -> f32 {
+    let size_base = BUBBLE_FONT_SIZE * scale
+    if run.monospace || run.inline_code {
+        size_base * 0.92
+    } else {
+        size_base
+    }
+}
+
+/// Dibuja runs con emojis a color y wrapping greedy por palabras (los clusters
+/// emoji son atomicos). Conserva el color/estilo de cada run y los espacios
+/// reales; las lineas miden lo que su contenido para que la burbuja siga
+/// siendo Hug.
+priv fn draw_emoji_runs<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    runs: Vec<TextRun>,
+    ctx: BubbleCtx,
+    fg: ui.Color,
+    max_width: f32,
+) {
+    let scale = effective_scale(ctx)
+    let tokens: Vec<WrapPiece> = []
+    for ri in 0..runs.len() {
+        let run = runs[ri].clone()
+        if run.text.is_empty() {
+            continue
+        }
+        let st = run_style(mut v, run.clone(), ctx, fg)
+        let size = run_font_size(run.clone(), scale)
+        let font = ui.Font.sized(size, run_face(run.clone()))
+        let text = run.text.clone()
+        let pos: u64 = 0u64
+        while pos < text.len() {
+            let c = wf.app.emoji_color.next_cluster(text, pos)
+            if c.emoji {
+                let w = wf.app.emoji_color.emoji_size(size)
+                tokens.push(WrapPiece {
+                    text: c.text.clone()
+                    cluster: c.text.clone()
+                    emoji: true
+                    width: w
+                    style: st
+                    font: font
+                    font_size: size
+                })
+                if c.end <= pos {
+                    break
+                }
+                pos = c.end
+                continue
+            }
+            let d = std.text.decode_char(text, pos)
+            let is_ws = d.c == 0x20u32 || d.c == 0x09u32 || d.c == 0x0Au32 || d.c == 0x0Du32
+            if is_ws {
+                let start = pos
+                let p = pos + d.len
+                while p < text.len() {
+                    let dd = std.text.decode_char(text, p)
+                    let ws2 = dd.c == 0x20u32 || dd.c == 0x09u32 || dd.c == 0x0Au32 || dd.c == 0x0Du32
+                    if !ws2 {
+                        break
+                    }
+                    p += dd.len
+                }
+                let seg = text[start..p].clone()
+                let measured = v.measure_text(seg.clone(), font)
+                tokens.push(WrapPiece {
+                    text: seg
+                    space: true
+                    width: measured
+                    style: st
+                    font: font
+                    font_size: size
+                })
+                pos = p
+                continue
+            }
+            // Palabra: avanza hasta espacio o cluster emoji.
+            let start = pos
+            let p = pos
+            while p < text.len() {
+                let cc = wf.app.emoji_color.next_cluster(text, p)
+                if cc.emoji {
+                    break
+                }
+                let dd = std.text.decode_char(text, p)
+                let ws2 = dd.c == 0x20u32 || dd.c == 0x09u32 || dd.c == 0x0Au32 || dd.c == 0x0Du32
+                if ws2 {
+                    break
+                }
+                p += dd.len
+            }
+            if p <= pos {
+                p = pos + d.len
+            }
+            let seg = text[start..p].clone()
+            let measured = v.measure_text(seg.clone(), font)
+            tokens.push(WrapPiece {
+                text: seg
+                width: measured
+                style: st
+                font: font
+                font_size: size
+            })
+            pos = p
+        }
+    }
+    if tokens.is_empty() {
+        return
+    }
+    let max_w = if max_width > 1.0 { max_width } else { text_width(ctx) }
+    let lines: Vec<Vec<WrapPiece>> = []
+    let current: Vec<WrapPiece> = []
+    let pending: Vec<WrapPiece> = []
+    let x: f32 = 0.0
+    for ti in 0..tokens.len() {
+        let tok = tokens[ti].clone()
+        if tok.space {
+            pending.push(tok)
+            continue
+        }
+        let pending_w: f32 = 0.0
+        for si in 0..pending.len() {
+            pending_w += pending[si].width
+        }
+        if x > 0.0 && x + pending_w + tok.width > max_w + 0.01 {
+            // Corta antes de la palabra; los espacios del quiebre se descartan.
+            lines.push(current.clone())
+            current.clear()
+            pending.clear()
+            x = 0.0
+        } else if pending.len() > 0u64 {
+            for si in 0..pending.len() {
+                let sp = pending[si].clone()
+                x += sp.width
+                current.push(sp)
+            }
+            pending.clear()
+        }
+        if tok.width > max_w + 0.01 && !tok.emoji {
+            // Palabra mas larga que la linea: se parte por clusters.
+            let text = tok.text.clone()
+            let pos: u64 = 0u64
+            while pos < text.len() {
+                let cc = wf.app.emoji_color.next_cluster(text, pos)
+                let cw = v.measure_text(cc.text.clone(), tok.font)
+                if x > 0.0 && x + cw > max_w + 0.01 {
+                    lines.push(current.clone())
+                    current.clear()
+                    x = 0.0
+                }
+                current.push(WrapPiece {
+                    text: cc.text.clone()
+                    cluster: cc.text.clone()
+                    emoji: cc.emoji
+                    width: if cc.emoji { wf.app.emoji_color.emoji_size(tok.font_size) } else { cw }
+                    style: tok.style
+                    font: tok.font
+                    font_size: tok.font_size
+                })
+                x += if cc.emoji { wf.app.emoji_color.emoji_size(tok.font_size) } else { cw }
+                if cc.end <= pos {
+                    break
+                }
+                pos = cc.end
+            }
+        } else {
+            current.push(tok.clone())
+            x += tok.width
+        }
+    }
+    if current.len() > 0u64 {
+        lines.push(current.clone())
+    }
+    let emoji = ctx.emoji.clone()
+    v.col("${key}-wrap", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }, { mut v =>
+        for li in 0..lines.len() {
+            let line = lines[li].clone()
+            v.row("${key}-wl-${li}", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 0.0
+            }, { mut v =>
+                for pi in 0..line.len() {
+                    let piece = line[pi].clone()
+                    if piece.emoji {
+                        wf.app.emoji_color.draw_emoji_cluster(
+                            mut v,
+                            "${key}-we-${li}-${pi}",
+                            piece.cluster.clone(),
+                            piece.style,
+                            piece.font_size,
+                            emoji.clone(),
+                        )
+                    } else {
+                        v.text_box(
+                            "${key}-wt-${li}-${pi}",
+                            piece.text.clone(),
+                            ui.Sizing.Hug,
+                            ui.Sizing.Hug,
+                            piece.style,
+                        )
+                    }
+                }
+            })
+        }
     })
 }
 
@@ -2336,9 +2571,27 @@ priv fn draw_runs<Msg>(
     runs: Vec<TextRun>,
     ctx: BubbleCtx,
     fg: ui.Color,
+    max_width: f32,
 ) {
     if runs.is_empty() {
         return
+    }
+    if ctx.emoji.enabled {
+        let wants_emoji = false
+        let blocked_spoiler = false
+        for i in 0..runs.len() {
+            let r = runs[i].clone()
+            if r.spoiler && !r.text.is_empty() {
+                blocked_spoiler = true
+            }
+            if !r.spoiler && wf.app.emoji_color.has_emoji(r.text.clone()) {
+                wants_emoji = true
+            }
+        }
+        if wants_emoji && !blocked_spoiler {
+            draw_emoji_runs(mut v, key, runs, ctx, fg, max_width)
+            return
+        }
     }
     if runs.len() == 1u64 {
         let run = runs[0u64].clone()

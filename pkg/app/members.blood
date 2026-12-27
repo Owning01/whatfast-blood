@@ -282,6 +282,34 @@ pub fn draw(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
+    draw_with_emoji(
+        mut v,
+        state,
+        chat_id,
+        chat_is_group,
+        participants,
+        participant_count,
+        avatars,
+        pal,
+        scale,
+        catalog,
+        wf.app.emoji_color.EmojiImages.empty(),
+    )
+}
+
+pub fn draw_with_emoji(
+    mut v: ui.View<MemberMsg>,
+    state: MemberPanelState,
+    chat_id: str,
+    chat_is_group: bool,
+    participants: Option<Vec<wf.protocol.ChatParticipant>>,
+    participant_count: u32,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
     if !state.open || !chat_is_group {
         return
     }
@@ -323,7 +351,7 @@ pub fn draw(
         wf.app.uix.divider_h(mut v, "member-head-div", pal.border)
         if ready {
             let rows = roster_rows(list.clone())
-            draw_roster(mut v, rows, avatars, pal, scale, catalog)
+            draw_roster(mut v, rows, avatars, pal, scale, catalog, emoji.clone())
         } else {
             v.col("members-loading", ui.Box {
                 w: .Fill
@@ -344,6 +372,7 @@ priv fn draw_roster(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let head_st = v.style(wf.app.theme.semi_style(10.5 * scale, pal.fg_muted))
     v.scroll("members-roster", ui.Box {
@@ -383,6 +412,7 @@ priv fn draw_roster(
                         pal,
                         scale,
                         catalog,
+                        emoji.clone(),
                     )
                 },
             }
@@ -400,6 +430,7 @@ priv fn draw_participant(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let row_st = v.style(ui.Style {
         hover_bg: .Some(pal.bg_hover)
@@ -446,7 +477,14 @@ priv fn draw_participant(
             h: .Hug
             gap: 2.0 * scale
         }, { mut v =>
-            v.text("member-name", shown_name.clone(), name_st)
+            wf.app.emoji_color.text_with_emoji(
+                mut v,
+                "member-name",
+                shown_name.clone(),
+                name_st,
+                12.5 * scale,
+                emoji.clone(),
+            )
             v.text("member-phone", shown_phone.clone(), phone_st)
         })
         match role {
