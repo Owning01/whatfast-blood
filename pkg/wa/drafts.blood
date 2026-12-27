@@ -79,7 +79,7 @@ priv fn draft_wire(mut chats: ChatDb, draft: wf.auto.Draft) -> wf.protocol.Draft
     }
 }
 
-pub fn draft_propose(guard: Guard, who: Who, request: wf.protocol.DraftProposeRequest, now_ms: i64) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
+pub fn draft_propose(guard: Guard, who: Who, request: wf.protocol.DraftProposeRequest, now_ms: i64) -> wf.protocol.RpcResponse needs { std.sys.Fs } fails { Denied } {
     let agent_id = draft_agent_of(who, request.agent_id)?
     let is_group = is_group_jid(request.chat_id)
     let allowed: bool = match who {

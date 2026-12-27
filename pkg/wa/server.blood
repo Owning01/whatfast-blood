@@ -73,7 +73,7 @@ pub fn Server.open_fake(data_dir: str) -> Server needs { std.sys.Fs, std.sys.Clo
     srv
 }
 
-pub fn Server.close(move srv: Server) needs { std.sys.Fs, std.sys.Clock } {
+pub fn Server.close(move srv: Server) needs { std.sys.Fs } {
     let Server { db, .. } = move srv
     ChatDb.close(move db)
 }
@@ -334,7 +334,7 @@ priv fn srv_get_sync_status(mut srv: Server, request_id: u64) -> std.Vec<wf.prot
     }))
 }
 
-priv fn srv_get_history_overview(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_get_history_overview(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let mut_messages: u64 = 0u64
     let mut_chats: u64 = 0u64
     let stats = match try srv.db.overview() { .Ok(value) => value, .Err(_) => (0u64, 0u64) }
@@ -351,7 +351,7 @@ priv fn srv_get_history_overview(mut srv: Server, request_id: u64) -> std.Vec<wf
     }))
 }
 
-priv fn srv_get_integrity(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_get_integrity(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let status = srv.db.integrity_status()
     srv_ok(request_id, wf.protocol.RpcResponse_Result.GetIntegrityStatus(wf.protocol.GetIntegrityStatusResponse {
         status: .Some(status),
@@ -359,18 +359,18 @@ priv fn srv_get_integrity(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
 }
 
 priv fn srv_repair_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let status = srv.db.repair_local_cache()
+    let status = match try srv.db.repair_local_cache() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.RepairLocalCache(wf.protocol.RepairLocalCacheResponse {
         status: .Some(status),
     }))
 }
 
-priv fn srv_storage_usage(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_storage_usage(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let usage = storage_scan(media_dir_of(srv.data_dir))
     srv_ok(request_id, wf.protocol.RpcResponse_Result.StorageUsage(usage))
 }
 
-priv fn srv_clear_media_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_clear_media_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let response = storage_clear_cache(media_dir_of(srv.data_dir))
     let _ = match try srv.db.clear_media_paths() { .Ok(value) => value, .Err(_) => 0u64 }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ClearMediaCache(response))
@@ -378,7 +378,7 @@ priv fn srv_clear_media_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.pr
 
 // --- chats ------------------------------------------------------------------
 
-priv fn srv_list_chats(mut srv: Server, request_id: u64, req: wf.protocol.ListChatsRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_list_chats(mut srv: Server, request_id: u64, req: wf.protocol.ListChatsRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let total_rs = match try srv.db.count_chats() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     if srv.demo && total_rs == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListChats(req.clone()))
@@ -481,7 +481,15 @@ priv fn srv_set_chat_block(mut srv: Server, request_id: u64, req: wf.protocol.Se
 }
 
 priv fn srv_mark_read(mut srv: Server, request_id: u64, req: wf.protocol.MarkReadRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = match try srv.db.mark_read(req.chat_id, req.through_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    if req.chat_id.is_empty() {
+        return srv_fail(request_id, "invalid_argument", "chat_id is required")
+    }
+    let outcome = match try srv.db.mark_read(req.chat_id, req.through_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    match outcome {
+        .Missing => return srv_fail(request_id, "not_found", "message is not stored"),
+        .Outgoing => return srv_fail(request_id, "internal", "message is outgoing"),
+        .Marked => (),
+    }
     let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -507,7 +515,7 @@ priv fn srv_clear_chat(mut srv: Server, request_id: u64, req: wf.protocol.ClearC
     out
 }
 
-priv fn srv_delete_chat(mut srv: Server, request_id: u64, req: wf.protocol.DeleteChatRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_delete_chat(mut srv: Server, request_id: u64, req: wf.protocol.DeleteChatRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let _ = match try srv.db.delete_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     if req.delete_media {
         let _ = match try srv.db.clear_media_paths() { .Ok(value) => value, .Err(_) => 0u64 }
@@ -520,7 +528,7 @@ priv fn srv_delete_chat(mut srv: Server, request_id: u64, req: wf.protocol.Delet
 
 // --- messages ---------------------------------------------------------------
 
-priv fn srv_list_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_list_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let count = match try srv.db.count_messages(req.chat_id) { .Ok(value) => value, .Err(_) => 0u64 }
     if srv.demo && count == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListMessages(req.clone()))
@@ -532,7 +540,7 @@ priv fn srv_list_messages(mut srv: Server, request_id: u64, req: wf.protocol.Lis
     }))
 }
 
-priv fn srv_list_messages_after(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAfterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_messages_after(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAfterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let page = match try srv.db.list_messages_after(req.chat_id, req.limit.to_u64(), req.after_timestamp_ms, req.after_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListMessagesAfter(wf.protocol.ListMessagesAfterResponse {
         messages: page.messages.clone(),
@@ -540,7 +548,7 @@ priv fn srv_list_messages_after(mut srv: Server, request_id: u64, req: wf.protoc
     }))
 }
 
-priv fn srv_list_messages_around(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAroundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_messages_around(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAroundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let anchor_found = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     match anchor_found {
         .None => srv_fail(request_id, "not_found", "message not found"),
@@ -561,7 +569,7 @@ priv fn srv_list_messages_around(mut srv: Server, request_id: u64, req: wf.proto
     }
 }
 
-priv fn srv_open_message_window(mut srv: Server, request_id: u64, req: wf.protocol.OpenMessageWindowRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_open_message_window(mut srv: Server, request_id: u64, req: wf.protocol.OpenMessageWindowRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let page = match try srv.db.list_messages(req.chat_id, 50u64, 0i64, "") { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let first_unread = ""
     for index in 0..page.messages.len() {
@@ -578,7 +586,7 @@ priv fn srv_open_message_window(mut srv: Server, request_id: u64, req: wf.protoc
     }))
 }
 
-priv fn srv_search_local(mut srv: Server, request_id: u64, req: wf.protocol.SearchLocalRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_search_local(mut srv: Server, request_id: u64, req: wf.protocol.SearchLocalRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let needle = std.text.lower(req.query.trim().clone())
     if needle.is_empty() {
         return srv_ok(request_id, wf.protocol.RpcResponse_Result.SearchLocal(wf.protocol.SearchLocalResponse {}))
@@ -955,6 +963,9 @@ priv fn srv_create_poll(mut srv: Server, request_id: u64, req: wf.protocol.Creat
 }
 
 priv fn srv_vote_poll(mut srv: Server, request_id: u64, req: wf.protocol.VotePollRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+    if req.chat_id.is_empty() || req.poll_message_id.is_empty() {
+        return srv_fail(request_id, "invalid_argument", "chat_id and poll_message_id are required")
+    }
     let voted = match try srv.db.vote_poll(req.chat_id, req.poll_message_id, req.selected_options, ME_JID, true) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     match voted {
         .None => srv_fail(request_id, "invalid_argument", "poll not found or the selection is invalid"),
@@ -978,12 +989,12 @@ priv fn srv_set_message_pin(mut srv: Server, request_id: u64, req: wf.protocol.S
     out
 }
 
-priv fn srv_list_pinned(mut srv: Server, request_id: u64, req: wf.protocol.ListPinnedMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_pinned(mut srv: Server, request_id: u64, req: wf.protocol.ListPinnedMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let pins = match try srv.db.list_pinned(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListPinnedMessages(wf.protocol.ListPinnedMessagesResponse { pins: pins }))
 }
 
-priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let stickers = match try srv.db.list_stickers() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     if stickers.len() == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListStickers(wf.protocol.ListStickersRequest {}))
@@ -993,7 +1004,7 @@ priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListStickers(wf.protocol.ListStickersResponse { packs: packs }))
 }
 
-priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let groups = match try srv.db.list_statuses() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListStatuses(wf.protocol.ListStatusesResponse {
         chat_id: "status@broadcast",
@@ -1001,7 +1012,7 @@ priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
     }))
 }
 
-priv fn srv_list_newsletters(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_newsletters(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let newsletters = match try srv.db.list_newsletters() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListNewsletters(wf.protocol.ListNewslettersResponse { newsletters: newsletters }))
 }
@@ -1024,12 +1035,12 @@ priv fn srv_subscribe_newsletter(mut srv: Server, request_id: u64, req: wf.proto
     }))
 }
 
-priv fn srv_unsubscribe_newsletter(mut srv: Server, request_id: u64, req: wf.protocol.UnsubscribeNewsletterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_unsubscribe_newsletter(mut srv: Server, request_id: u64, req: wf.protocol.UnsubscribeNewsletterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let _ = match try srv.db.remove_newsletter(req.jid) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.UnsubscribeNewsletter(wf.protocol.UnsubscribeNewsletterResponse {}))
 }
 
-priv fn srv_list_newsletter_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListNewsletterMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_list_newsletter_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListNewsletterMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let limit: u64 = if req.limit <= 0i32 { 50u64 } else { req.limit.to_i64().to_u64() }
     let page = match try srv.db.list_messages(req.jid, limit, 0i64, "") { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListNewsletterMessages(wf.protocol.ListNewsletterMessagesResponse {
@@ -1135,7 +1146,7 @@ priv fn srv_draft_finish(mut srv: Server, request_id: u64, req: wf.protocol.Draf
     }
 }
 
-priv fn srv_guide_install(mut srv: Server, request_id: u64, req: wf.protocol.GuideInstallRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_guide_install(mut srv: Server, request_id: u64, req: wf.protocol.GuideInstallRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
         .Some(guides_install(srv.who, req, "")?)
     } catch {
@@ -1159,7 +1170,7 @@ priv fn srv_guide_install(mut srv: Server, request_id: u64, req: wf.protocol.Gui
     }
 }
 
-priv fn srv_guide_remove(mut srv: Server, request_id: u64, req: wf.protocol.GuideRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_guide_remove(mut srv: Server, request_id: u64, req: wf.protocol.GuideRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
         .Some(guides_remove(srv.who, req)?)
     } catch {
@@ -1183,7 +1194,7 @@ priv fn srv_guide_remove(mut srv: Server, request_id: u64, req: wf.protocol.Guid
     }
 }
 
-priv fn srv_guide_status(mut srv: Server, request_id: u64, req: wf.protocol.GuideStatusRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_guide_status(mut srv: Server, request_id: u64, req: wf.protocol.GuideStatusRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
         .Some(guides_status(srv.who, req)?)
     } catch {
@@ -1279,7 +1290,7 @@ priv fn srv_schedule_pause(mut srv: Server, request_id: u64, req: wf.protocol.Sc
     }
 }
 
-priv fn srv_schedule_remove(mut srv: Server, request_id: u64, req: wf.protocol.ScheduleRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_schedule_remove(mut srv: Server, request_id: u64, req: wf.protocol.ScheduleRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let result: Option<wf.protocol.RpcResponse> = try {
         .Some(schedule_remove(srv.guard, srv.who, req)?)
     } catch {
@@ -1305,7 +1316,7 @@ priv fn srv_schedule_remove(mut srv: Server, request_id: u64, req: wf.protocol.S
 
 // --- message media lookups / typing -----------------------------------------
 
-priv fn srv_message_attachment(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageAttachmentRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_message_attachment(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageAttachmentRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     let path = match found {
         .Some(message) => match message.content.clone() {
@@ -1322,7 +1333,7 @@ priv fn srv_message_attachment(mut srv: Server, request_id: u64, req: wf.protoco
     }))
 }
 
-priv fn srv_message_image(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageImageRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_message_image(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageImageRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     match found {
         .Some(message) => match message.content.clone() {
@@ -1338,7 +1349,7 @@ priv fn srv_message_image(mut srv: Server, request_id: u64, req: wf.protocol.Get
     }
 }
 
-priv fn srv_message_sound(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageSoundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+priv fn srv_message_sound(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageSoundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     match found {
         .Some(message) => match message.content.clone() {
@@ -1362,7 +1373,7 @@ priv fn srv_message_sound(mut srv: Server, request_id: u64, req: wf.protocol.Get
     }
 }
 
-priv fn srv_set_typing(mut srv: Server, request_id: u64, req: wf.protocol.SetTypingRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_set_typing(mut srv: Server, request_id: u64, req: wf.protocol.SetTypingRequest) -> std.Vec<wf.protocol.Envelope> {
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.TypingChanged(wf.protocol.TypingChanged {
         chat_id: req.chat_id.clone(),
@@ -1375,7 +1386,7 @@ priv fn srv_set_typing(mut srv: Server, request_id: u64, req: wf.protocol.SetTyp
     out
 }
 
-priv fn srv_repair_reactions(mut srv: Server, request_id: u64, req: wf.protocol.RepairRecentReactionsRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+priv fn srv_repair_reactions(mut srv: Server, request_id: u64, req: wf.protocol.RepairRecentReactionsRequest) -> std.Vec<wf.protocol.Envelope> {
     srv_ok(request_id, wf.protocol.RpcResponse_Result.RepairRecentReactions(wf.protocol.RepairRecentReactionsResponse {
         chat_id: req.chat_id.clone(),
         requested: false,

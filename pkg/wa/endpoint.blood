@@ -152,19 +152,15 @@ priv fn handle_local_envelope(
         // connection's principal between requests.
         srv.who = who.clone()
     }
-    let keep = true
-    for item in outgoing {
+    let keep: bool = for item in outgoing {
         let is_event: bool = match item.body.clone() {
             .Some(.Event(_)) => true,
             _ => false,
         }
-        if !is_event {
-            if !write_local_envelope(pipe_id, item) {
-                keep = false
-                break
-            }
+        if !is_event && !write_local_envelope(pipe_id, item) {
+            break false
         }
-    }
+    } else { true }
     reply.keep = keep
     reply
 }

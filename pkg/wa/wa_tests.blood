@@ -78,6 +78,26 @@ fn message_text(message: wf.protocol.Message) -> str {
 }
 
 
+fn rs_text(rs: bsqlite.RowSet, row: u64, col: u64) -> str {
+    match rs.cell(row, col) {
+        .Some(value) => match value.as_str() {
+            .Some(text) => text.clone(),
+            .None => "",
+        },
+        .None => "",
+    }
+}
+
+fn rs_i64(rs: bsqlite.RowSet, row: u64, col: u64) -> i64 {
+    match rs.cell(row, col) {
+        .Some(value) => match value.as_i64() {
+            .Some(number) => number,
+            .None => 0i64,
+        },
+        .None => 0i64,
+    }
+}
+
 fn find_message(out: std.Vec<wf.protocol.Envelope>) -> Option<wf.protocol.Message> {
     match result_of(out) {
         .Some(.SendText(resp)) => resp.message.clone(),
@@ -204,7 +224,7 @@ test "chat db persists chats messages zaps polls reactions and search" {
             assert db.pin_chat(chat_id, true)?
             assert db.archive_chat(chat_id, true)?
             assert db.mute_chat(chat_id, wf.wa.now_ms() + 60_000i64)?
-            let _ = db.mark_read(chat_id, "m2")?
+            let _ = db.mark_read(chat_id, "m1")?
             match db.get_chat(chat_id)? {
                 .Some(chat) => {
                     assert chat.pinned
@@ -223,7 +243,7 @@ test "chat db persists chats messages zaps polls reactions and search" {
             }
             let integrity = db.integrity_status()
             assert integrity.database_ok
-            let repaired = db.repair_local_cache()
+            let repaired = db.repair_local_cache()?
             assert repaired.database_ok
 
             // Clear media paths
@@ -708,7 +728,7 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         let read = srv.handle(request_env(9u64, .MarkRead(wf.protocol.MarkReadRequest {
             chat_id: chat_id.clone(),
-            through_message_id: "c-1",
+            through_message_id: "",
         })))
         assert event_count_of(read) == 2u64
         match result_of(read) {
@@ -1505,5 +1525,578 @@ test "proxy framing helpers keep stream boundaries and backend args" {
     assert args[2].clone() == "C:/whatfast-data"
     for arg in args {
         assert arg.clone() != "--proxy"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MarkRead anchor, poll vote and cache repair robustness
+// ---------------------------------------------------------------------------
+
+test "chat db mark read follows the through anchor and refuses invalid anchors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-mark-read")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            assert db.upsert_message(text_message(chat_id, "m1", "uno", 1_000i64, false))?
+            assert db.upsert_message(text_message(chat_id, "m2", "dos", 2_000i64, false))?
+            assert db.upsert_message(text_message(chat_id, "m3", "tres", 2_000i64, false))?
+            assert db.upsert_message(text_message(chat_id, "out1", "mio", 2_500i64, true))?
+            assert db.upsert_message(text_message(chat_id, "m4", "cuatro", 3_000i64, false))?
+            match db.get_chat(chat_id)? {
+                .Some(chat) => assert chat.unread_count == 4u32,
+                .None => assert false,
+            }
+            match db.mark_read(chat_id, "nope")? {
+                .Missing => (),
+                .Outgoing => assert false,
+                .Marked => assert false,
+            }
+            match db.mark_read(chat_id, "out1")? {
+                .Outgoing => (),
+                .Missing => assert false,
+                .Marked => assert false,
+            }
+            match db.get_chat(chat_id)? {
+                .Some(chat) => assert chat.unread_count == 4u32,
+                .None => assert false,
+            }
+            match db.mark_read(chat_id, "m2")? {
+                .Marked => (),
+                .Missing => assert false,
+                .Outgoing => assert false,
+            }
+            match db.get_chat(chat_id)? {
+                .Some(chat) => assert chat.unread_count == 2u32,
+                .None => assert false,
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let unread = raw.query_params("SELECT id FROM messages WHERE chat_jid=? AND unread=1 ORDER BY timestamp, id", [bsqlite.OwnedVal.text(chat_id)])?
+            assert unread.len() == 2u64
+            assert rs_text(unread, 0u64, 0u64) == "m3"
+            assert rs_text(unread, 1u64, 0u64) == "m4"
+            let count = raw.query_params("SELECT unread_count FROM chats WHERE jid=?", [bsqlite.OwnedVal.text(chat_id)])?
+            assert rs_i64(count, 0u64, 0u64) == 2i64
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            match db.mark_read(chat_id, "m4")? {
+                .Marked => (),
+                .Missing => assert false,
+                .Outgoing => assert false,
+            }
+            match db.get_chat(chat_id)? {
+                .Some(chat) => assert chat.unread_count == 0u32,
+                .None => assert false,
+            }
+            assert db.upsert_message(text_message(chat_id, "m5", "cinco", 4_000i64, false))?
+            match db.mark_read(chat_id, "")? {
+                .Marked => (),
+                .Missing => assert false,
+                .Outgoing => assert false,
+            }
+            match db.get_chat(chat_id)? {
+                .Some(chat) => assert chat.unread_count == 0u32,
+                .None => assert false,
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let unread = raw.query_params("SELECT id FROM messages WHERE chat_jid=? AND unread=1", [bsqlite.OwnedVal.text(chat_id)])?
+            assert unread.len() == 0u64
+        }
+    }
+}
+
+test "server mark read caps at the through anchor and reports anchor errors" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-server-mark-read")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            assert db.upsert_message(text_message(chat_id, "m1", "uno", 1_000i64, false))?
+            assert db.upsert_message(text_message(chat_id, "m2", "dos", 2_000i64, false))?
+            assert db.upsert_message(text_message(chat_id, "out1", "mio", 2_500i64, true))?
+            assert db.upsert_message(text_message(chat_id, "m3", "tres", 3_000i64, false))?
+        }
+        let srv = wf.wa.Server.open(dir, false)?
+        defer wf.wa.Server.close(move srv)
+        let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+            desktop_version: "test",
+            minimum_protocol_version: 1u32,
+            maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+        })))
+        match result_of(hello) {
+            .Some(.Hello(_)) => (),
+            _ => assert false,
+        }
+        let read = srv.handle(request_env(2u64, .MarkRead(wf.protocol.MarkReadRequest {
+            chat_id: chat_id.clone(),
+            through_message_id: "m2",
+        })))
+        assert event_count_of(read) == 2u64
+        match result_of(read) {
+            .Some(.MarkRead(_)) => (),
+            _ => assert false,
+        }
+        let listed = srv.handle(request_env(3u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        match result_of(listed) {
+            .Some(.ListChats(resp)) => {
+                assert resp.chats.len() == 1u64
+                assert resp.chats[0].unread_count == 1u32
+            },
+            _ => assert false,
+        }
+        let unknown = srv.handle(request_env(4u64, .MarkRead(wf.protocol.MarkReadRequest {
+            chat_id: chat_id.clone(),
+            through_message_id: "nope",
+        })))
+        assert error_code_of(unknown) == "not_found"
+        assert event_count_of(unknown) == 0u64
+        let outgoing = srv.handle(request_env(5u64, .MarkRead(wf.protocol.MarkReadRequest {
+            chat_id: chat_id.clone(),
+            through_message_id: "out1",
+        })))
+        assert error_code_of(outgoing) == "internal"
+        assert event_count_of(outgoing) == 0u64
+        let empty = srv.handle(request_env(6u64, .MarkRead(wf.protocol.MarkReadRequest {
+            chat_id: "",
+            through_message_id: "",
+        })))
+        assert error_code_of(empty) == "invalid_argument"
+        let rest = srv.handle(request_env(7u64, .MarkRead(wf.protocol.MarkReadRequest {
+            chat_id: chat_id.clone(),
+            through_message_id: "m3",
+        })))
+        assert event_count_of(rest) == 2u64
+        let after = srv.handle(request_env(8u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        match result_of(after) {
+            .Some(.ListChats(resp)) => {
+                assert resp.chats.len() == 1u64
+                assert resp.chats[0].unread_count == 0u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "chat db vote poll is atomic and rolls back a failed write" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-vote-atomic")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            let poll = wf.protocol.Message {
+                id: "poll1",
+                chat_id: chat_id.clone(),
+                sender_id: wf.wa.ME_JID.clone(),
+                from_me: true,
+                timestamp_ms: 4_000i64,
+                status: .Sent,
+                content: .Some(wf.protocol.Message_Content.Poll(wf.protocol.PollContent {
+                    question: "Vamos?",
+                    options: [wf.protocol.PollOption { name: "Si" }, wf.protocol.PollOption { name: "No" }],
+                    selectable_options_count: 1u32,
+                    total_voters: 0u32,
+                })),
+            }
+            assert db.upsert_message(poll)?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("CREATE TRIGGER block_poll_update BEFORE UPDATE ON polls BEGIN SELECT RAISE(ABORT, 'poll update blocked'); END")?
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            let options: std.Vec<str> = []
+            options.push("Si")
+            let failed: bool = match try db.vote_poll(chat_id, "poll1", options, wf.wa.ME_JID.clone(), true) {
+                .Ok(_) => false,
+                .Err(_) => true,
+            }
+            assert failed
+            match db.get_message(chat_id, "poll1")? {
+                .Some(message) => match message.content.clone() {
+                    .Some(.Poll(content)) => {
+                        assert content.total_voters == 0u32
+                        assert content.options[0].vote_count == 0u32
+                        assert content.options[1].vote_count == 0u32
+                        assert !content.options[0].selected_by_me
+                    },
+                    _ => assert false,
+                },
+                .None => assert false,
+            }
+            let bad_count: std.Vec<str> = []
+            bad_count.push("Si")
+            bad_count.push("No")
+            match db.vote_poll(chat_id, "poll1", bad_count, wf.wa.ME_JID.clone(), true)? {
+                .Some(_) => assert false,
+                .None => (),
+            }
+            let unknown: std.Vec<str> = []
+            unknown.push("Otro")
+            match db.vote_poll(chat_id, "poll1", unknown, wf.wa.ME_JID.clone(), true)? {
+                .Some(_) => assert false,
+                .None => (),
+            }
+            match db.vote_poll(chat_id, "missing", options, wf.wa.ME_JID.clone(), true)? {
+                .Some(_) => assert false,
+                .None => (),
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("DROP TRIGGER block_poll_update")?
+            let votes = raw.query("SELECT count(*) FROM poll_votes")?
+            assert rs_i64(votes, 0u64, 0u64) == 0i64
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            let first: std.Vec<str> = []
+            first.push("Si")
+            match db.vote_poll(chat_id, "poll1", first, wf.wa.ME_JID.clone(), true)? {
+                .Some(message) => match message.content.clone() {
+                    .Some(.Poll(content)) => {
+                        assert content.total_voters == 1u32
+                        assert content.options[0].vote_count == 1u32
+                        assert content.options[0].selected_by_me
+                        assert content.options[1].vote_count == 0u32
+                        assert !content.options[1].selected_by_me
+                    },
+                    _ => assert false,
+                },
+                .None => assert false,
+            }
+            let second: std.Vec<str> = []
+            second.push("No")
+            match db.vote_poll(chat_id, "poll1", second, wf.wa.ME_JID.clone(), true)? {
+                .Some(message) => match message.content.clone() {
+                    .Some(.Poll(content)) => {
+                        assert content.total_voters == 1u32
+                        assert content.options[0].vote_count == 0u32
+                        assert !content.options[0].selected_by_me
+                        assert content.options[1].vote_count == 1u32
+                        assert content.options[1].selected_by_me
+                    },
+                    _ => assert false,
+                },
+                .None => assert false,
+            }
+            let none: std.Vec<str> = []
+            match db.vote_poll(chat_id, "poll1", none, wf.wa.ME_JID.clone(), true)? {
+                .Some(message) => match message.content.clone() {
+                    .Some(.Poll(content)) => {
+                        assert content.total_voters == 0u32
+                        assert content.options[0].vote_count == 0u32
+                        assert content.options[1].vote_count == 0u32
+                        assert !content.options[0].selected_by_me
+                    },
+                    _ => assert false,
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "server vote poll rolls back failed writes and reports invalid selections" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-server-vote")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let db_path = std.path.join(dir, "chats.db")
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(db_path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            let poll = wf.protocol.Message {
+                id: "poll1",
+                chat_id: chat_id.clone(),
+                sender_id: wf.wa.ME_JID.clone(),
+                from_me: true,
+                timestamp_ms: 4_000i64,
+                status: .Sent,
+                content: .Some(wf.protocol.Message_Content.Poll(wf.protocol.PollContent {
+                    question: "Vamos?",
+                    options: [wf.protocol.PollOption { name: "Si" }, wf.protocol.PollOption { name: "No" }],
+                    selectable_options_count: 1u32,
+                    total_voters: 0u32,
+                })),
+            }
+            assert db.upsert_message(poll)?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("CREATE TRIGGER block_poll_update BEFORE UPDATE ON polls BEGIN SELECT RAISE(ABORT, 'poll update blocked'); END")?
+        }
+        {
+            let srv = wf.wa.Server.open(dir, false)?
+            defer wf.wa.Server.close(move srv)
+            let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+                desktop_version: "test",
+                minimum_protocol_version: 1u32,
+                maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            })))
+            match result_of(hello) {
+                .Some(.Hello(_)) => (),
+                _ => assert false,
+            }
+            let selected: std.Vec<str> = []
+            selected.push("Si")
+            let failed = srv.handle(request_env(2u64, .VotePoll(wf.protocol.VotePollRequest {
+                chat_id: chat_id.clone(),
+                poll_message_id: "poll1",
+                selected_options: selected.clone(),
+            })))
+            assert error_code_of(failed) == "internal"
+            assert event_count_of(failed) == 0u64
+            let empty = srv.handle(request_env(3u64, .VotePoll(wf.protocol.VotePollRequest {
+                chat_id: chat_id.clone(),
+                poll_message_id: "",
+                selected_options: selected.clone(),
+            })))
+            assert error_code_of(empty) == "invalid_argument"
+            let unknown: std.Vec<str> = []
+            unknown.push("Otro")
+            let bad = srv.handle(request_env(4u64, .VotePoll(wf.protocol.VotePollRequest {
+                chat_id: chat_id.clone(),
+                poll_message_id: "poll1",
+                selected_options: unknown,
+            })))
+            assert error_code_of(bad) == "invalid_argument"
+            let page = srv.handle(request_env(5u64, .ListMessages(wf.protocol.ListMessagesRequest { chat_id: chat_id.clone(), limit: 10u32 })))
+            match result_of(page) {
+                .Some(.ListMessages(resp)) => {
+                    assert resp.messages.len() == 1u64
+                    match resp.messages[0].content.clone() {
+                        .Some(.Poll(content)) => {
+                            assert content.total_voters == 0u32
+                            assert content.options[0].vote_count == 0u32
+                        },
+                        _ => assert false,
+                    }
+                },
+                _ => assert false,
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("DROP TRIGGER block_poll_update")?
+        }
+        {
+            let srv = wf.wa.Server.open(dir, false)?
+            defer wf.wa.Server.close(move srv)
+            let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+                desktop_version: "test",
+                minimum_protocol_version: 1u32,
+                maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            })))
+            match result_of(hello) {
+                .Some(.Hello(_)) => (),
+                _ => assert false,
+            }
+            let selected: std.Vec<str> = []
+            selected.push("Si")
+            let voted = srv.handle(request_env(2u64, .VotePoll(wf.protocol.VotePollRequest {
+                chat_id: chat_id.clone(),
+                poll_message_id: "poll1",
+                selected_options: selected,
+            })))
+            assert event_count_of(voted) == 1u64
+            match result_of(voted) {
+                .Some(.VotePoll(resp)) => match resp.message {
+                    .Some(message) => match message.content.clone() {
+                        .Some(.Poll(content)) => {
+                            assert content.total_voters == 1u32
+                            assert content.options[0].selected_by_me
+                        },
+                        _ => assert false,
+                    },
+                    .None => assert false,
+                },
+                _ => assert false,
+            }
+        }
+    }
+}
+
+test "chat db repair local cache is atomic and reports write failures" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-repair")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            assert db.upsert_message(text_message(chat_id, "m1", "uno", 1_000i64, false))?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec_params("UPDATE chats SET last_message_id='stale', last_message_text='stale', last_message_at=0, unread_count=7 WHERE jid=?", [bsqlite.OwnedVal.text(chat_id)])?
+            let _ = raw.exec_params("INSERT INTO inbound_messages(chat_jid,message_id,payload,created_at) VALUES(?,?,X'',1000)", [bsqlite.OwnedVal.text(chat_id), bsqlite.OwnedVal.text("m1")])?
+            let _ = raw.exec_params("INSERT INTO reactions(chat_jid,message_id,sender_jid,emoji,timestamp,from_me) VALUES(?,?,?,?,1000,0)", [bsqlite.OwnedVal.text(chat_id), bsqlite.OwnedVal.text("m1"), bsqlite.OwnedVal.text("ana@s.whatsapp.net"), bsqlite.OwnedVal.text("ok")])?
+            let _ = raw.exec_params("INSERT INTO inbound_events(event_kind,chat_jid,entity_id,payload,created_at) VALUES('reaction',?,?,X'',2000)", [bsqlite.OwnedVal.text(chat_id), bsqlite.OwnedVal.text("m1")])?
+            let _ = raw.exec("CREATE TRIGGER block_repair_ins BEFORE INSERT ON storage_health BEGIN SELECT RAISE(ABORT, 'repair blocked'); END")?
+            let _ = raw.exec("CREATE TRIGGER block_repair_upd BEFORE UPDATE ON storage_health BEGIN SELECT RAISE(ABORT, 'repair blocked'); END")?
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            let failed: bool = match try db.repair_local_cache() {
+                .Ok(_) => false,
+                .Err(_) => true,
+            }
+            assert failed
+            match db.get_chat(chat_id)? {
+                .Some(chat) => {
+                    assert chat.unread_count == 7u32
+                    assert chat.last_message_preview == "stale"
+                    assert chat.last_message_timestamp_ms == 0i64
+                },
+                .None => assert false,
+            }
+            let status = db.integrity_status()
+            assert status.database_ok
+            assert status.inconsistent_chats >= 1u64
+            assert status.pending_inbound >= 2u64
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("DROP TRIGGER block_repair_ins")?
+            let _ = raw.exec("DROP TRIGGER block_repair_upd")?
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            let repaired = db.repair_local_cache()?
+            assert repaired.database_ok
+            assert repaired.inconsistent_chats == 0u64
+            assert repaired.pending_inbound == 0u64
+            assert repaired.last_reconciliation_at_ms > 0i64
+            match db.get_chat(chat_id)? {
+                .Some(chat) => {
+                    assert chat.unread_count == 1u32
+                    assert chat.last_message_preview == "uno"
+                    assert chat.last_message_timestamp_ms == 1_000i64
+                },
+                .None => assert false,
+            }
+        }
+    }
+}
+
+test "server repair local cache returns an error on write failure and recovers" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-server-repair")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let db_path = std.path.join(dir, "chats.db")
+        let chat_id = "ana@s.whatsapp.net"
+        {
+            let db = wf.wa.ChatDb.open(db_path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            assert db.upsert_message(text_message(chat_id, "m1", "uno", 1_000i64, false))?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec_params("UPDATE chats SET last_message_id='stale', last_message_text='stale', last_message_at=0, unread_count=9 WHERE jid=?", [bsqlite.OwnedVal.text(chat_id)])?
+            let _ = raw.exec("CREATE TRIGGER block_repair_ins BEFORE INSERT ON storage_health BEGIN SELECT RAISE(ABORT, 'repair blocked'); END")?
+            let _ = raw.exec("CREATE TRIGGER block_repair_upd BEFORE UPDATE ON storage_health BEGIN SELECT RAISE(ABORT, 'repair blocked'); END")?
+        }
+        {
+            let srv = wf.wa.Server.open(dir, false)?
+            defer wf.wa.Server.close(move srv)
+            let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+                desktop_version: "test",
+                minimum_protocol_version: 1u32,
+                maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            })))
+            match result_of(hello) {
+                .Some(.Hello(_)) => (),
+                _ => assert false,
+            }
+            let failed = srv.handle(request_env(2u64, .RepairLocalCache(wf.protocol.RepairLocalCacheRequest {})))
+            assert error_code_of(failed) == "internal"
+            let listed = srv.handle(request_env(3u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+            match result_of(listed) {
+                .Some(.ListChats(resp)) => {
+                    assert resp.chats.len() == 1u64
+                    assert resp.chats[0].unread_count == 9u32
+                    assert resp.chats[0].last_message_preview == "stale"
+                },
+                _ => assert false,
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(db_path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("DROP TRIGGER block_repair_ins")?
+            let _ = raw.exec("DROP TRIGGER block_repair_upd")?
+        }
+        {
+            let srv = wf.wa.Server.open(dir, false)?
+            defer wf.wa.Server.close(move srv)
+            let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+                desktop_version: "test",
+                minimum_protocol_version: 1u32,
+                maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            })))
+            match result_of(hello) {
+                .Some(.Hello(_)) => (),
+                _ => assert false,
+            }
+            let repaired = srv.handle(request_env(2u64, .RepairLocalCache(wf.protocol.RepairLocalCacheRequest {})))
+            match result_of(repaired) {
+                .Some(.RepairLocalCache(resp)) => match resp.status {
+                    .Some(status) => {
+                        assert status.database_ok
+                        assert status.inconsistent_chats == 0u64
+                        assert status.pending_inbound == 0u64
+                    },
+                    .None => assert false,
+                },
+                _ => assert false,
+            }
+            let listed = srv.handle(request_env(3u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+            match result_of(listed) {
+                .Some(.ListChats(resp)) => {
+                    assert resp.chats.len() == 1u64
+                    assert resp.chats[0].unread_count == 1u32
+                    assert resp.chats[0].last_message_preview == "uno"
+                },
+                _ => assert false,
+            }
+        }
     }
 }
