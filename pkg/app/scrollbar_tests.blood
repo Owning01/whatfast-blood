@@ -56,3 +56,76 @@ test "scrollbar: draw builds the overlay nodes" {
     wf.app.scrollbar.draw(mut v2, "bar", 240.0, 100.0, 0.0, clear, thumb)
     assert v2.node_count() > 0u64
 }
+
+priv fn near(a: f32, b: f32) -> bool {
+    std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= 0.001
+}
+
+priv struct BarProbe {
+    viewport: f32
+    content: f32
+    offset: f32
+}
+
+priv fn bar_probe_draw(a: BarProbe, mut v: ui.View<i32>) {
+    v.col("bar-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        wf.app.scrollbar.draw(
+            mut v,
+            "bar",
+            a.viewport,
+            a.content,
+            a.offset,
+            ui.Color.clear(),
+            ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0),
+        )
+    })
+}
+
+priv fn bar_rect(w: ui.Scene<i32>, id: ui.Id) -> ui.Rect {
+    match w.rect_of(id) {
+        .Some(rect) => rect,
+        .None => {
+            assert false
+            ui.Rect.zero()
+        }
+    }
+}
+
+test "scrollbar: draw places the thumb at the scroll offset" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let w = ui.Scene.open<i32>(64u64, 200.0, 240.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let probe = BarProbe { viewport: 240.0, content: 800.0, offset: 120.0 }
+        let _ = w.step_with(probe, mut sh, ui.OutlineText {}, bar_probe_draw)
+        let root = ui.Id.root().child("bar-root").child("bar")
+        let track = root.child("track")
+        let lead = track.child("thumb-lead")
+        let thumb = track.child("thumb")
+        let track_rect = bar_rect(w, track)
+        let lead_rect = bar_rect(w, lead)
+        let thumb_rect = bar_rect(w, thumb)
+        // Pulgar: 240 * 240 / 800 = 72. Recorrido 168. 120 / 560 * 168 = 36.
+        assert near(lead_rect.h, 36.0)
+        assert near(thumb_rect.h, 72.0)
+        assert near(thumb_rect.y, track_rect.y + 36.0)
+        assert near(track_rect.w, wf.app.scrollbar.THUMB_WIDTH)
+    }
+}
+
+test "scrollbar: draw without scroll starts the thumb at the top" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let w = ui.Scene.open<i32>(64u64, 200.0, 240.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let probe = BarProbe { viewport: 240.0, content: 800.0, offset: 0.0 }
+        let _ = w.step_with(probe, mut sh, ui.OutlineText {}, bar_probe_draw)
+        let root = ui.Id.root().child("bar-root").child("bar")
+        let track = root.child("track")
+        let track_rect = bar_rect(w, track)
+        let thumb_rect = bar_rect(w, track.child("thumb"))
+        assert near(thumb_rect.y, track_rect.y)
+        assert near(thumb_rect.h, 72.0)
+        assert w.rect_of(track.child("thumb-lead")) is Option.None
+    }
+}

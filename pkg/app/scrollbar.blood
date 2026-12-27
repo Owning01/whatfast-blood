@@ -8,12 +8,9 @@ namespace wf.app.scrollbar
 // `Scrollbar` de `gpui_component`: se conserva la constante `LANE`, la
 // geometria exacta del overlay y el calculo del pulgar para dibujarlo.
 //
-// Auditoria W3-S1b (P1.3): `ui.View.scroll` (usado por sidebar y
-// conversacion) no expone handle, offset ni content_height, asi que el shell
-// no puede alimentar un pulgar fiel sin inventar medidas. El modulo deja de
-// ser huerfano como API: `overlay_spec`/`thumb_metrics`/`draw` quedan
-// cubiertos por scrollbar_tests y listos para cuando el host exponga el
-// handle; no se dibuja un pulgar falso en las listas.
+// La lista de chats (sidebar.blood) maneja su propio desplazamiento con
+// `View.list`: conoce offset, alto visible y alto total, y dibuja esta barra
+// superpuesta al borde derecho con el pulgar en su posicion real.
 
 /// El ancho del carril de la barra.
 ///
@@ -36,6 +33,9 @@ pub const OVERLAY_ALWAYS_VISIBLE: bool = true
 
 /// El pulgar minimo, en pixeles, para que una lista enorme lo deje agarrar.
 pub const MIN_THUMB: f32 = 24.0
+
+/// El ancho de la franja visible del pulgar dentro del carril.
+pub const THUMB_WIDTH: f32 = 4.0
 
 /// La geometria del overlay de la barra dentro de su contenedor.
 @derive(Copy)
@@ -102,9 +102,9 @@ pub fn thumb_metrics(viewport: f32, content: f32, scroll_offset: f32, lane: f32)
 /// Dibuja el overlay de la barra con el pulgar en la posicion actual.
 ///
 /// El oraculo usa `Scrollbar::vertical(handle)` con `ScrollbarShow::Always`.
-/// En `ui` 0.0.23 el area desplazable se dibuja con `v.scroll` y no expone
-/// el handle: este helper pinta el pulgar como una franja delgada sobre el
-/// borde derecho para el estado que el llamador conoce.
+/// La raiz ocupa el carril entero (`LANE`) y todo el alto disponible; el
+/// pulgar se dibuja dentro del carril con un relleno previo de `thumb.offset`
+/// para quedar a la altura que corresponde al desplazamiento.
 pub fn draw<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -115,35 +115,39 @@ pub fn draw<Msg>(
     thumb_color: ui.Color,
 ) {
     let thumb = thumb_metrics(viewport, content, scroll_offset, LANE)
-    let pad = (LANE - 4.0) * 0.5
+    let pad = (LANE - THUMB_WIDTH) * 0.5
     let track_st = v.style(ui.Style {
         bg: .Some(track_color)
-        radius: 2.0
+        radius: THUMB_WIDTH * 0.5
     })
     let thumb_st = v.style(ui.Style {
         bg: .Some(thumb_color)
-        radius: 2.0
+        radius: THUMB_WIDTH * 0.5
     })
     v.col(key, ui.Box {
         w: .Fixed { pt: LANE }
-        h: .Fixed { pt: viewport }
+        h: .Fill
         pad: ui.Insets { left: pad, right: pad, top: 0.0, bottom: 0.0 }
     }, { mut v =>
         v.col("track", ui.Box {
-            w: .Fixed { pt: 4.0 }
+            w: .Fixed { pt: THUMB_WIDTH }
             h: .Fill
             justify: .Start
             style: track_st
         }, { mut v =>
             if thumb.size > 0.0 {
+                if thumb.offset > 0.0 {
+                    v.rect("thumb-lead", ui.Box {
+                        w: .Fixed { pt: THUMB_WIDTH }
+                        h: .Fixed { pt: thumb.offset }
+                    })
+                }
                 v.col("thumb", ui.Box {
-                    w: .Fixed { pt: 4.0 }
+                    w: .Fixed { pt: THUMB_WIDTH }
                     h: .Fixed { pt: thumb.size }
                     gap: 0.0
                     style: thumb_st
-                }, { mut _v =>
-                    let _ = thumb.offset
-                })
+                }, { mut _v => () })
             }
         })
     })

@@ -58,7 +58,7 @@ priv fn parse_cli(args: Vec<str>) -> CliArgs {
 }
 
 priv fn render_step(
-    app: wf.app.shell.App,
+    mut app: wf.app.shell.App,
     mut w: ui.Scene<wf.app.shell.Msg>,
     mut sh: ui.Window,
 ) -> ui.engine.FrameKind needs { ui.WindowHost, std.sys.Fs, wf.platform.WinPlatform } {
@@ -71,6 +71,10 @@ priv fn render_step(
         let drawn = false
         ui.swap_draw_target(mut w)
         defer { if !drawn { ui.step_abort_draw(mut w, ctx.kind) } }
+        match wf.app.shell.chat_list_view_h(w) {
+            .Some(h) => app.sidebar.chat_list_view_h = h,
+            .None => ()
+        }
         wf.app.shell.draw(app, mut w.draft)
         ui.swap_draw_target(mut w)
         drawn = true
@@ -115,9 +119,9 @@ priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h:
     // Medicion real de DirectWrite (la misma del app en vivo): los nodos de
     // texto con emojis a color quedan pegados a su ancho real sin holgura.
     // Run two frames so layout and initial measurements settle cleanly.
-    let kind = render_step(app, mut scene, mut sh)
+    let kind = render_step(mut app, mut scene, mut sh)
     let _ = sh.present_offscreen(mut scene, kind, false)
-    let kind2 = render_step(app, mut scene, mut sh)
+    let kind2 = render_step(mut app, mut scene, mut sh)
     if !(kind2 is ui.engine.FrameKind.Idle) {
         let _ = sh.present_offscreen(mut scene, kind2, false)
     } else {

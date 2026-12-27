@@ -579,8 +579,8 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
     let folder: Option<wf.model.ChatFolder> = Option<wf.model.ChatFolder>.None
     // La consulta solo filtra cuando la busqueda esta activa (2+ caracteres):
     // con menos, la columna muestra la lista del filtro como el oraculo.
-    let effective_query = if search_active(state.query.clone()) {
-        state.query.clone()
+    let effective_query = if search_active(state.query) {
+        state.query
     } else {
         ""
     }
@@ -588,7 +588,7 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
         store,
         effective_query,
         model_filter,
-        state.favorites.clone(),
+        state.favorites,
         folder,
     )
     if state.filter == SidebarFilter.Mentions {
@@ -759,6 +759,173 @@ pub fn row_height(density: wf.model.Density) -> f32 {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Lista virtual de chats (uniform_list del oraculo) y su barra
+// ---------------------------------------------------------------------------
+
+/// La separacion entre filas de la lista virtual (el `gap` del scroll).
+pub const CHAT_ROW_SPACING: f32 = 2.0
+/// El aire de la lista virtual (el `pad` del scroll).
+pub const CHAT_LIST_PAD: f32 = 4.0
+/// Filas extra por encima y por debajo de la ventana visible.
+pub const CHAT_LIST_OVERSCAN: u64 = 4u64
+/// Alto de la lista cuando todavia no hay layout medido: ventana menos
+/// cabecera, filtros y pie de sincronizacion.
+pub const CHAT_LIST_CHROME_ESTIMATE: f32 = 190.0
+
+/// El alto exacto de una fila de chat mas la separacion a la siguiente: la
+/// columna de textos (titulo + preview) o el avatar, mas el aire de la fila.
+pub fn chat_row_pitch(scale: f32) -> f32 {
+    let s = normalized_scale(scale)
+    let texts_h = title_line_height(s) + ROW_LINE_GAP * s + preview_line_height(s)
+    let content = std.f32.max(texts_h, ROW_AVATAR_SIZE * s)
+    content + ROW_PAD_Y * 2.0 * s + CHAT_ROW_SPACING
+}
+
+/// Alto total del contenido de la lista virtual de chats.
+pub fn chat_list_content_for(state: SidebarState, chats: u64, loading_row: bool) -> f32 {
+    let s = normalized_scale(state.scale)
+    let pitch = chat_row_pitch(s)
+    let extra = if loading_row { row_height(state.density) * s } else { 0.0 }
+    chats.to_f32() * pitch + extra + CHAT_LIST_PAD * 2.0 * s
+}
+
+/// Alto total del contenido de la lista de chats visible para el store.
+pub fn chat_list_content_h(state: SidebarState, store: wf.model.Store) -> f32 {
+    let ids = visible_chat_ids(state, store)
+    chat_list_content_for(state, ids.len(), has_more(state))
+}
+
+/// Offset maximo de la lista de chats para el alto visible dado.
+pub fn chat_list_max_offset(view_h: f32, content_h: f32) -> f32 {
+    let most = content_h - view_h
+    if most > 0.0 { most } else { 0.0 }
+}
+
+/// Offset de la lista de chats acotado al contenido actual.
+pub fn chat_list_clamp(state: SidebarState, content_h: f32) -> f32 {
+    let max_off = chat_list_max_offset(state.chat_list_view_h, content_h)
+    std.f32.clamp(state.chat_list_scroll, 0.0, max_off)
+}
+
+/// Ventana de filas que se dibuja de la lista virtual de chats.
+@derive(Copy)
+pub struct ChatListWindow {
+    pub first: u64
+    pub end: u64
+    pub anchor: u64
+    pub top: f32
+    pub count: u64
+    pub offset: f32
+}
+
+/// Calcula la ventana visible de la lista virtual de chats y su `ListAt`.
+/// `rows` es la cantidad total de filas (chats mas la fila de carga).
+pub fn chat_list_window(state: SidebarState, content_h: f32, rows: u64, view_h: f32) -> ChatListWindow {
+    let scale = normalized_scale(state.scale)
+    let pitch = chat_row_pitch(scale)
+    let pad = CHAT_LIST_PAD * scale
+    let view = if view_h > 0.0 { view_h } else { 1.0 }
+    let offset = std.f32.clamp(state.chat_list_scroll, 0.0, chat_list_max_offset(view, content_h))
+    if rows == 0u64 {
+        return ChatListWindow { first: 0u64, end: 0u64, anchor: 0u64, top: 0.0, count: 0u64, offset: offset }
+    }
+    let rows_off = offset - pad
+    let raw = if rows_off > 0.0 { rows_off / pitch } else { 0.0 }
+    let anchor = std.f32.floor(raw).to_u64()
+    if anchor >= rows {
+        anchor = rows - 1u64
+    }
+    let within = rows_off - anchor.to_f32() * pitch
+    let first = if anchor > CHAT_LIST_OVERSCAN { anchor - CHAT_LIST_OVERSCAN } else { 0u64 }
+    let span = std.f32.ceil(view / pitch).to_u64() + 1u64
+    let end = anchor + span + CHAT_LIST_OVERSCAN
+    if end > rows {
+        end = rows
+    }
+    ChatListWindow { first, end, anchor, top: -within, count: rows, offset }
+}
+
+/// La ventana visible como `ui.ListAt` para `View.list`.
+pub fn chat_list_at(win: ChatListWindow) -> ui.ListAt {
+    ui.ListAt {
+        first: win.first
+        end: win.end
+        anchor: win.anchor
+        top: win.top
+        sticky: Option<ui.Sticky>.None
+        count: win.count
+    }
+}
+
+/// Geometria del pulgar de la barra de la lista de chats.
+pub fn chat_list_thumb(state: SidebarState, content_h: f32) -> wf.app.scrollbar.Thumb {
+    let view_h = state.chat_list_view_h
+    let offset = chat_list_clamp(state, content_h)
+    wf.app.scrollbar.thumb_metrics(view_h, content_h, offset, wf.app.scrollbar.LANE)
+}
+
+/// Rueda sobre la lista de chats: mueve el offset y lo acota al contenido.
+pub fn apply_chat_list_wheel(mut state: SidebarState, dy: f32, content_h: f32) -> bool {
+    let view_h = state.chat_list_view_h
+    let max_off = chat_list_max_offset(view_h, content_h)
+    let current = std.f32.clamp(state.chat_list_scroll, 0.0, max_off)
+    let next = std.f32.clamp(current + dy, 0.0, max_off)
+    let changed = next != state.chat_list_scroll
+    state.chat_list_scroll = next
+    changed
+}
+
+/// Pulsacion sobre la barra: agarra el pulgar si el clic cae adentro o lo
+/// lleva a la altura del clic; arranca el arrastre.
+pub fn apply_chat_list_bar_down(mut state: SidebarState, y: f32, content_h: f32) -> bool {
+    let view_h = state.chat_list_view_h
+    let max_off = chat_list_max_offset(view_h, content_h)
+    if max_off <= 0.0 || view_h <= 0.0 {
+        return false
+    }
+    let thumb = chat_list_thumb(state, content_h)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 {
+        return false
+    }
+    state.chat_list_bar_drag = true
+    if y >= thumb.offset && y <= thumb.offset + thumb.size {
+        state.chat_list_bar_grab = y - thumb.offset
+    } else {
+        state.chat_list_bar_grab = thumb.size * 0.5
+        let t = std.f32.clamp((y - state.chat_list_bar_grab) / travel, 0.0, 1.0)
+        state.chat_list_scroll = t * max_off
+    }
+    true
+}
+
+/// Arrastre del pulgar de la lista de chats.
+pub fn apply_chat_list_bar_move(mut state: SidebarState, y: f32, content_h: f32) -> bool {
+    if !state.chat_list_bar_drag {
+        return false
+    }
+    let view_h = state.chat_list_view_h
+    let max_off = chat_list_max_offset(view_h, content_h)
+    let thumb = chat_list_thumb(state, content_h)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 || max_off <= 0.0 {
+        return false
+    }
+    let t = std.f32.clamp((y - state.chat_list_bar_grab) / travel, 0.0, 1.0)
+    let next = t * max_off
+    let changed = next != state.chat_list_scroll
+    state.chat_list_scroll = next
+    changed
+}
+
+/// Fin del arrastre del pulgar de la lista de chats.
+pub fn apply_chat_list_bar_up(mut state: SidebarState) -> bool {
+    let was = state.chat_list_bar_drag
+    state.chat_list_bar_drag = false
+    was
+}
+
 /// El alto total del menu de tres puntos (seis filas y su aire).
 pub fn list_menu_height(scale: f32) -> f32 {
     LIST_MENU_HEIGHT * normalized_scale(scale)
@@ -878,6 +1045,10 @@ pub struct SidebarState {
     pub sidebar_hidden: bool = false
     pub sidebar_width: f32 = DEFAULT_WIDTH
     pub chat_list_focused: bool = false
+    pub chat_list_scroll: f32 = 0.0
+    pub chat_list_view_h: f32 = 0.0
+    pub chat_list_bar_drag: bool = false
+    pub chat_list_bar_grab: f32 = 0.0
     pub total_chats: u64 = 0u64
     pub next_chat_cursor: str = ""
     pub sync_active: bool = false
@@ -1299,6 +1470,10 @@ pub enum SidebarMsg {
     ChooseSwitcher { chat_id: str }
     CloseSwitcher
     LoadMore
+    ChatListWheel { dy: f32 }
+    ChatListBarDown { y: f32 }
+    ChatListBarMove { y: f32 }
+    ChatListBarUp
 }
 
 /// Lo que la columna le pide a la aplicacion.
@@ -1771,6 +1946,25 @@ pub fn update(
             } else {
                 SidebarAction.LoadChats { cursor: state.next_chat_cursor.clone() }
             }
+        },
+        .ChatListWheel { dy } => {
+            let content_h = chat_list_content_h(state, store)
+            let _ = apply_chat_list_wheel(mut state, dy, content_h)
+            SidebarAction.None
+        },
+        .ChatListBarDown { y } => {
+            let content_h = chat_list_content_h(state, store)
+            let _ = apply_chat_list_bar_down(mut state, y, content_h)
+            SidebarAction.None
+        },
+        .ChatListBarMove { y } => {
+            let content_h = chat_list_content_h(state, store)
+            let _ = apply_chat_list_bar_move(mut state, y, content_h)
+            SidebarAction.None
+        },
+        .ChatListBarUp => {
+            let _ = apply_chat_list_bar_up(mut state)
+            SidebarAction.None
         }
     }
 }
@@ -2239,7 +2433,7 @@ pub fn draw_row(
     let preview_text = wf.app.uix.ellipsize_chars(row.preview.clone(), 52u64)
     v.row("chat-row-${index}", ui.Box {
         w: .Fill
-        h: .Hug
+        h: .Fixed { pt: chat_row_pitch(scale) }
         gap: ROW_GAP * scale
         align: .Center
         pad: ui.Insets.xy(ROW_PAD_X * scale, pad_y)
@@ -2301,10 +2495,10 @@ pub fn draw_row(
             gap: ROW_LINE_GAP * scale
         }) { mut v =>
             v.row("title-line", ui.Box { w: .Fill, h: .Fixed { pt: title_line }, align: .Center }) { mut v =>
-                wf.app.emoji_color.text_with_emoji(mut v, "name", title_text.clone(), title_st, font_size(scale), emoji.clone())
+                wf.app.emoji_color.text_with_emoji(mut v, "name", title_text, title_st, font_size(scale), emoji)
             }
             v.row("preview-line", ui.Box { w: .Fill, h: .Fixed { pt: preview_line }, align: .Center }) { mut v =>
-                wf.app.emoji_color.text_with_emoji(mut v, "preview", preview_text.clone(), preview_st, font_size(scale) * PREVIEW_FONT_RATIO, emoji.clone())
+                wf.app.emoji_color.text_with_emoji(mut v, "preview", preview_text, preview_st, font_size(scale) * PREVIEW_FONT_RATIO, emoji)
             }
         }
         v.col("meta", ui.Box {
@@ -2447,8 +2641,8 @@ priv fn draw_list(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    let search_active_now = search_active(state.query.clone())
-    let ids = visible_chat_ids(state.clone(), store)
+    let search_active_now = search_active(state.query)
+    let ids = visible_chat_ids(state, store)
     let selecting = state.selection.is_some()
     if search_active_now {
         let query_len = std.text.char_count(state.query.trim())
@@ -2473,10 +2667,10 @@ priv fn draw_list(
                         draw_chat_id_row(
                             mut v,
                             i,
-                            ids[i].clone(),
-                            state.clone(),
+                            ids[i],
+                            state,
                             store,
-                            avatars.clone(),
+                            avatars,
                             selecting,
                             pal,
                             scale,
@@ -2499,7 +2693,7 @@ priv fn draw_list(
         }
         return
     }
-    let has_more_now = has_more(state.clone())
+    let has_more_now = has_more(state)
     let empty = ids.is_empty() && !has_more_now
     if empty {
         v.col("sidebar-list-empty", ui.Box {
@@ -2511,30 +2705,79 @@ priv fn draw_list(
             draw_empty_state(mut v, empty_label(state.filter, catalog), pal, scale)
         }
     } else {
-        v.scroll("chat-list-scroll", ui.Box {
-            w: .Fill
-            h: .Fill
-            gap: 2.0
-            pad: ui.Insets.xy(4.0 * scale, 4.0 * scale)
-        }) { mut v =>
-            for i in 0..ids.len() {
-                draw_chat_id_row(
-                    mut v,
-                    i,
-                    ids[i].clone(),
-                    state.clone(),
-                    store,
-                    avatars.clone(),
-                    selecting,
-                    pal,
-                    scale,
-                    catalog,
-                )
-            }
-            if has_more_now {
-                draw_loading_row(mut v, state.clone(), pal, scale, catalog)
-            }
-        }
+        // Lista virtual (uniform_list del oraculo): solo se dibujan las filas
+        // visibles. El desplazamiento lo maneja la app (rueda y barra), asi
+        // que el pulgar de la barra refleja el offset real de cada frame.
+        let rows = ids.len() + (if has_more_now { 1u64 } else { 0u64 })
+        let content_h = chat_list_content_for(state, ids.len(), has_more_now)
+        let fallback_view = std.f32.max(v.height() - CHAT_LIST_CHROME_ESTIMATE * scale, 80.0)
+        let view_h = if state.chat_list_view_h > 0.0 { state.chat_list_view_h } else { fallback_view }
+        let win = chat_list_window(state, content_h, rows, view_h)
+        let at = chat_list_at(win)
+        let dragging = state.chat_list_bar_drag
+        v.stack("chat-list-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            v.list("chat-list-scroll", ui.Box {
+                w: .Fill
+                h: .Fill
+                pad: ui.Insets.xy(CHAT_LIST_PAD * scale, CHAT_LIST_PAD * scale)
+            }, at, { mut v =>
+                for i in win.first..win.end {
+                    if i < ids.len() {
+                        draw_chat_id_row(
+                            mut v,
+                            i,
+                            ids[i],
+                            state,
+                            store,
+                            avatars,
+                            selecting,
+                            pal,
+                            scale,
+                            catalog,
+                        )
+                    } else {
+                        draw_loading_row(mut v, state, pal, scale, catalog)
+                    }
+                }
+            })
+            v.on_input(|move ev| match ev.kind {
+                .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                _ => .Pass,
+            })
+            v.row("chat-list-bar-lane", ui.Box {
+                w: .Fill
+                h: .Fill
+                justify: .End
+            }, { mut v =>
+                v.col("chat-list-scrollbar", ui.Box {
+                    w: .Fixed { pt: wf.app.scrollbar.LANE }
+                    h: .Fill
+                }, { mut v =>
+                    let thumb_color = if dragging {
+                        pal.fg_muted.with_alpha(0.85)
+                    } else {
+                        pal.fg_muted.with_alpha(0.55)
+                    }
+                    wf.app.scrollbar.draw(
+                        mut v,
+                        "chat-list-scrollbar-bar",
+                        view_h,
+                        content_h,
+                        win.offset,
+                        pal.fg_muted.with_alpha(0.16),
+                        thumb_color,
+                    )
+                })
+                v.on_input(|move ev| match ev.kind {
+                    .Down { button: .Left, .. } => .Send(SidebarMsg.ChatListBarDown { y: ev.y }),
+                    .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
+                    .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
+                    .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                    _ => .Pass,
+                })
+            })
+        })
     }
     draw_footer(mut v, state, pal, scale)
 }
@@ -2553,13 +2796,13 @@ priv fn draw_chat_id_row(
 ) {
     match store.chat_by_id(chat_id) {
         .Some(chat) => {
-            let row = build_row(state.clone(), chat, store, catalog)
-            let checked = selection_has(state, row.id.clone())
-            let image_id = match avatars.lookup_str(row.id.clone()) {
+            let row = build_row(state, chat, store, catalog)
+            let checked = selection_has(state, row.id)
+            let image_id = match avatars.lookup_str(row.id) {
                 .Some(value) => value,
                 .None => ui.ImageId.none()
             }
-            draw_row(mut v, index, row, selecting, checked, image_id, pal, scale, state.emoji.clone())
+            draw_row(mut v, index, row, selecting, checked, image_id, pal, scale, state.emoji)
         },
         .None => ()
     }
@@ -2619,10 +2862,10 @@ pub fn draw_archived(
                         draw_chat_id_row(
                             mut v,
                             i,
-                            ids[i].clone(),
-                            state.clone(),
+                            ids[i],
+                            state,
                             store,
-                            avatars.clone(),
+                            avatars,
                             selecting,
                             pal,
                             scale,

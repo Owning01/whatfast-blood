@@ -2792,6 +2792,19 @@ pub fn draw(
 
 /// Monta el host dentro de un View<HostMsg> con un solo scope que mapea
 /// OverlayMsg al mensaje del shell.
+/// Si el dibujo del host de overlays va a leer el store (menus de chat,
+/// confirmacion de borrado, grupo nuevo, compositor de zap o llamada activa).
+/// El shell lo consulta para no clonar el store cuando no hay capas asi.
+pub fn store_needed(state: OverlayHostState) -> bool {
+    state.overlays.confirm_delete_message.is_some()
+        || state.overlays.create_group.is_some()
+        || state.chat_context_menu.is_some()
+        || state.chat_menu.is_some()
+        || state.chat_sound_menu.is_some()
+        || state.zaps.composer.is_some()
+        || state.calls.call.is_some()
+}
+
 pub fn draw_with<HostMsg>(
     mut v: ui.View<HostMsg>,
     state: OverlayHostState,

@@ -3373,3 +3373,61 @@ test "w3-f1: toast info/error push, timestamps and dismiss" {
     }
 }
 
+
+test "shell: image paths only collect the route the UI draws (not full photos)" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = photo_app()
+        let thumb = "wf-test-photo.png".clone()
+        let full_chat = "wf-full-chat-only.jpg".clone()
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-full".clone()
+            chat_id: "c-img".clone()
+            sender_id: "person-1".clone()
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                caption: "".clone()
+                mime_type: "image/jpeg".clone()
+                local_path: full_chat.clone()
+                thumbnail_path: thumb.clone()
+                width: 2u32
+                height: 2u32
+                downloadable: true
+            }))
+        })
+        let st = app.screens.statuses.clone()
+        let full_status = "wf-full-status-only.jpg".clone()
+        st.groups = [wf.protocol.StatusGroup {
+            sender_id: "status-img".clone()
+            sender_name: "Ana".clone()
+            sender_phone_number: "".clone()
+            messages: [wf.protocol.Message {
+                id: "st-img".clone()
+                chat_id: "status@broadcast".clone()
+                sender_id: "status-img".clone()
+                sender_name: "Ana".clone()
+                content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                    caption: "".clone()
+                    mime_type: "image/jpeg".clone()
+                    local_path: full_status.clone()
+                    thumbnail_path: thumb.clone()
+                    width: 2u32
+                    height: 2u32
+                    downloadable: true
+                }))
+            }]
+        }]
+        app.screens.statuses = st
+        let paths = app.collect_image_paths()
+        let has_thumb = false
+        let has_chat_full = false
+        let has_status_full = false
+        for i in 0..paths.len() {
+            if paths[i] == thumb.clone() { has_thumb = true }
+            if paths[i] == full_chat.clone() { has_chat_full = true }
+            if paths[i] == full_status.clone() { has_status_full = true }
+        }
+        assert has_thumb
+        assert !has_chat_full
+        assert !has_status_full
+        app.close()
+    }
+}

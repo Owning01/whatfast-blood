@@ -3248,12 +3248,17 @@ priv fn collect_message_paths_one(
     mut seen: Map<str, bool>,
     mut out: Vec<str>,
     message: wf.protocol.Message,
-) {
+) needs { std.sys.Fs } {
     add_image_path(mut seen, mut out, message.sender_avatar_path)
     match message.content.clone() {
-        .Some(.Image(image)) => {
-            add_image_path(mut seen, mut out, image.thumbnail_path)
-            add_image_path(mut seen, mut out, image.local_path)
+        .Some(.Image(_image)) => {
+            // La UI dibuja una sola ruta por foto: la misma que resuelve
+            // message_image_path (miniatura existente o el archivo elegido
+            // por el album). El local_path completo solo se carga cuando se
+            // abre el visor, que ya lo aporta desde su propio estado. Decodificar
+            // ambos duplicaba gigabytes de cache al recorrer estados o chats
+            // con fotos.
+            add_image_path(mut seen, mut out, message_image_path(message))
         },
         _ => (),
     }
@@ -4288,8 +4293,15 @@ pub fn App.pump_images(mut app: App, mut sh: ui.Window, now_ms: u64) needs {
 }
 
 pub fn App.overlay_context(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.OverlayHostCtx {
-    let ctx = wf.app.overlay_host.OverlayHostCtx.new()
+    let ctx = app.overlay_context_light(vw, vh)
     ctx.store = app.store.clone()
+    ctx
+}
+
+/// Contexto de overlays sin la copia profunda del store: el draw lo usa
+/// cuando no hay ninguna capa abierta que lo necesite.
+pub fn App.overlay_context_light(app: App, vw: f32, vh: f32) -> wf.app.overlay_host.OverlayHostCtx {
+    let ctx = wf.app.overlay_host.OverlayHostCtx.new()
     ctx.pal = active_palette(app)
     ctx.catalog = app.catalog.clone()
     ctx.scale = active_scale(app)
@@ -4602,14 +4614,20 @@ priv fn App.escape(mut app: App) needs {
     app.last_effect = "escape-none".clone()
 }
 
-/// Builds the context that wf.app.screens expects from the app state.
+/// Builds the context that wf.app.screens expects from the app state, with
+/// a deep copy of the store only for the screens/modules that read it.
 priv fn App.screen_context(app: App) -> wf.app.screens.ScreenContext needs { std.sys.Fs } {
+    let ctx = app.screen_context_light()
+    ctx.store = app.store.clone()
+    ctx
+}
+
+priv fn App.screen_context_light(app: App) -> wf.app.screens.ScreenContext needs { std.sys.Fs } {
     let pal = active_palette(app)
     let scale = active_scale(app)
     let ctx = wf.app.screens.ScreenContext.themed(app.light, scale, app.catalog)
     ctx.pal = pal
     ctx.met = wf.app.theme.metrics(scale, wf.core.theme.ThemeVisualStyle.Modern)
-    ctx.store = app.store.clone()
     ctx.now_ms = app.now_ms
     ctx.tz_offset_min = app.tz_offset_min
     ctx.connected = if app.real_mode { app.connected } else { true }
@@ -4856,6 +4874,23 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                         vh,
                     )
                 },
+                // Desplazamiento de la lista de chats: no toca el store ni el
+                // resto del estado derivado; solo mueve el offset y redibuja.
+                .ChatListWheel { dy } => {
+                    let content_h = wf.app.sidebar.chat_list_content_h(app.sidebar, app.store)
+                    let _ = wf.app.sidebar.apply_chat_list_wheel(mut app.sidebar, dy, content_h)
+                },
+                .ChatListBarDown { y } => {
+                    let content_h = wf.app.sidebar.chat_list_content_h(app.sidebar, app.store)
+                    let _ = wf.app.sidebar.apply_chat_list_bar_down(mut app.sidebar, y, content_h)
+                },
+                .ChatListBarMove { y } => {
+                    let content_h = wf.app.sidebar.chat_list_content_h(app.sidebar, app.store)
+                    let _ = wf.app.sidebar.apply_chat_list_bar_move(mut app.sidebar, y, content_h)
+                },
+                .ChatListBarUp => {
+                    let _ = wf.app.sidebar.apply_chat_list_bar_up(mut app.sidebar)
+                },
                 other => {
                     let sidebar = app.sidebar.clone()
                     let store = app.store.clone()
@@ -4997,7 +5032,7 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                 },
                 other => {
                     app.adopt_overlays_mirror()
-                    let ctx = app.screen_context()
+                    let ctx = if other is .Call { msg: _ } { app.screen_context() } else { app.screen_context_light() }
                     let screens = app.screens.clone()
                     let action = wf.app.screens.update(mut screens, other, ctx)
                     app.screens = screens
@@ -5326,13 +5361,11 @@ priv fn App.tick(mut app: App) needs {
     app.last_status_tick_ms = now
     let now_u64 = if now < 0i64 { 0u64 } else { now.to_u64() }
     // Estados: avance del visor, vencimientos, video y refresco.
-    let status_state = app.screens.statuses.clone()
-    let out = wf.app.statuses.tick(mut status_state, now)
+    let out = wf.app.statuses.tick(mut app.screens.statuses, now)
     if out.seen_dirty {
-        wf.app.statuses.flush_seen(mut status_state)
+        wf.app.statuses.flush_seen(mut app.screens.statuses)
     }
-    let refresh = wf.app.statuses.refresh_if_due(mut status_state, now)
-    app.screens.statuses = status_state.clone()
+    let refresh = wf.app.statuses.refresh_if_due(mut app.screens.statuses, now)
     if out.expired {
         app.store.set_statuses(app.screens.statuses.groups)
     }
@@ -10225,7 +10258,7 @@ pub fn App.push_error_toast(mut app: App, text: str) {
 /// Rutea un mensaje de pantalla por wf.app.screens.update y su accion.
 priv fn App.dispatch_screen(mut app: App, move msg: wf.app.screens.ScreenMsg) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform } {
     app.adopt_overlays_mirror()
-    let ctx = app.screen_context()
+    let ctx = if msg is .Call { msg: _ } { app.screen_context() } else { app.screen_context_light() }
     let screens = app.screens.clone()
     let action = wf.app.screens.update(mut screens, msg, ctx)
     app.screens = screens
@@ -10687,7 +10720,16 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
     let host_state = app.effective_overlay_host()
     let host_vw = v.width()
     let host_vh = v.height()
-    let host_ctx = app.overlay_context(host_vw, host_vh)
+    // Sin capas abiertas el host de overlays no lee el contexto: armarlo
+    // copiaba mapas de imagenes, avatares y favoritos en cada cuadro (y en
+    // cada paso de la rueda sobre la lista de chats).
+    let host_ctx = if !host_state.has_any() {
+        wf.app.overlay_host.OverlayHostCtx.new()
+    } else if wf.app.overlay_host.store_needed(host_state) {
+        app.overlay_context(host_vw, host_vh)
+    } else {
+        app.overlay_context_light(host_vw, host_vh)
+    }
     // Blocked: the lock screen swallows every key (digits, backspace,
     // enter, escape) and covers the whole window.
     if host_state.overlays.locked {
@@ -10814,7 +10856,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
         let status_confirm_open = app.screens.statuses.confirm_delete.is_some()
         if status_viewer_open || status_confirm_open {
             let status_state = app.screens.statuses.clone()
-            let status_ctx = app.screen_context()
+            let status_ctx = app.screen_context_light()
             v.scope(
                 "status-viewer-scope",
                 { move m => Msg.Screen {
@@ -10944,7 +10986,23 @@ priv fn draw_chat_layout(
     compact: bool,
     has_selected: bool,
 ) needs { std.sys.Fs, wf.platform.WinPlatform } {
-    let ctx = app.screen_context()
+    // La vista de chats no usa el contexto de pantallas: solo las vistas
+    // inline (Estados, Canales, ...) lo leen. Construirlo siempre copiaba
+    // mensajes, imagenes y avatares en cada cuadro de la columna.
+    let ctx = match inline_kind {
+        .Some(kind) => if kind == wf.app.screens.ScreenKind.Agents || kind == wf.app.screens.ScreenKind.Archive {
+            app.screen_context()
+        } else {
+            app.screen_context_light()
+        },
+        .None => {
+            // La columna solo usa el mapa de avatares; el resto de campos
+            // (mensajes, imagenes, emoji, reproductor) no se leen aca.
+            let light = wf.app.screens.ScreenContext.new()
+            light.avatars = app.avatar_images()
+            light
+        },
+    }
     let rail_w = wf.app.navrail.column_width(scale)
     let selected_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id
@@ -11143,7 +11201,7 @@ priv fn draw_legacy_chat_info(
     pal: wf.app.theme.Palette,
     scale: f32,
 ) needs { std.sys.Fs } {
-    let screen = app.screen_context()
+    let screen = app.screen_context_light()
     let selected_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id
         .None => "",
@@ -11189,7 +11247,7 @@ priv fn draw_legacy_members(
     scale: f32,
     chat_is_group: bool,
 ) needs { std.sys.Fs } {
-    let screen = app.screen_context()
+    let screen = app.screen_context_light()
     let selected_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id
         .None => "",
@@ -11444,7 +11502,14 @@ priv fn draw_screen_kind(
     kind: wf.app.screens.ScreenKind,
     app: App,
 ) needs { std.sys.Fs, wf.platform.WinPlatform } {
-    let ctx = app.screen_context()
+    let ctx = if kind == wf.app.screens.ScreenKind.Call
+        || kind == wf.app.screens.ScreenKind.Agents
+        || kind == wf.app.screens.ScreenKind.Archive
+    {
+        app.screen_context()
+    } else {
+        app.screen_context_light()
+    }
     v.scope(
         "screens-scope",
         { move m => Msg.Screen { msg: move m } },
@@ -11462,6 +11527,24 @@ priv fn draw_screen_kind(
 /// Runs the main window and pumps the real backend on a 100 ms timer. The
 /// caller keeps ownership of the linear App and must call App.close after
 /// this returns (the cleanup hook: Shutdown + reap the sidecar process).
+/// Alto visible de la lista de chats segun el ultimo layout presentado en
+/// la escena (el rect de `chat-list-scroll`). `.None` si no esta en pantalla.
+pub fn chat_list_view_h(scene: ui.Scene<Msg>) -> Option<f32> {
+    let id = ui.Id.root()
+        .child("root")
+        .child("root-body")
+        .child("sidebar-scope")
+        .child("sidebar-root")
+        .child("sidebar-frame")
+        .child("sidebar-column")
+        .child("chat-list-stack")
+        .child("chat-list-scroll")
+    match ui.Scene.rect_of(scene, id) {
+        .Some(rect) => if rect.h > 0.0 { Option<f32>.Some(rect.h) } else { Option<f32>.None },
+        .None => Option<f32>.None,
+    }
+}
+
 pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
     ui.WindowHost,
     std.sys.Fs,
@@ -11536,14 +11619,24 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                 },
                 .Draw { slot } => {
                     let leased = r.take_slot(slot)
+                    let remeasure = false
                     if move leased is .Some(lw) {
                         defer r.restore_slot(slot, move lw)
                         let now_ms = std.sys.Clock.now() / 1_000_000u64
                         app.ensure_avatars()
                         app.pump_images(mut lw.sh, now_ms)
+                        // Alto visible de la lista de chats: el pulgar de la
+                        // barra y la ventana virtual usan el rect presentado.
+                        match chat_list_view_h(lw.session.scene) {
+                            .Some(h) => if h != app.sidebar.chat_list_view_h {
+                                app.sidebar.chat_list_view_h = h
+                                remeasure = true
+                            },
+                            .None => ()
+                        }
                         draw(app, mut lw.session.scene.draft)
                     }
-                    if app.images_pending() {
+                    if remeasure || app.images_pending() {
                         r.invalidate(ui.app.MAIN)
                     }
                     pump = r.after_draw()

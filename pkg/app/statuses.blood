@@ -2289,16 +2289,16 @@ pub fn status_avatar<Msg>(
     size: f32,
     pal: wf.app.theme.Palette,
 ) {
-    let name = sender_label(group.clone())
-    let seed = group.sender_id.clone()
+    let name = sender_label(group)
+    let seed = group.sender_id
     let inner = ring_avatar_inner_size(size)
-    let paint_segments = segments.clone()
+    let paint_segments = segments
     v.stack(key, ui.Box {
         w: .Fixed { pt: size }
         h: .Fixed { pt: size }
     }, { mut v =>
         v.canvas_static("ring", ui.Size { w: size, h: size }, { mut c =>
-            paint_ring(mut c, size, paint_segments.clone(), pal)
+            paint_ring(mut c, size, paint_segments, pal)
         })
         v.row("avatar", ui.Box {
             w: .Fill
@@ -2306,15 +2306,15 @@ pub fn status_avatar<Msg>(
             align: .Center
             justify: .Center
         }, { mut v =>
-            wf.app.uix.avatar_circle(mut v, "face", seed.clone(), name.clone(), inner, pal.is_dark, image)
+            wf.app.uix.avatar_circle(mut v, "face", seed, name, inner, pal.is_dark, image)
         })
     })
 }
 
 priv fn avatar_image_of(avatars: Map<str, ui.ImageId>, group: wf.protocol.StatusGroup) -> ui.ImageId {
-    match avatars.lookup_str(group.sender_id.clone()) {
+    match avatars.lookup_str(group.sender_id) {
         .Some(id) => id,
-        .None => match avatars.lookup_str(group.sender_phone_number.clone()) {
+        .None => match avatars.lookup_str(group.sender_phone_number) {
             .Some(id) => id,
             .None => ui.ImageId.none(),
         },
@@ -2353,22 +2353,22 @@ pub fn draw(
             h: .Fill
             gap: 0.0
         }, { mut v =>
-            draw_panel(mut v, state.clone(), pal, scale, catalog)
+            draw_panel(mut v, state, pal, scale, catalog)
             v.col("statuses-main", ui.Box {
                 w: .Fill
                 h: .Fill
                 gap: 0.0
             }, { mut v =>
-                draw_header(mut v, state.clone(), pal, scale, catalog)
+                draw_header(mut v, state, pal, scale, catalog)
                 if state.strip.viewer.is_none() {
-                    draw_toast(mut v, state.clone(), pal, scale, catalog)
+                    draw_toast(mut v, state, pal, scale, catalog)
                 }
                 if state.gallery {
                     draw_gallery(
                         mut v,
-                        state.clone(),
-                        avatars.clone(),
-                        images.clone(),
+                        state,
+                        avatars,
+                        images,
                         pal,
                         scale,
                         tz_offset_min,
@@ -2379,8 +2379,8 @@ pub fn draw(
                 } else {
                     draw_list(
                         mut v,
-                        state.clone(),
-                        avatars.clone(),
+                        state,
+                        avatars,
                         pal,
                         scale,
                         tz_offset_min,
@@ -2393,14 +2393,14 @@ pub fn draw(
         if state.strip.viewer.is_some() {
             draw_viewer(
                 mut v,
-                state.clone(),
+                state,
                 pal,
                 scale,
                 tz_offset_min,
                 catalog,
-                avatars.clone(),
-                images.clone(),
-                playback.clone(),
+                avatars,
+                images,
+                playback,
                 now_ms,
             )
         }
@@ -2842,13 +2842,13 @@ priv fn draw_list(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
 ) {
-    let groups = state.groups.clone()
-    let own_index = own_group_index(groups.clone())
+    let groups = state.groups
+    let own_index = own_group_index(groups)
     let visible: Vec<u64> = []
     for i in 0..groups.len() {
-        let group = groups[i].clone()
-        let muted = state.muted_senders.contains(group.sender_id.clone())
-        if !muted && !group_is_own(group.clone()) && !group.messages.is_empty() {
+        let group = groups[i]
+        let muted = state.muted_senders.contains(group.sender_id)
+        if !muted && !group_is_own(group) && !group.messages.is_empty() {
             visible.push(i)
         }
     }
@@ -2867,9 +2867,9 @@ priv fn draw_list(
         }, { mut v =>
             draw_own_row(
                 mut v,
-                state.clone(),
+                state,
                 own_index,
-                avatars.clone(),
+                avatars,
                 pal,
                 scale,
                 tz_offset_min,
@@ -2945,14 +2945,14 @@ priv fn draw_list(
             })
             for k in 0..visible.len() {
                 let gi = visible[k]
-                let group = groups[gi].clone()
+                let group = groups[gi]
                 draw_status_row(
                     mut v,
                     "status-row-${gi}",
-                    state.clone(),
+                    state,
                     gi,
                     group,
-                    avatars.clone(),
+                    avatars,
                     pal,
                     scale,
                     tz_offset_min,
@@ -2981,10 +2981,10 @@ priv fn draw_own_row(
     let own_image = ui.ImageId.none()
     match own_index {
         .Some(index) => {
-            let group = state.groups[index].clone()
-            own_image = avatar_image_of(avatars.clone(), group.clone())
-            own_message = last_message(group.clone())
-            own_group = Option<wf.protocol.StatusGroup>.Some(group)
+            let group = state.groups[index]
+            own_image = avatar_image_of(avatars, group)
+            own_message = last_message(group)
+            own_group = Option<wf.protocol.StatusGroup>.Some(group.clone())
         },
         .None => (),
     }
@@ -3132,13 +3132,13 @@ priv fn draw_status_row(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
 ) {
-    let sender_id = group.sender_id.clone()
-    let mark = state.strip.seen.lookup_str(sender_id.clone())
-    let segments = status_segments(group.clone(), mark)
-    let image = avatar_image_of(avatars.clone(), group.clone())
-    let name = sender_label(group.clone())
-    let newest = newest_status_ms(group.clone())
-    let last = last_message(group.clone())
+    let sender_id = group.sender_id
+    let mark = state.strip.seen.lookup_str(sender_id)
+    let segments = status_segments(group, mark)
+    let image = avatar_image_of(avatars, group)
+    let name = sender_label(group)
+    let newest = newest_status_ms(group)
+    let last = last_message(group)
     let when = status_time(newest, now_ms, tz_offset_min, catalog)
     let row_st = v.style(ui.Style {
         bg: .None
@@ -3162,7 +3162,7 @@ priv fn draw_status_row(
         style: row_st
     }, { mut v =>
         v.on_click(open_msg)
-        status_avatar(mut v, "avatar", group_for_avatar.clone(), segments.clone(), image, ring_size, pal)
+        status_avatar(mut v, "avatar", group_for_avatar, segments, image, ring_size, pal)
         v.col("row-text", ui.Box {
             w: .Fill
             h: .Hug

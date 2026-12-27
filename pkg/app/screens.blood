@@ -1263,13 +1263,13 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                 { mut child =>
                     wf.app.statuses.draw_gallery_in(
                         mut child,
-                        statuses.clone(),
-                        ctx.avatars.clone(),
-                        ctx.images.clone(),
+                        statuses,
+                        ctx.avatars,
+                        ctx.images,
                         pal,
                         scale,
                         tz,
-                        catalog.clone(),
+                        catalog,
                         now,
                         avail_w,
                     )
@@ -1278,7 +1278,7 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
         } else {
             let tz = ctx.tz_offset_min
             let now = ctx.now_ms
-            let avatars = ctx.avatars.clone()
+            let avatars = ctx.avatars
             v.scroll("inline-statuses-list", ui.Box {
                 w: .Fill
                 h: .Fill
@@ -1347,14 +1347,14 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                         draw_inline_status_row(
                             mut v,
                             i,
-                            statuses.groups[i].clone(),
-                            statuses.strip.clone(),
-                            avatars.clone(),
+                            statuses.groups[i],
+                            statuses.strip,
+                            avatars,
                             pal,
                             scale,
                             tz,
                             now,
-                            catalog.clone(),
+                            catalog,
                         )
                     }
                 }
@@ -1376,15 +1376,15 @@ priv fn draw_inline_status_row(
     now: i64,
     catalog: wf.i18n.Catalog,
 ) {
-    let label = wf.app.statuses.sender_label(group.clone())
-    let own = wf.app.statuses.group_is_own(group.clone())
-    let unseen = wf.app.statuses.has_unseen(strip, group.clone())
+    let label = wf.app.statuses.sender_label(group)
+    let own = wf.app.statuses.group_is_own(group)
+    let unseen = wf.app.statuses.has_unseen(strip, group)
     let last_ts = if group.messages.is_empty() {
         0i64
     } else {
         group.messages[group.messages.len() - 1u64].timestamp_ms
     }
-    let time_label = wf.app.statuses.status_time(last_ts, now, tz, catalog.clone())
+    let time_label = wf.app.statuses.status_time(last_ts, now, tz, catalog)
     let open_msg = if own {
         ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.OpenOwnStatus }
     } else {
@@ -1400,11 +1400,11 @@ priv fn draw_inline_status_row(
         hover_bg: .Some(pal.bg_hover)
         radius: 8.0 * scale
     })
-    let mark = strip.seen.lookup_str(group.sender_id.clone())
-    let ring_segments = wf.app.statuses.status_segments(group.clone(), mark)
-    let avatar_img: ui.ImageId = match avatars.lookup_str(group.sender_id.clone()) {
+    let mark = strip.seen.lookup_str(group.sender_id)
+    let ring_segments = wf.app.statuses.status_segments(group, mark)
+    let avatar_img: ui.ImageId = match avatars.lookup_str(group.sender_id) {
         .Some(id) => id,
-        .None => match avatars.lookup_str(group.sender_phone_number.clone()) {
+        .None => match avatars.lookup_str(group.sender_phone_number) {
             .Some(id) => id,
             .None => ui.ImageId.none(),
         },
@@ -1421,7 +1421,7 @@ priv fn draw_inline_status_row(
         wf.app.statuses.status_avatar(
             mut v,
             "inline-status-avatar",
-            group.clone(),
+            group,
             ring_segments,
             avatar_img,
             46.0 * scale,
@@ -1434,8 +1434,8 @@ priv fn draw_inline_status_row(
         }, { mut v =>
             let name_st = v.style(wf.app.theme.semi_style(15.0 * scale, pal.fg))
             let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
-            v.text("inline-status-name", label.clone(), name_st)
-            v.text("inline-status-time", time_label.clone(), time_st)
+            v.text("inline-status-name", label, name_st)
+            v.text("inline-status-time", time_label, time_st)
         })
     })
 }
