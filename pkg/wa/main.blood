@@ -41,11 +41,11 @@ fn parse_cli(args: std.Vec<str>) -> (CliArgs, str) {
     let i: u64 = 0u64
     while i < args.len() {
         let raw = args[i].clone()
-        let eq: u64 = std.text.find(raw.clone(), "=") ?? raw.len()
+        let eq: u64 = std.text.find(raw, "=") ?? raw.len()
         let flag = raw[0..eq].clone()
         let has_inline: bool = eq < raw.len()
         let inline = if has_inline { raw[eq + 1u64..].clone() } else { "" }
-        match flag.clone() {
+        match flag {
             "--stdio" => {
                 if has_inline { error = "--stdio takes no value"; break }
                 parsed.stdio = true
@@ -128,13 +128,13 @@ pub fn log_line(log_file: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
     if log_file.is_empty() { return }
     let stamp = now_ms()
     let line = "[${stamp}] ${text}\n"
-    let line_bytes = std.bytes.of_str(line.clone())
+    let line_bytes = std.bytes.of_str(line)
     let opened: Option<std.os.Fd> = try {
-        .Some(std.sys.Fs.open(log_file.clone(), std.sys.OpenHow.Append)?)
-    } catch { _ => .None }
+        .Some(std.sys.Fs.open(log_file, std.sys.OpenHow.Append)?)
+    } catch { std.sys.IoError { .. } => .None }
     match opened {
         .Some(fd) => {
-            let _ = try { std.sys.Fs.write_all(fd, line_bytes.view_of())?; true } catch { _ => false }
+            let _ = try { std.sys.Fs.write_all(fd, line_bytes.view_of())?; true } catch { std.sys.IoError { .. } => false }
             std.sys.Fs.close_quiet(move fd)
         },
         .None => (),
@@ -142,13 +142,13 @@ pub fn log_line(log_file: str, text: str) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 fn say(text: str) needs { std.sys.Stdio } {
-    let bytes = std.bytes.of_str(text.clone())
-    let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { _ => () }
+    let bytes = std.bytes.of_str(text)
+    let _ = try { std.sys.Stdio.write_out(bytes.view_of())? } catch { std.sys.IoError { .. } => return }
 }
 
 fn err_say(text: str) needs { std.sys.Stdio } {
-    let bytes = std.bytes.of_str(text.clone())
-    let _ = try { std.sys.Stdio.write_err_bytes(bytes.view_of())? } catch { _ => () }
+    let bytes = std.bytes.of_str(text)
+    let _ = try { std.sys.Stdio.write_err_bytes(bytes.view_of())? } catch { std.sys.IoError { .. } => return }
 }
 
 fn run_stdio(move srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.sys.Env } {
@@ -160,11 +160,11 @@ fn run_stdio(move srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.s
             err => {
                 match err {
                     .Closed => {
-                        log_line(log_file.clone(), "stdin closed")
+                        log_line(log_file, "stdin closed")
                         return 0u8
                     },
                     other => {
-                        log_line(log_file.clone(), "framing error: ${other}")
+                        log_line(log_file, "framing error: ${other}")
                         return 1u8
                     },
                 }
@@ -175,10 +175,10 @@ fn run_stdio(move srv: Server, log_file: str) -> u8 needs { std.sys.Stdio, std.s
             .Some(envelope) => {
                 let outgoing = srv.handle(envelope)
                 for reply in outgoing {
-                    match try write_frame(reply.clone()) {
+                    match try write_frame(reply) {
                         .Ok(_) => (),
                         .Err(_) => {
-                            log_line(log_file.clone(), "stdout write failed")
+                            log_line(log_file, "stdout write failed")
                             return 1u8
                         },
                     }
@@ -223,29 +223,29 @@ pub fn main() -> u8 {
             return 1u8
         }
         let data_dir = cli.data_dir.clone()
-        match try std.sys.Fs.make_dir_all(data_dir.clone()) {
+        match try std.sys.Fs.make_dir_all(data_dir) {
             .Ok(_) => (),
             .Err(_) => {
                 err_say("creating the data directory ${data_dir}\n")
                 return 1u8
             },
         }
-        log_line(cli.log_file.clone(), "starting ${VERSION} data_dir=${data_dir} stdio=${cli.stdio} serve=${cli.serve} fake=${cli.fake_backend} demo=${cli.demo}")
+        log_line(cli.log_file, "starting ${VERSION} data_dir=${data_dir} stdio=${cli.stdio} serve=${cli.serve} fake=${cli.fake_backend} demo=${cli.demo}")
         if !cli.proxy.trim().is_empty() {
-            log_line(cli.log_file.clone(), "proxy=${cli.proxy}")
+            log_line(cli.log_file, "proxy=${cli.proxy}")
             if cli.fake_backend || cli.demo {
-                log_line(cli.log_file.clone(), "proxy mode: --fake-backend/--demo are not applied in the proxy process; they are not forwarded to the destination")
+                log_line(cli.log_file, "proxy mode: --fake-backend/--demo are not applied in the proxy process; they are not forwarded to the destination")
             }
-            return proxy_run(cli.proxy.trim().clone(), data_dir.clone(), cli.log_file.clone())
+            return proxy_run(cli.proxy.trim().clone(), data_dir, cli.log_file)
         }
         let idle_exit: Option<u64> = if cli.has_idle_exit { .Some(cli.idle_exit_secs) } else { .None }
         if cli.fake_backend {
-            log_line(cli.log_file.clone(), "mode=fake-backend")
-            match try Server.open_fake(data_dir.clone()) {
+            log_line(cli.log_file, "mode=fake-backend")
+            match try Server.open_fake(data_dir) {
                 .Ok(srv) => {
-                    if cli.stdio { return run_stdio(move srv, cli.log_file.clone()) }
-                    log_line(cli.log_file.clone(), "serving fake-backend on the local endpoint")
-                    return serve_local(move srv, data_dir.clone(), cli.log_file.clone(), idle_exit)
+                    if cli.stdio { return run_stdio(move srv, cli.log_file) }
+                    log_line(cli.log_file, "serving fake-backend on the local endpoint")
+                    return serve_local(move srv, data_dir, cli.log_file, idle_exit)
                 },
                 .Err(_) => {
                     err_say("could not open the fake backend\n")
@@ -253,17 +253,17 @@ pub fn main() -> u8 {
                 },
             }
         }
-        match try Server.open(data_dir.clone(), cli.demo) {
+        match try Server.open(data_dir, cli.demo) {
             .Err(_) => {
                 err_say("could not open ${data_dir}/chats.db\n")
                 return 1u8
             },
             .Ok(srv) => {
                 if cli.stdio {
-                    return run_stdio(move srv, cli.log_file.clone())
+                    return run_stdio(move srv, cli.log_file)
                 }
-                log_line(cli.log_file.clone(), "serving on the local endpoint")
-                return serve_local(move srv, data_dir.clone(), cli.log_file.clone(), idle_exit)
+                log_line(cli.log_file, "serving on the local endpoint")
+                return serve_local(move srv, data_dir, cli.log_file, idle_exit)
             },
         }
     }

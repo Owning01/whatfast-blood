@@ -160,7 +160,7 @@ pub fn resolve_data_dir(
             if trimmed.is_empty() {
                 root
             } else {
-                path_join(path_join(root, "profiles"), trimmed.clone())
+                path_join(path_join(root, "profiles"), trimmed)
             }
         }
         Option.None => root,
@@ -181,7 +181,7 @@ pub fn data_dir() -> str needs { std.sys.Env } {
 
 /// Path of the running executable, when the platform answers.
 pub fn exe_path() -> Option<str> needs { std.sys.Process } {
-    try { Option.Some(std.sys.Process.self_path()?) } catch { _ => Option.None }
+    try { Option.Some(std.sys.Process.self_path()?) } catch { std.sys.IoError { .. } => Option.None }
 }
 
 /// Directory that contains the running executable.
@@ -194,7 +194,7 @@ pub fn exe_dir() -> Option<str> needs { std.sys.Process } {
 
 /// Whether `path` names a regular file.
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
-    let st: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.stat(path)?) } catch { _ => Option.None }
+    let st: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => Option.None }
     match st {
         Option.Some(value) => value.kind is .File,
         Option.None => false,

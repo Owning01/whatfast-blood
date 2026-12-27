@@ -58,8 +58,8 @@ fn text_message(chat_id: str, id: str, text: str, timestamp_ms: i64, from_me: bo
     wf.protocol.Message {
         id: id.clone(),
         chat_id: chat_id.clone(),
-        sender_id: if from_me { wf.wa.ME_JID.clone() } else { "ana@s.whatsapp.net".clone() },
-        sender_name: if from_me { "Vos".clone() } else { "Ana".clone() },
+        sender_id: if from_me { wf.wa.ME_JID.clone() } else { "ana@s.whatsapp.net" },
+        sender_name: if from_me { "Vos" } else { "Ana" },
         from_me: from_me,
         timestamp_ms: timestamp_ms,
         status: .Sent,
@@ -96,50 +96,50 @@ test "chat db persists chats messages zaps polls reactions and search" {
         let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
         let chat_id = "ana@s.whatsapp.net"
         {
-            let db = wf.wa.ChatDb.open(path.clone())?
+            let db = wf.wa.ChatDb.open(path)?
             defer wf.wa.ChatDb.close(move db)
-            db.upsert_chat(sample_chat(chat_id.clone(), "Ana"))?
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
             db.upsert_chat(sample_chat("grupo@g.us", "Grupo"))?
             let page = db.list_chats(10u64, 0u64)?
             assert page.0.len() == 2u64
             assert page.1 == 2u64
-            match db.get_chat(chat_id.clone())? {
+            match db.get_chat(chat_id)? {
                 .Some(chat) => assert chat.title == "Ana",
                 .None => assert false,
             }
-            let first = text_message(chat_id.clone(), "m1", "Hola precio", 1_000i64, false)
-            let second = text_message(chat_id.clone(), "m2", "Sale 100", 2_000i64, true)
-            assert db.upsert_message(first.clone())?
-            assert db.upsert_message(second.clone())?
-            let messages = db.list_messages(chat_id.clone(), 50u64, 0i64, "")?
+            let first = text_message(chat_id, "m1", "Hola precio", 1_000i64, false)
+            let second = text_message(chat_id, "m2", "Sale 100", 2_000i64, true)
+            assert db.upsert_message(first)?
+            assert db.upsert_message(second)?
+            let messages = db.list_messages(chat_id, 50u64, 0i64, "")?
             assert messages.messages.len() == 2u64
             assert messages.messages[0].id == "m1" && messages.messages[1].id == "m2"
             assert message_text(messages.messages[0].clone()) == "Hola precio"
-            assert db.count_messages(chat_id.clone())? == 2u64
+            assert db.count_messages(chat_id)? == 2u64
 
             // Reactions
-            db.set_reaction(chat_id.clone(), "m1".clone(), wf.wa.ME_JID.clone(), "👍".clone(), true)?
-            match db.get_message(chat_id.clone(), "m1".clone())? {
+            db.set_reaction(chat_id, "m1", wf.wa.ME_JID.clone(), "👍", true)?
+            match db.get_message(chat_id, "m1")? {
                 .Some(loaded) => {
                     assert loaded.reactions.len() == 1u64
                     assert loaded.reactions[0].emoji == "👍"
                 },
                 .None => assert false,
             }
-            db.set_reaction(chat_id.clone(), "m1".clone(), wf.wa.ME_JID.clone(), "".clone(), true)?
-            match db.get_message(chat_id.clone(), "m1".clone())? {
+            db.set_reaction(chat_id, "m1", wf.wa.ME_JID.clone(), "", true)?
+            match db.get_message(chat_id, "m1")? {
                 .Some(loaded) => assert loaded.reactions.len() == 0u64,
                 .None => assert false,
             }
 
             // Search
-            let hits = db.search_messages("precio".clone(), 10u64)?
+            let hits = db.search_messages("precio", 10u64)?
             assert hits.len() >= 1u64
             assert hits[0].message_id == "m1"
 
             // Zaps
             let zap = wf.protocol.Message {
-                id: "zap1".clone(),
+                id: "zap1",
                 chat_id: chat_id.clone(),
                 sender_id: wf.wa.ME_JID.clone(),
                 from_me: true,
@@ -148,13 +148,13 @@ test "chat db persists chats messages zaps polls reactions and search" {
                 is_zap: true,
                 expires_at_ms: 3_000i64 + wf.wa.ZAP_TTL_MS,
                 content: .Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
-                    local_path: "/media/pic.jpg".clone(),
-                    thumbnail_path: "/media/pic.jpg".clone(),
-                    mime_type: "image/jpeg".clone(),
+                    local_path: "/media/pic.jpg",
+                    thumbnail_path: "/media/pic.jpg",
+                    mime_type: "image/jpeg",
                 })),
             }
             assert db.upsert_message(zap.clone())?
-            match db.get_message(chat_id.clone(), "zap1".clone())? {
+            match db.get_message(chat_id, "zap1")? {
                 .Some(loaded) => {
                     assert loaded.is_zap
                     assert loaded.expires_at_ms == 3_000i64 + wf.wa.ZAP_TTL_MS
@@ -164,15 +164,15 @@ test "chat db persists chats messages zaps polls reactions and search" {
 
             // Polls
             let poll = wf.protocol.Message {
-                id: "poll1".clone(),
+                id: "poll1",
                 chat_id: chat_id.clone(),
                 sender_id: wf.wa.ME_JID.clone(),
                 from_me: true,
                 timestamp_ms: 4_000i64,
                 status: .Sent,
                 content: .Some(wf.protocol.Message_Content.Poll(wf.protocol.PollContent {
-                    question: "¿Vamos?".clone(),
-                    options: [wf.protocol.PollOption { name: "Sí".clone() }, wf.protocol.PollOption { name: "No".clone() }],
+                    question: "¿Vamos?",
+                    options: [wf.protocol.PollOption { name: "Sí" }, wf.protocol.PollOption { name: "No" }],
                     selectable_options_count: 1u32,
                     total_voters: 0u32,
                 })),
@@ -180,7 +180,7 @@ test "chat db persists chats messages zaps polls reactions and search" {
             assert db.upsert_message(poll.clone())?
             let polls = db.list_polls()?
             assert polls.len() == 1u64
-            let voted = db.vote_poll(chat_id.clone(), "poll1".clone(), ["Sí".clone()], wf.wa.ME_JID.clone(), true)?
+            let voted = db.vote_poll(chat_id, "poll1", ["Sí"], wf.wa.ME_JID.clone(), true)?
             match voted {
                 .Some(updated) => match updated.content.clone() {
                     .Some(.Poll(content)) => {
@@ -193,19 +193,19 @@ test "chat db persists chats messages zaps polls reactions and search" {
             }
 
             // Pinned messages
-            db.set_pinned(chat_id.clone(), "m1".clone(), wf.wa.ME_JID.clone(), true)?
-            let pins = db.list_pinned(chat_id.clone())?
+            db.set_pinned(chat_id, "m1", wf.wa.ME_JID.clone(), true)?
+            let pins = db.list_pinned(chat_id)?
             assert pins.len() == 1u64
             assert pins[0].message_id == "m1"
-            db.set_pinned(chat_id.clone(), "m1".clone(), wf.wa.ME_JID.clone(), false)?
-            assert db.list_pinned(chat_id.clone())?.len() == 0u64
+            db.set_pinned(chat_id, "m1", wf.wa.ME_JID.clone(), false)?
+            assert db.list_pinned(chat_id)?.len() == 0u64
 
             // Chat flags and read marker
-            assert db.pin_chat(chat_id.clone(), true)?
-            assert db.archive_chat(chat_id.clone(), true)?
-            assert db.mute_chat(chat_id.clone(), wf.wa.now_ms() + 60_000i64)?
-            let _ = db.mark_read(chat_id.clone(), "m2".clone())?
-            match db.get_chat(chat_id.clone())? {
+            assert db.pin_chat(chat_id, true)?
+            assert db.archive_chat(chat_id, true)?
+            assert db.mute_chat(chat_id, wf.wa.now_ms() + 60_000i64)?
+            let _ = db.mark_read(chat_id, "m2")?
+            match db.get_chat(chat_id)? {
                 .Some(chat) => {
                     assert chat.pinned
                     assert chat.archived
@@ -216,8 +216,8 @@ test "chat db persists chats messages zaps polls reactions and search" {
             }
 
             // Meta, integrity and repair
-            db.meta_set("sync".clone(), "ok".clone())?
-            match db.meta_get("sync".clone())? {
+            db.meta_set("sync", "ok")?
+            match db.meta_get("sync")? {
                 .Some(value) => assert value == "ok",
                 .None => assert false,
             }
@@ -229,7 +229,7 @@ test "chat db persists chats messages zaps polls reactions and search" {
             // Clear media paths
             let cleared = db.clear_media_paths()?
             assert cleared >= 1u64
-            match db.get_message(chat_id.clone(), "zap1".clone())? {
+            match db.get_message(chat_id, "zap1")? {
                 .Some(loaded) => match loaded.content.clone() {
                     .Some(.Image(image)) => assert image.local_path == "",
                     _ => (),
@@ -238,17 +238,17 @@ test "chat db persists chats messages zaps polls reactions and search" {
             }
 
             // Clear and delete chat
-            assert db.clear_chat(chat_id.clone())?
-            assert db.count_messages(chat_id.clone())? == 0u64
-            assert db.delete_chat(chat_id.clone())?
-            match db.get_chat(chat_id.clone())? {
+            assert db.clear_chat(chat_id)?
+            assert db.count_messages(chat_id)? == 0u64
+            assert db.delete_chat(chat_id)?
+            match db.get_chat(chat_id)? {
                 .Some(_) => assert false,
                 .None => (),
             }
         }
         // Reopen to prove the data lives on disk.
         {
-            let db2 = wf.wa.ChatDb.open(path.clone())?
+            let db2 = wf.wa.ChatDb.open(path)?
             defer wf.wa.ChatDb.close(move db2)
             let page = db2.list_chats(10u64, 0u64)?
             assert page.1 == 1u64
@@ -262,42 +262,42 @@ test "chat db stores stickers statuses newsletters and message pages" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-db2")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
-        let db = wf.wa.ChatDb.open(path.clone())?
+        let db = wf.wa.ChatDb.open(path)?
         defer wf.wa.ChatDb.close(move db)
-        db.upsert_chat(sample_chat("ana@s.whatsapp.net".clone(), "Ana"))?
+        db.upsert_chat(sample_chat("ana@s.whatsapp.net", "Ana"))?
         for i in 0..5u64 {
             let ts = 1_000i64 + i.to_i64() * 100i64
             let id = "msg-${i}"
-            assert db.upsert_message(text_message("ana@s.whatsapp.net".clone(), id, "texto ${i}", ts, false))?
+            assert db.upsert_message(text_message("ana@s.whatsapp.net", id, "texto ${i}", ts, false))?
         }
-        let page = db.list_messages("ana@s.whatsapp.net".clone(), 2u64, 0i64, "")?
+        let page = db.list_messages("ana@s.whatsapp.net", 2u64, 0i64, "")?
         assert page.messages.len() == 2u64
         assert page.has_more
         assert page.messages[1].id == "msg-4"
-        let older = db.list_messages("ana@s.whatsapp.net".clone(), 2u64, page.messages[0].timestamp_ms, page.messages[0].id.clone())?
+        let older = db.list_messages("ana@s.whatsapp.net", 2u64, page.messages[0].timestamp_ms, page.messages[0].id.clone())?
         assert older.messages.len() == 2u64
-        let after = db.list_messages_after("ana@s.whatsapp.net".clone(), 10u64, 1_200i64, "msg-2".clone())?
+        let after = db.list_messages_after("ana@s.whatsapp.net", 10u64, 1_200i64, "msg-2")?
         assert after.messages.len() == 2u64
         assert after.messages[0].id == "msg-3"
-        assert db.delete_message("ana@s.whatsapp.net".clone(), "msg-1".clone())?
-        assert db.count_messages("ana@s.whatsapp.net".clone())? == 4u64
+        assert db.delete_message("ana@s.whatsapp.net", "msg-1")?
+        assert db.count_messages("ana@s.whatsapp.net")? == 4u64
 
-        db.upsert_sticker(wf.protocol.Sticker { id: "s1".clone() })?
+        db.upsert_sticker(wf.protocol.Sticker { id: "s1" })?
         assert db.list_stickers()?.len() == 1u64
 
-        db.upsert_newsletter(wf.protocol.Newsletter { jid: "news@newsletter".clone(), name: "Novedades".clone() })?
+        db.upsert_newsletter(wf.protocol.Newsletter { jid: "news@newsletter", name: "Novedades" })?
         assert db.list_newsletters()?.len() == 1u64
-        assert db.remove_newsletter("news@newsletter".clone())?
+        assert db.remove_newsletter("news@newsletter")?
         assert db.list_newsletters()?.len() == 0u64
 
         let status = wf.protocol.Message {
-            id: "st1".clone(),
-            chat_id: "status@broadcast".clone(),
-            sender_id: "ana@s.whatsapp.net".clone(),
-            sender_name: "Ana".clone(),
+            id: "st1",
+            chat_id: "status@broadcast",
+            sender_id: "ana@s.whatsapp.net",
+            sender_name: "Ana",
             timestamp_ms: 5_000i64,
             status: .Sent,
-            content: .Some(.Text(wf.protocol.TextContent { text: "Estado".clone() })),
+            content: .Some(.Text(wf.protocol.TextContent { text: "Estado" })),
         }
         assert db.upsert_message(status)?
         assert db.list_statuses()?.len() >= 1u64
@@ -307,15 +307,15 @@ test "chat db stores stickers statuses newsletters and message pages" {
 test "chat db search index uses the trigram tokenizer" {
     provide { std.sys.Host } {
         let index_sql = wf.wa.search_index_sql()
-        assert std.text.contains(index_sql.clone(), "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(")
-        assert std.text.contains(index_sql.clone(), "tokenize='trigram'")
+        assert std.text.contains(index_sql, "CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(")
+        assert std.text.contains(index_sql, "tokenize='trigram'")
         assert !std.text.contains(index_sql, "unicode61")
 
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-fts")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
         {
-            let db = wf.wa.ChatDb.open(path.clone())?
+            let db = wf.wa.ChatDb.open(path)?
             wf.wa.ChatDb.close(move db)
         }
         let raw = bsqlite.Database.open_rw(path)?
@@ -333,7 +333,7 @@ test "chat db search index uses the trigram tokenizer" {
                 },
                 .None => "",
             }
-            assert std.text.contains(sql.clone(), "tokenize='trigram'")
+            assert std.text.contains(sql, "tokenize='trigram'")
             assert !std.text.contains(sql, "unicode61")
         }
     }
@@ -345,7 +345,7 @@ test "chat db search index uses the trigram tokenizer" {
 
 test "bridge frames round trip and reject malformed input" {
     let envelope = request_env(7u64, .Hello(wf.protocol.HelloRequest {
-        desktop_version: "test".clone(),
+        desktop_version: "test",
         minimum_protocol_version: 1u32,
         maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
     }))
@@ -391,17 +391,17 @@ test "storage scan classifies files and clear cache removes them" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-media")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let media = std.path.join(dir.clone(), "media")
-        let sub = std.path.join(media.clone(), "nested")
-        std.sys.Fs.make_dir_all(sub.clone())?
-        std.sys.Fs.write(std.path.join(media.clone(), "foto.jpg".clone()), std.bytes.of_str("abc"))?
-        std.sys.Fs.write(std.path.join(sub.clone(), "clip.mp4".clone()), std.bytes.of_str("12345"))?
-        std.sys.Fs.write(std.path.join(media.clone(), "nota.ogg".clone()), std.bytes.of_str("12"))?
-        std.sys.Fs.write(std.path.join(media.clone(), "doc.pdf".clone()), std.bytes.of_str("1234"))?
-        std.sys.Fs.write(std.path.join(media.clone(), "avatar-1.png".clone()), std.bytes.of_str("123456"))?
-        std.sys.Fs.write(std.path.join(media.clone(), "blob.bin".clone()), std.bytes.of_str("7"))?
+        let media = std.path.join(dir, "media")
+        let sub = std.path.join(media, "nested")
+        std.sys.Fs.make_dir_all(sub)?
+        std.sys.Fs.write(std.path.join(media, "foto.jpg"), std.bytes.of_str("abc"))?
+        std.sys.Fs.write(std.path.join(sub, "clip.mp4"), std.bytes.of_str("12345"))?
+        std.sys.Fs.write(std.path.join(media, "nota.ogg"), std.bytes.of_str("12"))?
+        std.sys.Fs.write(std.path.join(media, "doc.pdf"), std.bytes.of_str("1234"))?
+        std.sys.Fs.write(std.path.join(media, "avatar-1.png"), std.bytes.of_str("123456"))?
+        std.sys.Fs.write(std.path.join(media, "blob.bin"), std.bytes.of_str("7"))?
 
-        let usage = wf.wa.storage_scan(media.clone())
+        let usage = wf.wa.storage_scan(media)
         assert usage.total_files == 6u32
         assert usage.total_bytes == 21u64
         assert usage.folder == media
@@ -413,13 +413,13 @@ test "storage scan classifies files and clear cache removes them" {
         assert usage.buckets[4].kind == "avatar" && usage.buckets[4].bytes == 6u64
         assert usage.buckets[5].kind == "other" && usage.buckets[5].bytes == 1u64
 
-        let kind = wf.wa.media_kind_of("x/avatar-1.png".clone())
+        let kind = wf.wa.media_kind_of("x/avatar-1.png")
         match kind {
             .Avatar => (),
             _ => assert false,
         }
 
-        let cleared = wf.wa.storage_clear_cache(media.clone())
+        let cleared = wf.wa.storage_clear_cache(media)
         assert cleared.freed_bytes == 21u64
         assert cleared.deleted_files == 6u32
         match cleared.usage {
@@ -429,7 +429,7 @@ test "storage scan classifies files and clear cache removes them" {
             },
             .None => assert false,
         }
-        let still_there: bool = try { std.sys.Fs.exists(std.path.join(media.clone(), "foto.jpg".clone()))? } catch { _ => true }
+        let still_there: bool = try { std.sys.Fs.exists(std.path.join(media, "foto.jpg"))? } catch { std.sys.IoError { .. } => true }
         assert !still_there
     }
 }
@@ -443,9 +443,9 @@ test "guard identifies agents enforces grants and filters lists" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-guard")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let agents_path = std.path.join(dir.clone(), "agents.db")
+        let agents_path = std.path.join(dir, "agents.db")
         let chats: std.Vec<str> = []
-        chats.push("allowed@s.whatsapp.net".clone())
+        chats.push("allowed@s.whatsapp.net")
         let grant = wf.auto.Grant {
             scope: .Send,
             chats: wf.auto.ChatFilter.List { chats: chats.clone() },
@@ -456,69 +456,69 @@ test "guard identifies agents enforces grants and filters lists" {
         {
             let adb = wf.auto.open(agents_path)?
             defer wf.auto.close(move adb)
-            wf.auto.connect_agent(mut adb, "claude".clone(), "desktop".clone(), grant.clone(), "secret".clone(), 1_000i64)?
+            wf.auto.connect_agent(mut adb, "claude", "desktop", grant, "secret", 1_000i64)?
         }
 
-        let guard = wf.wa.Guard.new(dir.clone(), 0i32)
-        let who = match guard.identify("claude".clone(), "secret".clone()) {
+        let guard = wf.wa.Guard.new(dir, 0i32)
+        let who = match guard.identify("claude", "secret") {
             .Agent { id, .. } => {
                 assert id == "claude"
-                wf.wa.Who.Agent { id: "claude".clone(), grant: grant.clone() }
+                wf.wa.Who.Agent { id: "claude", grant: grant.clone() }
             },
             _ => {
                 assert false
                 wf.wa.Who.Denied("unexpected".clone())
             },
         }
-        match guard.identify("claude".clone(), "wrong".clone()) {
+        match guard.identify("claude", "wrong") {
             .Denied(_) => (),
             _ => assert false,
         }
-        match guard.identify("".clone(), "".clone()) {
+        match guard.identify("", "") {
             .User => (),
             _ => assert false,
         }
-        match guard.identify("missing".clone(), "secret".clone()) {
+        match guard.identify("missing", "secret") {
             .Denied(_) => (),
             _ => assert false,
         }
 
         // Scope Send covers Read/Draft/Send for the allowed chat only.
-        let ok_list = try { guard.check(who.clone(), .ListChats(wf.protocol.ListChatsRequest {}))?; true } catch { _ => false }
+        let ok_list = try { guard.check(who, .ListChats(wf.protocol.ListChatsRequest {}))?; true } catch { wf.wa.Denied { .. } => false }
         assert ok_list
         let ok_send = try {
-            guard.check(who.clone(), .SendText(wf.protocol.SendTextRequest {
-                chat_id: "allowed@s.whatsapp.net".clone(),
-                text: "hola".clone(),
+            guard.check(who, .SendText(wf.protocol.SendTextRequest {
+                chat_id: "allowed@s.whatsapp.net",
+                text: "hola",
             }))?
             true
-        } catch { _ => false }
+        } catch { wf.wa.Denied { .. } => false }
         assert ok_send
         let other_code = try {
-            guard.check(who.clone(), .SendText(wf.protocol.SendTextRequest {
-                chat_id: "other@s.whatsapp.net".clone(),
-                text: "hola".clone(),
+            guard.check(who, .SendText(wf.protocol.SendTextRequest {
+                chat_id: "other@s.whatsapp.net",
+                text: "hola",
             }))?
             ""
         } catch { d => d.code.clone() }
         assert other_code == "forbidden"
         let schedule_code = try {
-            guard.check(who.clone(), .ScheduleList(wf.protocol.ScheduleListRequest {}))?
+            guard.check(who, .ScheduleList(wf.protocol.ScheduleListRequest {}))?
             ""
         } catch { d => d.code.clone() }
         assert schedule_code == "forbidden"
 
         // Filtering cuts a ListChats response to the grant's chats.
         let all: std.Vec<wf.protocol.Chat> = []
-        all.push(sample_chat("allowed@s.whatsapp.net".clone(), "Allowed".clone()))
-        all.push(sample_chat("other@s.whatsapp.net".clone(), "Other".clone()))
+        all.push(sample_chat("allowed@s.whatsapp.net", "Allowed"))
+        all.push(sample_chat("other@s.whatsapp.net", "Other"))
         let response = wf.protocol.RpcResponse {
             result: .Some(wf.protocol.RpcResponse_Result.ListChats(wf.protocol.ListChatsResponse {
                 chats: all.clone(),
                 total_count: 2u64,
             })),
         }
-        let filtered = guard.filter(who.clone(), response)
+        let filtered = guard.filter(who, response)
         match filtered.result.clone() {
             .Some(.ListChats(list)) => {
                 assert list.chats.len() == 1u64
@@ -530,7 +530,7 @@ test "guard identifies agents enforces grants and filters lists" {
 
         // Per-hour ceiling counts logged sends of the last hour.
         {
-            let adb_lim = wf.auto.open(std.path.join(dir.clone(), "agents.db".clone()))?
+            let adb_lim = wf.auto.open(std.path.join(dir, "agents.db"))?
             defer wf.auto.close(move adb_lim)
             let limited = wf.auto.Grant {
                 scope: .Send,
@@ -539,11 +539,11 @@ test "guard identifies agents enforces grants and filters lists" {
                 window: .None,
                 humanize: false,
             }
-            wf.auto.set_grant(mut adb_lim, "claude".clone(), limited)?
+            wf.auto.set_grant(mut adb_lim, "claude", limited)?
             wf.auto.log_call(mut adb_lim, wf.auto.Call {
-                agent_id: "claude".clone(),
-                tool: "send_text".clone(),
-                chat_id: .Some("allowed@s.whatsapp.net".clone()),
+                agent_id: "claude",
+                tool: "send_text",
+                chat_id: .Some("allowed@s.whatsapp.net"),
                 ok: true,
                 ms: 0i64,
                 bytes: 0i64,
@@ -551,9 +551,9 @@ test "guard identifies agents enforces grants and filters lists" {
             }, wf.wa.now_ms())?
         }
         let limited_code = try {
-            guard.check(who.clone(), .SendText(wf.protocol.SendTextRequest {
-                chat_id: "allowed@s.whatsapp.net".clone(),
-                text: "hola".clone(),
+            guard.check(who, .SendText(wf.protocol.SendTextRequest {
+                chat_id: "allowed@s.whatsapp.net",
+                text: "hola",
             }))?
             ""
         } catch { d => d.code.clone() }
@@ -561,7 +561,7 @@ test "guard identifies agents enforces grants and filters lists" {
 
         // Read-only grant refuses sending on the same chat.
         {
-            let adb2 = wf.auto.open(std.path.join(dir.clone(), "agents.db".clone()))?
+            let adb2 = wf.auto.open(std.path.join(dir, "agents.db"))?
             defer wf.auto.close(move adb2)
             let read_grant = wf.auto.Grant {
                 scope: .Read,
@@ -570,17 +570,17 @@ test "guard identifies agents enforces grants and filters lists" {
                 window: .None,
                 humanize: false,
             }
-            wf.auto.set_grant(mut adb2, "claude".clone(), read_grant)?
+            wf.auto.set_grant(mut adb2, "claude", read_grant)?
         }
         let read_code = try {
-            guard.check(who.clone(), .SendText(wf.protocol.SendTextRequest {
-                chat_id: "allowed@s.whatsapp.net".clone(),
-                text: "hola".clone(),
+            guard.check(who, .SendText(wf.protocol.SendTextRequest {
+                chat_id: "allowed@s.whatsapp.net",
+                text: "hola",
             }))?
             ""
         } catch { d => d.code.clone() }
         assert read_code == "forbidden"
-        let read_list_ok = try { guard.check(who.clone(), .ListChats(wf.protocol.ListChatsRequest {}))?; true } catch { _ => false }
+        let read_list_ok = try { guard.check(who, .ListChats(wf.protocol.ListChatsRequest {}))?; true } catch { wf.wa.Denied { .. } => false }
         assert read_list_ok
     }
 }
@@ -588,13 +588,13 @@ test "guard identifies agents enforces grants and filters lists" {
 test "guides refuse agents and unknown harnesses" {
     provide { std.sys.Host } {
         let code = try {
-            let _ = wf.wa.guides_status(.User, wf.protocol.GuideStatusRequest { agent_id: "missing-harness".clone() })?
-            "".clone()
+            let _ = wf.wa.guides_status(.User, wf.protocol.GuideStatusRequest { agent_id: "missing-harness" })?
+            ""
         } catch { d => d.code.clone() }
         assert code == "invalid_argument"
-        let agent = wf.wa.Who.Agent { id: "claude".clone(), grant: wf.auto.Grant.default() }
+        let agent = wf.wa.Who.Agent { id: "claude", grant: wf.auto.Grant.default() }
         let denied = try {
-            let _ = wf.wa.guides_status(agent, wf.protocol.GuideStatusRequest { agent_id: "claude-code".clone() })?
+            let _ = wf.wa.guides_status(agent, wf.protocol.GuideStatusRequest { agent_id: "claude-code" })?
             ""
         } catch { d => d.code.clone() }
         assert denied == "forbidden"
@@ -612,15 +612,15 @@ test "server answers core RPCs events drafts schedules and storage" {
         let dir = std.r#test.TempDir.path(tmp)
         let chat_id = "ana@s.whatsapp.net"
         {
-            let db = wf.wa.ChatDb.open(std.path.join(dir.clone(), "chats.db".clone()))?
+            let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
             defer wf.wa.ChatDb.close(move db)
-            db.upsert_chat(sample_chat(chat_id.clone(), "Ana".clone()))?
-            db.upsert_chat(sample_chat("otro@s.whatsapp.net".clone(), "Otro".clone()))?
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
+            db.upsert_chat(sample_chat("otro@s.whatsapp.net", "Otro"))?
         }
-        let srv = wf.wa.Server.open(dir.clone(), false)?
+        let srv = wf.wa.Server.open(dir, false)?
         defer wf.wa.Server.close(move srv)
         let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
         })))
@@ -638,11 +638,11 @@ test "server answers core RPCs events drafts schedules and storage" {
         }
 
         let sent = srv.handle(request_env(3u64, .SendText(wf.protocol.SendTextRequest {
-            client_message_id: "c-1".clone(),
+            client_message_id: "c-1",
             chat_id: chat_id.clone(),
-            text: "Hola".clone(),
+            text: "Hola",
         })))
-        assert event_count_of(sent.clone()) == 2u64
+        assert event_count_of(sent) == 2u64
         match find_message(sent) {
             .Some(message) => {
                 assert message.id == "c-1"
@@ -669,7 +669,7 @@ test "server answers core RPCs events drafts schedules and storage" {
         }
         let around = srv.handle(request_env(6u64, .ListMessagesAround(wf.protocol.ListMessagesAroundRequest {
             chat_id: chat_id.clone(),
-            message_id: "c-1".clone(),
+            message_id: "c-1",
         })))
         match result_of(around) {
             .Some(.ListMessagesAround(resp)) => {
@@ -678,12 +678,12 @@ test "server answers core RPCs events drafts schedules and storage" {
             },
             _ => assert false,
         }
-        let search = srv.handle(request_env(7u64, .SearchLocal(wf.protocol.SearchLocalRequest { query: "hola".clone() })))
+        let search = srv.handle(request_env(7u64, .SearchLocal(wf.protocol.SearchLocalRequest { query: "hola" })))
         match result_of(search) {
             .Some(.SearchLocal(resp)) => assert resp.messages.len() >= 1u64,
             _ => assert false,
         }
-        let people = srv.handle(request_env(70u64, .SearchLocal(wf.protocol.SearchLocalRequest { query: "ana".clone() })))
+        let people = srv.handle(request_env(70u64, .SearchLocal(wf.protocol.SearchLocalRequest { query: "ana" })))
         match result_of(people) {
             .Some(.SearchLocal(resp)) => assert resp.contacts.len() >= 1u64,
             _ => assert false,
@@ -691,10 +691,10 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         let reaction = srv.handle(request_env(8u64, .SendReaction(wf.protocol.SendReactionRequest {
             chat_id: chat_id.clone(),
-            message_id: "c-1".clone(),
-            emoji: "👍".clone(),
+            message_id: "c-1",
+            emoji: "👍",
         })))
-        assert event_count_of(reaction.clone()) == 1u64
+        assert event_count_of(reaction) == 1u64
         match result_of(reaction) {
             .Some(.SendReaction(resp)) => {
                 assert !resp.removed
@@ -708,21 +708,21 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         let read = srv.handle(request_env(9u64, .MarkRead(wf.protocol.MarkReadRequest {
             chat_id: chat_id.clone(),
-            through_message_id: "c-1".clone(),
+            through_message_id: "c-1",
         })))
-        assert event_count_of(read.clone()) == 2u64
+        assert event_count_of(read) == 2u64
         match result_of(read) {
             .Some(.MarkRead(_)) => (),
             _ => assert false,
         }
 
         let options: std.Vec<str> = []
-        options.push("Sí".clone())
-        options.push("No".clone())
+        options.push("Sí")
+        options.push("No")
         let poll = srv.handle(request_env(10u64, .CreatePoll(wf.protocol.CreatePollRequest {
-            client_message_id: "poll-c1".clone(),
+            client_message_id: "poll-c1",
             chat_id: chat_id.clone(),
-            question: "¿Vamos?".clone(),
+            question: "¿Vamos?",
             options: options.clone(),
             selectable_options_count: 1u32,
         })))
@@ -734,10 +734,10 @@ test "server answers core RPCs events drafts schedules and storage" {
             _ => assert false,
         }
         let selected: std.Vec<str> = []
-        selected.push("Sí".clone())
+        selected.push("Sí")
         let vote = srv.handle(request_env(11u64, .VotePoll(wf.protocol.VotePollRequest {
             chat_id: chat_id.clone(),
-            poll_message_id: "poll-c1".clone(),
+            poll_message_id: "poll-c1",
             selected_options: selected,
         })))
         match result_of(vote) {
@@ -756,10 +756,10 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         let pin = srv.handle(request_env(12u64, .SetMessagePin(wf.protocol.SetMessagePinRequest {
             chat_id: chat_id.clone(),
-            message_id: "c-1".clone(),
+            message_id: "c-1",
             pinned: true,
         })))
-        assert event_count_of(pin.clone()) == 1u64
+        assert event_count_of(pin) == 1u64
         match result_of(pin) {
             .Some(.SetMessagePin(_)) => (),
             _ => assert false,
@@ -775,8 +775,8 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         let edited = srv.handle(request_env(14u64, .EditMessage(wf.protocol.EditMessageRequest {
             chat_id: chat_id.clone(),
-            message_id: "c-1".clone(),
-            text: "Hola editado".clone(),
+            message_id: "c-1",
+            text: "Hola editado",
         })))
         match result_of(edited) {
             .Some(.EditMessage(resp)) => match resp.message {
@@ -792,7 +792,7 @@ test "server answers core RPCs events drafts schedules and storage" {
         // Drafts flow
         let proposed = srv.handle(request_env(15u64, .DraftPropose(wf.protocol.DraftProposeRequest {
             chat_id: chat_id.clone(),
-            text: "Borrador".clone(),
+            text: "Borrador",
             confidence: 0.9f64,
         })))
         let draft_id: i64 = match result_of(proposed) {
@@ -806,7 +806,7 @@ test "server answers core RPCs events drafts schedules and storage" {
                 0i64
             },
         }
-        let drafts = srv.handle(request_env(16u64, .DraftList(wf.protocol.DraftListRequest { state: "".clone(), limit: 10u32 })))
+        let drafts = srv.handle(request_env(16u64, .DraftList(wf.protocol.DraftListRequest { state: "", limit: 10u32 })))
         match result_of(drafts) {
             .Some(.DraftList(resp)) => {
                 assert resp.drafts.len() == 1u64
@@ -837,12 +837,12 @@ test "server answers core RPCs events drafts schedules and storage" {
         let now = wf.wa.now_ms()
         let at_ms = now + 3_600_000i64
         let placed = srv.handle(request_env(19u64, .SchedulePut(wf.protocol.SchedulePutRequest {
-            agent_id: "__direct__".clone(),
+            agent_id: "__direct__",
             chat_id: chat_id.clone(),
-            kind: "once".clone(),
+            kind: "once",
             at_ms: at_ms,
-            prompt: "Resumime el chat".clone(),
-            output: "draft".clone(),
+            prompt: "Resumime el chat",
+            output: "draft",
         })))
         let schedule_id: i64 = match result_of(placed) {
             .Some(.SchedulePut(resp)) => {
@@ -885,12 +885,12 @@ test "server answers core RPCs events drafts schedules and storage" {
             _ => assert false,
         }
         let daily = srv.handle(request_env(22u64, .SchedulePut(wf.protocol.SchedulePutRequest {
-            agent_id: "__direct__".clone(),
+            agent_id: "__direct__",
             chat_id: chat_id.clone(),
-            kind: "cron".clone(),
-            cron: "0 9 * * *".clone(),
-            prompt: "Buen día".clone(),
-            output: "draft".clone(),
+            kind: "cron",
+            cron: "0 9 * * *",
+            prompt: "Buen día",
+            output: "draft",
         })))
         let daily_id: i64 = match result_of(daily) {
             .Some(.SchedulePut(resp)) => {
@@ -960,7 +960,7 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         // Chat flags via RPC
         let pinned_chat = srv.handle(request_env(30u64, .SetChatPin(wf.protocol.SetChatPinRequest { chat_id: chat_id.clone(), pinned: true })))
-        assert event_count_of(pinned_chat.clone()) == 1u64
+        assert event_count_of(pinned_chat) == 1u64
         match result_of(pinned_chat) {
             .Some(.SetChatPin(resp)) => match resp.chat {
                 .Some(chat) => assert chat.pinned,
@@ -987,7 +987,7 @@ test "server answers core RPCs events drafts schedules and storage" {
 
         // Clear and delete chat
         let cleared_chat = srv.handle(request_env(33u64, .ClearChat(wf.protocol.ClearChatRequest { chat_id: chat_id.clone() })))
-        assert event_count_of(cleared_chat.clone()) == 1u64
+        assert event_count_of(cleared_chat) == 1u64
         match result_of(cleared_chat) {
             .Some(.ClearChat(_)) => (),
             _ => assert false,
@@ -997,8 +997,8 @@ test "server answers core RPCs events drafts schedules and storage" {
             .Some(.ListMessages(resp)) => assert resp.messages.len() == 0u64,
             _ => assert false,
         }
-        let deleted = srv.handle(request_env(35u64, .DeleteChat(wf.protocol.DeleteChatRequest { chat_id: "otro@s.whatsapp.net".clone() })))
-        assert event_count_of(deleted.clone()) == 1u64
+        let deleted = srv.handle(request_env(35u64, .DeleteChat(wf.protocol.DeleteChatRequest { chat_id: "otro@s.whatsapp.net" })))
+        assert event_count_of(deleted) == 1u64
         match result_of(deleted) {
             .Some(.DeleteChat(resp)) => assert resp.chat_id == "otro@s.whatsapp.net",
             _ => assert false,
@@ -1034,25 +1034,25 @@ test "server authenticates agents restricts tools and filters chats" {
             humanize: false,
         }
         {
-            let adb = wf.auto.open(std.path.join(dir.clone(), "agents.db".clone()))?
+            let adb = wf.auto.open(std.path.join(dir, "agents.db"))?
             defer wf.auto.close(move adb)
-            wf.auto.connect_agent(mut adb, "claude".clone(), "desktop".clone(), grant, "secret".clone(), 1_000i64)?
+            wf.auto.connect_agent(mut adb, "claude", "desktop", grant, "secret", 1_000i64)?
         }
 
         {
-            let db = wf.wa.ChatDb.open(std.path.join(dir.clone(), "chats.db".clone()))?
+            let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
             defer wf.wa.ChatDb.close(move db)
-            db.upsert_chat(sample_chat(allowed.clone(), "Allowed".clone()))?
-            db.upsert_chat(sample_chat("other@s.whatsapp.net".clone(), "Other".clone()))?
+            db.upsert_chat(sample_chat(allowed, "Allowed"))?
+            db.upsert_chat(sample_chat("other@s.whatsapp.net", "Other"))?
         }
-        let srv = wf.wa.Server.open(dir.clone(), false)?
+        let srv = wf.wa.Server.open(dir, false)?
         defer wf.wa.Server.close(move srv)
         let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
-            agent_id: "claude".clone(),
-            agent_token: "secret".clone(),
+            agent_id: "claude",
+            agent_token: "secret",
         })))
         match result_of(hello) {
             .Some(.Hello(_)) => (),
@@ -1067,15 +1067,15 @@ test "server authenticates agents restricts tools and filters chats" {
             _ => assert false,
         }
         let denied = srv.handle(request_env(3u64, .SendText(wf.protocol.SendTextRequest {
-            client_message_id: "x".clone(),
-            chat_id: "other@s.whatsapp.net".clone(),
-            text: "no".clone(),
+            client_message_id: "x",
+            chat_id: "other@s.whatsapp.net",
+            text: "no",
         })))
         assert error_code_of(denied) == "forbidden"
         let sent = srv.handle(request_env(4u64, .SendText(wf.protocol.SendTextRequest {
-            client_message_id: "ok-1".clone(),
+            client_message_id: "ok-1",
             chat_id: allowed.clone(),
-            text: "sí".clone(),
+            text: "sí",
         })))
         match find_message(sent) {
             .Some(message) => assert message.id == "ok-1",
@@ -1085,7 +1085,7 @@ test "server authenticates agents restricts tools and filters chats" {
         assert error_code_of(schedule) == "forbidden"
         let proposed = srv.handle(request_env(6u64, .DraftPropose(wf.protocol.DraftProposeRequest {
             chat_id: allowed.clone(),
-            text: "borrador del agente".clone(),
+            text: "borrador del agente",
         })))
         match result_of(proposed) {
             .Some(.DraftPropose(resp)) => assert resp.draft_id > 0i64,
@@ -1102,11 +1102,11 @@ test "server authenticates agents restricts tools and filters chats" {
 
         // Wrong token turns the connection into an unauthorized caller.
         let bad = srv.handle(request_env(8u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
-            agent_id: "claude".clone(),
-            agent_token: "wrong".clone(),
+            agent_id: "claude",
+            agent_token: "wrong",
         })))
         match result_of(bad) {
             .Some(.Hello(_)) => (),
@@ -1117,7 +1117,7 @@ test "server authenticates agents restricts tools and filters chats" {
 
         // Plain desktop user sees every chat again.
         let user_hello = srv.handle(request_env(10u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
         })))
@@ -1138,10 +1138,10 @@ test "fake-only server answers RPCs through the fixture backend" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-fake")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let srv = wf.wa.Server.open_fake(dir.clone())?
+        let srv = wf.wa.Server.open_fake(dir)?
         defer wf.wa.Server.close(move srv)
         let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
         })))
@@ -1175,7 +1175,7 @@ test "server autoreplies incoming messages and respects cooldown" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         {
-            let adb = wf.auto.open(std.path.join(dir.clone(), "agents.db".clone()))?
+            let adb = wf.auto.open(std.path.join(dir, "agents.db"))?
             defer wf.auto.close(move adb)
             let cfg = wf.auto.AutoReplyConfig {
                 enabled: true,
@@ -1189,25 +1189,25 @@ test "server autoreplies incoming messages and respects cooldown" {
             let rule = wf.auto.AutoReplyRule {
                 enabled: true,
                 priority: 10i64,
-                name: "Precio".clone(),
-                triggers: "precio".clone(),
+                name: "Precio",
+                triggers: "precio",
                 match_mode: .Contains,
-                reply_text: "Sale 100".clone(),
+                reply_text: "Sale 100",
                 cooldown_secs: 60i64,
             }
             let _ = wf.auto.upsert_autoreply_rule(mut adb, rule, 1_000i64)?
         }
         let chat_id = "ana@s.whatsapp.net"
         {
-            let db = wf.wa.ChatDb.open(std.path.join(dir.clone(), "chats.db".clone()))?
+            let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
             defer wf.wa.ChatDb.close(move db)
-            db.upsert_chat(sample_chat(chat_id.clone(), "Ana".clone()))?
+            db.upsert_chat(sample_chat(chat_id, "Ana"))?
         }
 
-        let srv = wf.wa.Server.open(dir.clone(), false)?
+        let srv = wf.wa.Server.open(dir, false)?
         defer wf.wa.Server.close(move srv)
         let now = wf.wa.now_ms()
-        let incoming = text_message(chat_id.clone(), "in-1".clone(), "¿Cuál es el precio?".clone(), now, false)
+        let incoming = text_message(chat_id, "in-1", "¿Cuál es el precio?", now, false)
         let events = srv.receive_message(incoming)
         assert event_count_of(events) == 4u64
         let page = srv.handle(request_env(1u64, .ListMessages(wf.protocol.ListMessagesRequest {
@@ -1220,13 +1220,13 @@ test "server autoreplies incoming messages and respects cooldown" {
                 assert message_text(resp.messages[0].clone()) == "¿Cuál es el precio?"
                 let reply = resp.messages[1].clone()
                 assert reply.from_me
-                assert message_text(reply.clone()) == "Sale 100"
+                assert message_text(reply) == "Sale 100"
                 assert reply.reply_to_message_id == "in-1"
             },
             _ => assert false,
         }
         // Second message inside the cooldown window gets stored but not answered.
-        let second = text_message(chat_id.clone(), "in-2".clone(), "precio otra vez".clone(), wf.wa.now_ms(), false)
+        let second = text_message(chat_id, "in-2", "precio otra vez", wf.wa.now_ms(), false)
         let events2 = srv.receive_message(second)
         assert event_count_of(events2) == 2u64
         let after = srv.handle(request_env(2u64, .ListMessages(wf.protocol.ListMessagesRequest {
@@ -1267,17 +1267,17 @@ test "log lines append without rewriting existing content" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-log")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let path = std.path.join(std.r#test.TempDir.path(tmp), "backend.log")
-        std.sys.write_text(path.clone(), "old-line\n")?
-        wf.wa.log_line(path.clone(), "first")
-        wf.wa.log_line(path.clone(), "second")
-        let text = std.sys.Fs.read_text(path.clone())?
-        assert std.text.starts_with(text.clone(), "old-line\n")
-        assert std.text.contains(text.clone(), "first")
-        assert std.text.contains(text.clone(), "second")
+        std.sys.write_text(path, "old-line\n")?
+        wf.wa.log_line(path, "first")
+        wf.wa.log_line(path, "second")
+        let text = std.sys.Fs.read_text(path)?
+        assert std.text.starts_with(text, "old-line\n")
+        assert std.text.contains(text, "first")
+        assert std.text.contains(text, "second")
         assert text.len > "old-line\n".len + "first".len + "second".len
         let fresh = std.path.join(std.r#test.TempDir.path(tmp), "fresh.log")
-        wf.wa.log_line(fresh.clone(), "created")
-        let created = std.sys.Fs.read_text(fresh.clone())?
+        wf.wa.log_line(fresh, "created")
+        let created = std.sys.Fs.read_text(fresh)?
         assert std.text.contains(created, "created")
     }
 }
@@ -1287,13 +1287,13 @@ test "serve local opens the endpoint and closes cleanly on shutdown" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-serve")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let log_path = std.path.join(dir.clone(), "backend.log")
-        let srv = wf.wa.Server.open(dir.clone(), false)?
+        let log_path = std.path.join(dir, "backend.log")
+        let srv = wf.wa.Server.open(dir, false)?
         srv.shutdown = true
-        let code = wf.wa.serve_local(move srv, dir.clone(), log_path.clone(), Option.Some(1u64))
+        let code = wf.wa.serve_local(move srv, dir, log_path, Option.Some(1u64))
         assert code == 0u8
-        let logged = std.sys.Fs.read_text(log_path.clone())?
-        assert std.text.contains(logged.clone(), "local endpoint listening")
+        let logged = std.sys.Fs.read_text(log_path)?
+        assert std.text.contains(logged, "local endpoint listening")
         assert std.text.contains(logged, "shutdown requested")
     }
 }
@@ -1305,12 +1305,12 @@ test "server keeps one persistent chat db across RPCs" {
         let dir = std.r#test.TempDir.path(tmp)
         let chat_id = "persist@s.whatsapp.net"
         {
-            let srv = wf.wa.Server.open(dir.clone(), false)?
+            let srv = wf.wa.Server.open(dir, false)?
             defer wf.wa.Server.close(move srv)
-            assert srv.db.pragma_i64("busy_timeout".clone())? == 5000i64
-            assert srv.db.pragma_i64("synchronous".clone())? == 1i64
+            assert srv.db.pragma_i64("busy_timeout")? == 5000i64
+            assert srv.db.pragma_i64("synchronous")? == 1i64
             let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
-                desktop_version: "test".clone(),
+                desktop_version: "test",
                 minimum_protocol_version: 1u32,
                 maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
             })))
@@ -1331,7 +1331,7 @@ test "server keeps one persistent chat db across RPCs" {
                     _ => assert false,
                 }
                 // Read through the very same connection the RPC wrote on.
-                assert srv.db.count_messages(chat_id.clone())? == n + 1u64
+                assert srv.db.count_messages(chat_id)? == n + 1u64
             }
             let listed = srv.handle(request_env(20u64, .ListMessages(wf.protocol.ListMessagesRequest {
                 chat_id: chat_id.clone(),
@@ -1343,9 +1343,9 @@ test "server keeps one persistent chat db across RPCs" {
             }
         }
         // The rows survived closing and reopening the store.
-        let db = wf.wa.ChatDb.open(std.path.join(dir.clone(), "chats.db".clone()))?
+        let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
         defer wf.wa.ChatDb.close(move db)
-        assert db.count_messages(chat_id.clone())? == 2u64
+        assert db.count_messages(chat_id)? == 2u64
     }
 }
 
@@ -1354,9 +1354,9 @@ test "local endpoint serves named pipe requests and filters events" {
         let tmp = std.r#test.TempDir.with_prefix("wf-wa-endpoint")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let srv = wf.wa.Server.open(dir.clone(), false)?
+        let srv = wf.wa.Server.open(dir, false)?
         defer wf.wa.Server.close(move srv)
-        let ep = match wf.wa.local_open(dir.clone()) {
+        let ep = match wf.wa.local_open(dir) {
             .Ok(value) => value,
             .Err(_) => {
                 assert false
@@ -1364,8 +1364,8 @@ test "local endpoint serves named pipe requests and filters events" {
             },
         }
         defer wf.wa.local_close(mut ep)
-        let name = wf.protocol.endpoint(dir.clone())
-        let name_bytes = std.bytes.of_str(name.clone())
+        let name = wf.protocol.endpoint(dir)
+        let name_bytes = std.bytes.of_str(name)
         let client = wf.platform.WinPlatform.wf_win_pipe_connect(name_bytes.view_of(), 1000)
         assert client >= 0
         defer { let _ = wf.platform.WinPlatform.wf_win_pipe_close(client) }
@@ -1376,14 +1376,14 @@ test "local endpoint serves named pipe requests and filters events" {
         // must not reach the local connection. Shutdown is acknowledged too.
         assert pipe_send_frame(client, request_env(1u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))? 
         assert pipe_send_frame(client, request_env(2u64, .Hello(wf.protocol.HelloRequest {
-            desktop_version: "test".clone(),
+            desktop_version: "test",
             minimum_protocol_version: 1u32,
             maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
         })))? 
         assert pipe_send_frame(client, request_env(3u64, .SendText(wf.protocol.SendTextRequest {
-            client_message_id: "endpoint-1".clone(),
+            client_message_id: "endpoint-1",
             chat_id: chat_id.clone(),
-            text: "hola".clone(),
+            text: "hola",
         })))? 
         assert pipe_send_frame(client, request_env(4u64, .Shutdown(wf.protocol.ShutdownRequest {})))? 
 
@@ -1403,9 +1403,6 @@ test "local endpoint serves named pipe requests and filters events" {
                     .Ok(.None) => draining = false,
                     .Err(_) => { assert false; draining = false },
                 }
-            }
-            if frames.len() < 4u64 {
-                std.time.sleep(std.time.millis(2i64))
             }
             tries += 1i64
         }
@@ -1448,13 +1445,13 @@ test "local endpoint serves named pipe requests and filters events" {
             },
             _ => assert false,
         }
-        assert srv.db.count_messages(chat_id.clone())? == 1u64
+        assert srv.db.count_messages(chat_id)? == 1u64
     }
 }
 
 test "proxy framing helpers keep stream boundaries and backend args" {
     let request = request_env(9u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 }))
-    let frame = wf.wa.frame_bytes(request.clone())?
+    let frame = wf.wa.frame_bytes(request)?
     let stream: std.Vec<u8> = []
     stream.push_bytes(frame.slice(0u64, 2u64).view_of())
     match wf.wa.take_bridge_frame(mut stream) {
@@ -1473,18 +1470,18 @@ test "proxy framing helpers keep stream boundaries and backend args" {
     assert stream.len() == 0u64
 
     let response = wf.wa.srv_response_envelope(9u64, .Error(wf.protocol.RpcError {
-        code: "x".clone(),
-        message: "y".clone(),
+        code: "x",
+        message: "y",
         retryable: false,
     }))
-    let response_buf = wf.wa.frame_bytes(response.clone())?
+    let response_buf = wf.wa.frame_bytes(response)?
     let rejected = wf.wa.take_local_frame(mut response_buf)
     match rejected {
         .Err(_) => (),
         _ => assert false,
     }
     let response_stream: std.Vec<u8> = []
-    response_stream.push_bytes(wf.wa.frame_bytes(response.clone())?.view_of())
+    response_stream.push_bytes(wf.wa.frame_bytes(response)?.view_of())
     match wf.wa.take_bridge_frame(mut response_stream) {
         .Ok(.Some(decoded)) => assert decoded.request_id == 9u64,
         _ => assert false,

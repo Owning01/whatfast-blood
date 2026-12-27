@@ -50,16 +50,16 @@ pub fn take_bridge_frame(mut buf: std.Vec<u8>) -> Result<Option<wf.protocol.Enve
 /// Command line given to the proxied backend (never includes --proxy).
 pub fn proxy_backend_args(data_dir: str) -> std.Vec<str> {
     let args: std.Vec<str> = []
-    args.push("--stdio".clone())
-    args.push("--data-dir".clone())
+    args.push("--stdio")
+    args.push("--data-dir")
     args.push(data_dir.clone())
     args
 }
 
 priv fn proxy_say_err(text: str) needs { std.sys.Stdio } {
-    let bytes = std.bytes.of_str(text.clone())
+    let bytes = std.bytes.of_str(text)
     let _ = try { std.sys.Stdio.write_err_bytes(bytes.view_of())?
-    true } catch { _ => false }
+    true } catch { std.sys.IoError { .. } => false }
 }
 
 priv fn proxy_io_timed_out(err: std.sys.IoError) -> bool {
@@ -78,7 +78,7 @@ priv fn proxy_forward_stderr(mut child: std.sys.IoChild) needs { std.sys.Stdio }
             .Ok(0u64) => return,
             .Ok(_) => {
                 let _ = try { std.sys.Stdio.write_err_bytes(tmp.view_of())?
-    true } catch { _ => false }
+    true } catch { std.sys.IoError { .. } => false }
             },
             .Err(_) => return,
         }
@@ -118,14 +118,14 @@ priv fn proxy_drain_frames(
                     _ => false,
                 }
                 let wrote: std.Result<bool, FrameError> = try {
-                    write_frame(envelope.clone())?
+                    write_frame(envelope)?
                     .Ok(true)
                 } catch { e => .Err(e) }
                 match wrote {
                     .Ok(_) => (),
                     .Err(e) => {
-                        log_line(log_file.clone(), "proxy stdout write failed (${request_id}): ${e}")
-                        return .Err("stdout write failed".clone())
+                        log_line(log_file, "proxy stdout write failed (${request_id}): ${e}")
+                        return .Err("stdout write failed")
                     },
                 }
                 if is_response {
@@ -138,7 +138,7 @@ priv fn proxy_drain_frames(
 
 priv fn proxy_parse_failure(message: str, log_file: str, request_id: u64) needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     let text = "proxy backend framing error (${request_id}): ${message}"
-    log_line(log_file.clone(), text.clone())
+    log_line(log_file, text)
     proxy_say_err("${text}\n")
 }
 
@@ -157,30 +157,30 @@ priv fn proxy_await_response(
         } catch { e => .Err(e) }
         match outcome {
             .Ok(0u64) => {
-                match proxy_drain_frames(mut recv, wanted, wanted, log_file.clone()) {
+                match proxy_drain_frames(mut recv, wanted, wanted, log_file) {
                     .Ok(false) => {
                         let code = proxy_poll_exit(mut child)
                         let final_code: u8 = match code {
                             .Some(value) => value,
                             .None => 1u8,
                         }
-                        log_line(log_file.clone(), "proxy backend closed before answering ${wanted} (exit ${final_code})")
+                        log_line(log_file, "proxy backend closed before answering ${wanted} (exit ${final_code})")
                         return .Exited(final_code)
                     },
                     .Ok(true) => return .Response,
                     .Err(message) => {
-                        proxy_parse_failure(message, log_file.clone(), wanted)
+                        proxy_parse_failure(message, log_file, wanted)
                         return .Failed(message.clone())
                     },
                 }
             },
             .Ok(_) => {
                 recv.push_bytes(tmp.view_of())
-                match proxy_drain_frames(mut recv, wanted, wanted, log_file.clone()) {
+                match proxy_drain_frames(mut recv, wanted, wanted, log_file) {
                     .Ok(true) => return .Response,
                     .Ok(false) => (),
                     .Err(message) => {
-                        proxy_parse_failure(message, log_file.clone(), wanted)
+                        proxy_parse_failure(message, log_file, wanted)
                         return .Failed(message.clone())
                     },
                 }
@@ -191,11 +191,11 @@ priv fn proxy_await_response(
                         .Some(code) => {
                             // The backend died during the timeout: drain what is
                             // still readable once before reporting the exit.
-                            match proxy_drain_frames(mut recv, wanted, wanted, log_file.clone()) {
+                            match proxy_drain_frames(mut recv, wanted, wanted, log_file) {
                                 .Ok(true) => return .Response,
                                 .Ok(false) => return .Exited(code),
                                 .Err(message) => {
-                                    proxy_parse_failure(message, log_file.clone(), wanted)
+                                    proxy_parse_failure(message, log_file, wanted)
                                     return .Failed(message.clone())
                                 },
                             }
@@ -204,7 +204,7 @@ priv fn proxy_await_response(
                     }
                 } else {
                     let text = "proxy backend read failed (${wanted}): ${err}"
-                    log_line(log_file.clone(), text.clone())
+                    log_line(log_file, text)
                     proxy_say_err("${text}\n")
                     return .Failed(text)
                 }
@@ -230,15 +230,15 @@ priv fn proxy_finish(mut child: std.sys.IoChild, mut recv: std.Vec<u8>, log_file
         } catch { e => .Err(e) }
         match outcome {
             .Ok(0u64) => {
-                match proxy_drain_frames(mut recv, 0u64, 0u64, log_file.clone()) {
+                match proxy_drain_frames(mut recv, 0u64, 0u64, log_file) {
                     .Ok(_) => (),
                     .Err(message) => {
-                        proxy_parse_failure(message, log_file.clone(), 0u64)
+                        proxy_parse_failure(message, log_file, 0u64)
                         return 1u8
                     },
                 }
                 if recv.len() != 0u64 {
-                    proxy_parse_failure("truncated frame at backend EOF".clone(), log_file.clone(), 0u64)
+                    proxy_parse_failure("truncated frame at backend EOF", log_file, 0u64)
                     return 1u8
                 }
                 proxy_forward_stderr(mut child)
@@ -251,30 +251,27 @@ priv fn proxy_finish(mut child: std.sys.IoChild, mut recv: std.Vec<u8>, log_file
                 recv.push_bytes(tmp.view_of())
                 // Wanted id 0 can never match a response to a stdin request:
                 // this only forwards child events/leftovers.
-                match proxy_drain_frames(mut recv, 0u64, 0u64, log_file.clone()) {
+                match proxy_drain_frames(mut recv, 0u64, 0u64, log_file) {
                     .Ok(_) => (),
                     .Err(message) => {
-                        proxy_parse_failure(message, log_file.clone(), 0u64)
+                        proxy_parse_failure(message, log_file, 0u64)
                         return 1u8
                     },
                 }
             },
             .Err(err) => {
                 if proxy_io_timed_out(err.clone()) {
-                    if proxy_poll_exit(mut child) is .Some(_) {
-                        // One last non-blocking read to flush buffered bytes.
-                        continue
-                    }
+                    let _ = proxy_poll_exit(mut child)
                     if now_ms() >= deadline {
                         let text = "proxy backend did not close after stdin EOF"
-                        log_line(log_file.clone(), text.clone())
+                        log_line(log_file, text)
                         proxy_say_err("${text}\n")
                         return 1u8
                     }
                     continue
                 }
                 let text = "proxy backend read failed at EOF: ${err}"
-                log_line(log_file.clone(), text.clone())
+                log_line(log_file, text)
                 proxy_say_err("${text}\n")
                 return 1u8
             },
@@ -297,17 +294,17 @@ priv fn proxy_loop(mut child: std.sys.IoChild, log_file: str) -> u8 needs {
             .Ok(request) => {
                 let request_id: u64 = request.request_id
                 let encoded: std.Result<std.Vec<u8>, FrameError> = try {
-                    .Ok(frame_bytes(request.clone())?)
+                    .Ok(frame_bytes(request)?)
                 } catch { e => .Err(e) }
                 let frame: std.Vec<u8> = match encoded {
                     .Ok(bytes) => bytes,
                     .Err(_) => {
-                        log_line(log_file.clone(), "proxy request frame is too big (${request_id})")
+                        log_line(log_file, "proxy request frame is too big (${request_id})")
                         return 1u8
                     },
                 }
                 if frame.len() < 4u64 || frame.len() - 4u64 > wf.protocol.MAX_FRAME_BYTES {
-                    log_line(log_file.clone(), "proxy request frame is too big (${request_id})")
+                    log_line(log_file, "proxy request frame is too big (${request_id})")
                     return 1u8
                 }
                 let written: std.Result<bool, std.sys.IoError> = try {
@@ -317,22 +314,22 @@ priv fn proxy_loop(mut child: std.sys.IoChild, log_file: str) -> u8 needs {
                 match written {
                     .Err(err) => {
                         let text = "proxy write to backend failed (${request_id}): ${err}"
-                        log_line(log_file.clone(), text.clone())
+                        log_line(log_file, text)
                         proxy_say_err("${text}\n")
                         return 1u8
                     },
                     .Ok(_) => (),
                 }
-                match proxy_await_response(mut child, mut recv, request_id, log_file.clone()) {
+                match proxy_await_response(mut child, mut recv, request_id, log_file) {
                     .Response => (),
                     .Exited(code) => return code,
                     .Failed(_) => return 1u8,
                 }
             },
-            .Err(FrameError.Closed) => return proxy_finish(mut child, mut recv, log_file.clone()),
+            .Err(FrameError.Closed) => return proxy_finish(mut child, mut recv, log_file),
             .Err(err) => {
                 let text = "proxy stdin framing error: ${err}"
-                log_line(log_file.clone(), text.clone())
+                log_line(log_file, text)
                 proxy_say_err("${text}\n")
                 return 1u8
             },
@@ -346,7 +343,7 @@ priv fn proxy_pump(move child: std.sys.IoChild, log_file: str) -> u8 needs {
     std.sys.Clock,
     std.sys.Process,
 } {
-    let code: u8 = proxy_loop(mut child, log_file.clone())
+    let code: u8 = proxy_loop(mut child, log_file)
     std.sys.IoChild.abort(move child)
     code
 }
@@ -358,10 +355,10 @@ pub fn proxy_run(exe: str, data_dir: str, log_file: str) -> u8 needs {
     std.sys.Clock,
     std.sys.Process,
 } {
-    let command = std.sys.command(exe.clone())
-    let args = proxy_backend_args(data_dir.clone())
+    let command = std.sys.command(exe)
+    let args = proxy_backend_args(data_dir)
     for arg in args {
-        std.sys.arg(mut command, arg.clone())
+        std.sys.arg(mut command, arg)
     }
     let spawned: std.Result<std.sys.IoChild, std.sys.IoError> = try {
         .Ok(std.sys.spawn_io(command, std.sys.SpawnOptions.piped())?)
@@ -369,12 +366,12 @@ pub fn proxy_run(exe: str, data_dir: str, log_file: str) -> u8 needs {
     match spawned {
         .Err(err) => {
             let text = "proxy could not start ${exe}: ${err}"
-            log_line(log_file.clone(), text.clone())
+            log_line(log_file, text)
             proxy_say_err("${text}\n")
             1u8
         },
         .Ok(child) => {
-            log_line(log_file.clone(), "proxy started ${exe} for ${data_dir}")
+            log_line(log_file, "proxy started ${exe} for ${data_dir}")
             proxy_pump(move child, log_file.clone())
         },
     }

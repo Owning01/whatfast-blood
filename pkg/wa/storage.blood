@@ -32,7 +32,7 @@ priv fn basename_of(path: str) -> str {
 }
 
 priv fn extension_of(path: str) -> str {
-    let name: str = basename_of(path.clone())
+    let name: str = basename_of(path)
     let dot: u64 = name.len()
     let has: bool = false
     for i in 0..name.len() {
@@ -43,8 +43,8 @@ priv fn extension_of(path: str) -> str {
 }
 
 pub fn media_kind_of(path: str) -> MediaKind {
-    let name: str = basename_of(path.clone())
-    if std.text.starts_with(name.clone(), "avatar-") { return .Avatar }
+    let name: str = basename_of(path)
+    if std.text.starts_with(name, "avatar-") { return .Avatar }
     let ext: str = extension_of(path)
     if ext == "jpg" || ext == "jpeg" || ext == "png" || ext == "webp" || ext == "gif" || ext == "heic" || ext == "bmp" || ext == "tif" || ext == "tiff" {
         return .Photo
@@ -66,9 +66,9 @@ priv fn collect_files(dir: str) -> std.Vec<str> needs { std.sys.Fs } {
     match try std.sys.Fs.list(dir) {
         .Ok(entries) => {
             for entry in entries {
-                let path: str = std.path.join(dir.clone(), entry.name.clone())
+                let path: str = std.path.join(dir, entry.name.clone())
                 if entry.kind == std.sys.FileKind.Dir {
-                    let nested: std.Vec<str> = collect_files(path.clone())
+                    let nested: std.Vec<str> = collect_files(path)
                     for item in nested { out.push(item.clone()) }
                 } else if entry.kind == std.sys.FileKind.File {
                     out.push(path.clone())
@@ -81,7 +81,7 @@ priv fn collect_files(dir: str) -> std.Vec<str> needs { std.sys.Fs } {
 }
 
 pub fn storage_scan(media_dir: str) -> wf.protocol.StorageUsageResponse needs { std.sys.Fs } {
-    let files: std.Vec<str> = collect_files(media_dir.clone())
+    let files: std.Vec<str> = collect_files(media_dir)
     let photo_b: u64 = 0u64
     let video_b: u64 = 0u64
     let audio_b: u64 = 0u64
@@ -97,7 +97,7 @@ pub fn storage_scan(media_dir: str) -> wf.protocol.StorageUsageResponse needs { 
     let total_bytes: u64 = 0u64
     let total_files: u32 = 0u32
     for path in files {
-        let size: u64 = match try std.sys.Fs.stat(path.clone()) {
+        let size: u64 = match try std.sys.Fs.stat(path) {
             .Ok(st) => st.len,
             .Err(_) => 0u64,
         }
@@ -128,15 +128,15 @@ pub fn storage_scan(media_dir: str) -> wf.protocol.StorageUsageResponse needs { 
 }
 
 pub fn storage_clear(media_dir: str) -> (u64, u32) needs { std.sys.Fs } {
-    let files: std.Vec<str> = collect_files(media_dir.clone())
+    let files: std.Vec<str> = collect_files(media_dir)
     let bytes: u64 = 0u64
     let deleted: u32 = 0u32
     for path in files {
-        let size: u64 = match try std.sys.Fs.stat(path.clone()) {
+        let size: u64 = match try std.sys.Fs.stat(path) {
             .Ok(st) => st.len,
             .Err(_) => 0u64,
         }
-        match try std.sys.Fs.remove(path.clone()) {
+        match try std.sys.Fs.remove(path) {
             .Ok(_) => {
                 bytes += size
                 deleted += 1u32
@@ -148,11 +148,11 @@ pub fn storage_clear(media_dir: str) -> (u64, u32) needs { std.sys.Fs } {
 }
 
 pub fn storage_clear_cache(media_dir: str) -> wf.protocol.ClearMediaCacheResponse needs { std.sys.Fs } {
-    let before: wf.protocol.StorageUsageResponse = storage_scan(media_dir.clone())
-    let removed = storage_clear(media_dir.clone())
+    let before: wf.protocol.StorageUsageResponse = storage_scan(media_dir)
+    let removed = storage_clear(media_dir)
     let freed: u64 = removed.0
     let deleted: u32 = removed.1
-    let after: wf.protocol.StorageUsageResponse = storage_scan(media_dir.clone())
+    let after: wf.protocol.StorageUsageResponse = storage_scan(media_dir)
     let _ = before
     wf.protocol.ClearMediaCacheResponse {
         freed_bytes: freed,

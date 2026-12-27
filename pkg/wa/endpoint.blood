@@ -66,8 +66,8 @@ pub fn take_local_frame(mut buf: std.Vec<u8>) -> Result<Option<wf.protocol.Envel
 
 /// Opens the local endpoint listener of a profile.
 pub fn local_open(data_dir: str) -> Result<Endpoint, str> needs { wf.platform.WinPlatform } {
-    let name = wf.protocol.endpoint(data_dir.clone())
-    let bytes = std.bytes.of_str(name.clone())
+    let name = wf.protocol.endpoint(data_dir)
+    let bytes = std.bytes.of_str(name)
     let listener = wf.platform.WinPlatform.wf_win_pipe_server_open(bytes.view_of())
     if listener < 0 {
         return .Err("the local endpoint ${name} could not be opened (${listener})")
@@ -91,9 +91,10 @@ pub fn local_close(mut ep: Endpoint) needs { wf.platform.WinPlatform } {
 }
 
 priv fn write_local_envelope(pipe_id: i32, envelope: wf.protocol.Envelope) -> bool needs { wf.platform.WinPlatform } {
-    let frame: std.Vec<u8> = try {
-        frame_bytes(envelope)?
-    } catch { _ => return false }
+    let frame: std.Vec<u8> = match try frame_bytes(envelope) {
+        .Ok(value) => value,
+        .Err(_) => return false,
+    }
     if frame.len() < 4u64 || frame.len() - 4u64 > wf.protocol.MAX_FRAME_BYTES {
         return false
     }
@@ -128,8 +129,8 @@ priv fn handle_local_envelope(
     if !is_hello && !identified {
         let denied = srv_error_envelope(
             envelope.request_id,
-            "handshake_required".clone(),
-            "Hello must be the first request of a local connection".clone(),
+            "handshake_required",
+            "Hello must be the first request of a local connection",
         )
         if !write_local_envelope(pipe_id, denied) {
             reply.keep = false
@@ -231,7 +232,10 @@ pub fn local_poll(mut ep: Endpoint, mut srv: Server) -> bool needs {
         }
         if dead {
             let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(pipe_id)
-            let _ = try { ep.conns.remove(idx)?; true } catch { _ => false }
+            let _ = match try ep.conns.remove(idx) {
+                .Ok(_) => true,
+                .Err(_) => false,
+            }
         } else {
             idx += 1u64
         }
@@ -252,22 +256,22 @@ pub fn serve_local(
     wf.platform.WinPlatform,
 } {
     defer Server.close(move srv)
-    let name = wf.protocol.endpoint(data_dir.clone())
-    let opened = local_open(data_dir.clone())
+    let name = wf.protocol.endpoint(data_dir)
+    let opened = local_open(data_dir)
     let ep = match opened {
         .Err(message) => {
-            log_line(log_file.clone(), message.clone())
+            log_line(log_file, message)
             return 1u8
         },
         .Ok(value) => value,
     }
     defer local_close(mut ep)
-    log_line(log_file.clone(), "local endpoint listening on ${name}")
+    log_line(log_file, "local endpoint listening on ${name}")
     let last_activity: i64 = now_ms()
     loop {
         let progressed = local_poll(mut ep, mut srv)
         if srv.shutdown {
-            log_line(log_file.clone(), "shutdown requested on the local endpoint")
+            log_line(log_file, "shutdown requested on the local endpoint")
             return 0u8
         }
         if progressed {
@@ -277,7 +281,7 @@ pub fn serve_local(
             .Some(seconds) => {
                 let idle_ms: i64 = now_ms() - last_activity
                 if idle_ms >= seconds.to_i64() * 1000i64 {
-                    log_line(log_file.clone(), "local endpoint idle for ${seconds}s: exiting")
+                    log_line(log_file, "local endpoint idle for ${seconds}s: exiting")
                     return 0u8
                 }
             },

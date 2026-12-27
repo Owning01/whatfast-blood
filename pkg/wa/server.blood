@@ -30,15 +30,15 @@ pub struct Server {
 
 pub fn Server.open(data_dir: str, demo: bool) -> Server needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
     let _ = try {
-        std.sys.Fs.make_dir_all(data_dir.clone())?
+        std.sys.Fs.make_dir_all(data_dir)?
         true
     } catch {
-        _ => false,
+        std.sys.IoError { .. } => false,
     }
-    let db_path: str = std.path.join(data_dir.clone(), "chats.db")
+    let db_path: str = std.path.join(data_dir, "chats.db")
     let now: i64 = now_ms()
-    let opened = ChatDb.open(db_path.clone())?
-    let guard: Guard = Guard.new(data_dir.clone(), wf.auto.offset_now())
+    let opened = ChatDb.open(db_path)?
+    let guard: Guard = Guard.new(data_dir, wf.auto.offset_now())
     let config = wf.protocol.FakeConfig {
         profile_dir: data_dir.clone(),
         pairing: false,
@@ -121,7 +121,7 @@ pub fn Server.event(mut srv: Server, event: wf.protocol.BackendEvent_Event) -> w
 }
 
 priv fn media_dir_of(data_dir: str) -> str {
-    std.path.join(data_dir.clone(), "media")
+    std.path.join(data_dir, "media")
 }
 
 priv fn srv_next_id(mut srv: Server, client_id: str, now: i64) -> str {
@@ -131,8 +131,8 @@ priv fn srv_next_id(mut srv: Server, client_id: str, now: i64) -> str {
 }
 
 priv fn chat_kind_from_id(jid: str) -> wf.protocol.ChatKind {
-    if std.text.ends_with(jid.clone(), "@g.us") { return .Group }
-    if std.text.ends_with(jid.clone(), "@newsletter") || std.text.ends_with(jid.clone(), "@broadcast") {
+    if std.text.ends_with(jid, "@g.us") { return .Group }
+    if std.text.ends_with(jid, "@newsletter") || std.text.ends_with(jid, "@broadcast") {
         return .Other
     }
     .Direct
@@ -158,7 +158,7 @@ pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.pro
     // Handshake identifies the caller and is always answered.
     match request.clone() {
         .Hello(hello) => {
-            srv.who = srv.guard.identify(hello.agent_id.clone(), hello.agent_token.clone())
+            srv.who = srv.guard.identify(hello.agent_id, hello.agent_token)
             srv.handshaken = true
             return srv_ok(request_id, wf.protocol.RpcResponse_Result.Hello(wf.protocol.HelloResponse {
                 backend_version: "whatfast-wa-blood-${WA_VERSION}",
@@ -168,7 +168,7 @@ pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.pro
         _ => (),
     }
     let denied: Option<Denied> = try {
-        srv.guard.check(srv.who.clone(), request.clone())?
+        srv.guard.check(srv.who, request)?
         .None
     } catch {
         d => .Some(d),
@@ -189,14 +189,14 @@ pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.pro
         .Agent { id, .. } => {
             let call = wf.auto.Call {
                 agent_id: id,
-                tool: tool_name(request.clone()),
-                chat_id: chat_of(request.clone()),
+                tool: tool_name(request),
+                chat_id: chat_of(request),
                 ok: true,
                 ms: 0i64,
                 bytes: 0i64,
                 detail: .None,
             }
-            srv.guard.log(srv.who.clone(), call, now_ms())
+            srv.guard.log(srv.who, call, now_ms())
         },
         _ => (),
     }
@@ -303,7 +303,7 @@ pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.pro
 
 priv fn srv_fake_handle(mut srv: Server, request_id: u64, request: wf.protocol.RpcRequest_Request) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
     let fake = srv.fake.clone()
-    let out = fake.handle_request(request_id, request.clone())
+    let out = fake.handle_request(request_id, request)
     srv.fake = fake
     out
 }
@@ -313,7 +313,7 @@ priv fn srv_fake_handle(mut srv: Server, request_id: u64, request: wf.protocol.R
 priv fn srv_get_sync_status(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let mut_messages: u64 = 0u64
     let mut_chats: u64 = 0u64
-    let stats = try { srv.db.overview()? } catch { _ => (0u64, 0u64) }
+    let stats = match try srv.db.overview() { .Ok(value) => value, .Err(_) => (0u64, 0u64) }
     mut_messages = stats.0
     mut_chats = stats.1
     let status = wf.protocol.SyncStatus {
@@ -337,7 +337,7 @@ priv fn srv_get_sync_status(mut srv: Server, request_id: u64) -> std.Vec<wf.prot
 priv fn srv_get_history_overview(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let mut_messages: u64 = 0u64
     let mut_chats: u64 = 0u64
-    let stats = try { srv.db.overview()? } catch { _ => (0u64, 0u64) }
+    let stats = match try srv.db.overview() { .Ok(value) => value, .Err(_) => (0u64, 0u64) }
     mut_messages = stats.0
     mut_chats = stats.1
     srv_ok(request_id, wf.protocol.RpcResponse_Result.GetHistoryOverview(wf.protocol.GetHistoryOverviewResponse {
@@ -366,26 +366,26 @@ priv fn srv_repair_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.protoco
 }
 
 priv fn srv_storage_usage(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let usage = storage_scan(media_dir_of(srv.data_dir.clone()))
+    let usage = storage_scan(media_dir_of(srv.data_dir))
     srv_ok(request_id, wf.protocol.RpcResponse_Result.StorageUsage(usage))
 }
 
 priv fn srv_clear_media_cache(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let response = storage_clear_cache(media_dir_of(srv.data_dir.clone()))
-    let _ = try { srv.db.clear_media_paths()? } catch { _ => 0u64 }
+    let response = storage_clear_cache(media_dir_of(srv.data_dir))
+    let _ = match try srv.db.clear_media_paths() { .Ok(value) => value, .Err(_) => 0u64 }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ClearMediaCache(response))
 }
 
 // --- chats ------------------------------------------------------------------
 
 priv fn srv_list_chats(mut srv: Server, request_id: u64, req: wf.protocol.ListChatsRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let total_rs = try { srv.db.count_chats()? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let total_rs = match try srv.db.count_chats() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     if srv.demo && total_rs == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListChats(req.clone()))
     }
-    let offset: u64 = wf.protocol.parse_u64_or(req.cursor.clone(), 0u64)
+    let offset: u64 = wf.protocol.parse_u64_or(req.cursor, 0u64)
     let limit: u64 = if req.limit == 0u32 { 50u64 } else if req.limit > 100u32 { 100u64 } else { req.limit.to_u64() }
-    let page = try { srv.db.list_chats(limit, offset)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let page = match try srv.db.list_chats(limit, offset) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let chats = page.0
     let total = page.1
     let next_offset = offset + chats.len()
@@ -397,7 +397,7 @@ priv fn srv_list_chats(mut srv: Server, request_id: u64, req: wf.protocol.ListCh
             next_cursor: next_cursor,
         })),
     }
-    response = srv.guard.filter(srv.who.clone(), response)
+    response = srv.guard.filter(srv.who, response)
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(wf.protocol.Envelope {
         protocol_version: wf.protocol.PROTOCOL_VERSION,
@@ -408,12 +408,12 @@ priv fn srv_list_chats(mut srv: Server, request_id: u64, req: wf.protocol.ListCh
 }
 
 priv fn srv_open_contact(mut srv: Server, request_id: u64, req: wf.protocol.OpenContactRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let chat = try { srv.db.get_chat(req.contact_jid.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let chat = match try srv.db.get_chat(req.contact_jid) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.OpenContact(wf.protocol.OpenContactResponse { chat: chat }))
 }
 
 priv fn srv_get_chat_info(mut srv: Server, request_id: u64, req: wf.protocol.GetChatInfoRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let address = match chat.clone() {
         .Some(c) => c.transport_jid.clone(),
         .None => "",
@@ -425,13 +425,13 @@ priv fn srv_get_chat_info(mut srv: Server, request_id: u64, req: wf.protocol.Get
 }
 
 priv fn srv_set_chat_flag_setup(mut db: ChatDb, chat_id: str) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
-    let found = db.get_chat(chat_id.clone())?
+    let found = db.get_chat(chat_id)?
     match found {
         .Some(_) => (),
         .None => {
             db.upsert_chat(wf.protocol.Chat {
                 id: chat_id.clone(),
-                kind: chat_kind_from_id(chat_id.clone()),
+                kind: chat_kind_from_id(chat_id),
                 title: chat_id.clone(),
                 transport_jid: chat_id.clone(),
             })?
@@ -440,9 +440,9 @@ priv fn srv_set_chat_flag_setup(mut db: ChatDb, chat_id: str) -> () needs { std.
 }
 
 priv fn srv_set_chat_pin(mut srv: Server, request_id: u64, req: wf.protocol.SetChatPinRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    try { srv_set_chat_flag_setup(mut srv.db, req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let _ = try { srv.db.pin_chat(req.chat_id.clone(), req.pinned)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    match try srv_set_chat_flag_setup(mut srv.db, req.chat_id) { .Ok(_) => (), .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.pin_chat(req.chat_id, req.pinned) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.SetChatPin(wf.protocol.SetChatPinResponse { chat: chat })))
@@ -450,9 +450,9 @@ priv fn srv_set_chat_pin(mut srv: Server, request_id: u64, req: wf.protocol.SetC
 }
 
 priv fn srv_set_chat_archive(mut srv: Server, request_id: u64, req: wf.protocol.SetChatArchiveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    try { srv_set_chat_flag_setup(mut srv.db, req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let _ = try { srv.db.archive_chat(req.chat_id.clone(), req.archived)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    match try srv_set_chat_flag_setup(mut srv.db, req.chat_id) { .Ok(_) => (), .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.archive_chat(req.chat_id, req.archived) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.SetChatArchive(wf.protocol.SetChatArchiveResponse { chat: chat })))
@@ -460,10 +460,10 @@ priv fn srv_set_chat_archive(mut srv: Server, request_id: u64, req: wf.protocol.
 }
 
 priv fn srv_set_chat_mute(mut srv: Server, request_id: u64, req: wf.protocol.SetChatMuteRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    try { srv_set_chat_flag_setup(mut srv.db, req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    match try srv_set_chat_flag_setup(mut srv.db, req.chat_id) { .Ok(_) => (), .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     let until: i64 = if req.mute_until_ms > now_ms() { req.mute_until_ms } else if req.mute_until_ms == 0i64 { 0i64 } else { req.mute_until_ms }
-    let _ = try { srv.db.mute_chat(req.chat_id.clone(), until)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let _ = match try srv.db.mute_chat(req.chat_id, until) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.SetChatMute(wf.protocol.SetChatMuteResponse { chat: chat })))
@@ -471,9 +471,9 @@ priv fn srv_set_chat_mute(mut srv: Server, request_id: u64, req: wf.protocol.Set
 }
 
 priv fn srv_set_chat_block(mut srv: Server, request_id: u64, req: wf.protocol.SetChatBlockRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    try { srv_set_chat_flag_setup(mut srv.db, req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let _ = try { srv.db.block_chat(req.chat_id.clone(), req.blocked)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    match try srv_set_chat_flag_setup(mut srv.db, req.chat_id) { .Ok(_) => (), .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.block_chat(req.chat_id, req.blocked) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.SetChatBlock(wf.protocol.SetChatBlockResponse { chat: chat })))
@@ -481,8 +481,8 @@ priv fn srv_set_chat_block(mut srv: Server, request_id: u64, req: wf.protocol.Se
 }
 
 priv fn srv_mark_read(mut srv: Server, request_id: u64, req: wf.protocol.MarkReadRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = try { srv.db.mark_read(req.chat_id.clone(), req.through_message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let _ = match try srv.db.mark_read(req.chat_id, req.through_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ReceiptUpdated(wf.protocol.ReceiptUpdated {
@@ -496,11 +496,11 @@ priv fn srv_mark_read(mut srv: Server, request_id: u64, req: wf.protocol.MarkRea
 }
 
 priv fn srv_clear_chat(mut srv: Server, request_id: u64, req: wf.protocol.ClearChatRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = try { srv.db.clear_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.clear_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     if req.delete_media {
-        let _ = try { srv.db.clear_media_paths()? } catch { _ => 0u64 }
+        let _ = match try srv.db.clear_media_paths() { .Ok(value) => value, .Err(_) => 0u64 }
     }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let chat = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.ClearChat(wf.protocol.ClearChatResponse { chat: chat })))
@@ -508,9 +508,9 @@ priv fn srv_clear_chat(mut srv: Server, request_id: u64, req: wf.protocol.ClearC
 }
 
 priv fn srv_delete_chat(mut srv: Server, request_id: u64, req: wf.protocol.DeleteChatRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = try { srv.db.delete_chat(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.delete_chat(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     if req.delete_media {
-        let _ = try { srv.db.clear_media_paths()? } catch { _ => 0u64 }
+        let _ = match try srv.db.clear_media_paths() { .Ok(value) => value, .Err(_) => 0u64 }
     }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatDeleted(wf.protocol.ChatDeleted { chat_id: req.chat_id.clone() })))
@@ -521,11 +521,11 @@ priv fn srv_delete_chat(mut srv: Server, request_id: u64, req: wf.protocol.Delet
 // --- messages ---------------------------------------------------------------
 
 priv fn srv_list_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let count = try { srv.db.count_messages(req.chat_id.clone())? } catch { _ => 0u64 }
+    let count = match try srv.db.count_messages(req.chat_id) { .Ok(value) => value, .Err(_) => 0u64 }
     if srv.demo && count == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListMessages(req.clone()))
     }
-    let page = try { srv.db.list_messages(req.chat_id.clone(), req.limit.to_u64(), req.before_timestamp_ms, req.before_message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let page = match try srv.db.list_messages(req.chat_id, req.limit.to_u64(), req.before_timestamp_ms, req.before_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListMessages(wf.protocol.ListMessagesResponse {
         messages: page.messages.clone(),
         has_more: page.has_more,
@@ -533,7 +533,7 @@ priv fn srv_list_messages(mut srv: Server, request_id: u64, req: wf.protocol.Lis
 }
 
 priv fn srv_list_messages_after(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAfterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let page = try { srv.db.list_messages_after(req.chat_id.clone(), req.limit.to_u64(), req.after_timestamp_ms, req.after_message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let page = match try srv.db.list_messages_after(req.chat_id, req.limit.to_u64(), req.after_timestamp_ms, req.after_message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListMessagesAfter(wf.protocol.ListMessagesAfterResponse {
         messages: page.messages.clone(),
         has_more: page.has_more,
@@ -541,12 +541,12 @@ priv fn srv_list_messages_after(mut srv: Server, request_id: u64, req: wf.protoc
 }
 
 priv fn srv_list_messages_around(mut srv: Server, request_id: u64, req: wf.protocol.ListMessagesAroundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let anchor_found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let anchor_found = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     match anchor_found {
         .None => srv_fail(request_id, "not_found", "message not found"),
         .Some(anchor) => {
-            let older = try { srv.db.list_messages(req.chat_id.clone(), 25u64, anchor.timestamp_ms, anchor.id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
-            let newer = try { srv.db.list_messages_after(req.chat_id.clone(), 25u64, anchor.timestamp_ms, anchor.id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+            let older = match try srv.db.list_messages(req.chat_id, 25u64, anchor.timestamp_ms, anchor.id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
+            let newer = match try srv.db.list_messages_after(req.chat_id, 25u64, anchor.timestamp_ms, anchor.id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
             let messages: std.Vec<wf.protocol.Message> = []
             for m in older.messages { messages.push(m.clone()) }
             messages.push(anchor.clone())
@@ -562,7 +562,7 @@ priv fn srv_list_messages_around(mut srv: Server, request_id: u64, req: wf.proto
 }
 
 priv fn srv_open_message_window(mut srv: Server, request_id: u64, req: wf.protocol.OpenMessageWindowRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let page = try { srv.db.list_messages(req.chat_id.clone(), 50u64, 0i64, "")? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let page = match try srv.db.list_messages(req.chat_id, 50u64, 0i64, "") { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let first_unread = ""
     for index in 0..page.messages.len() {
         if !page.messages[index].from_me {
@@ -583,13 +583,13 @@ priv fn srv_search_local(mut srv: Server, request_id: u64, req: wf.protocol.Sear
     if needle.is_empty() {
         return srv_ok(request_id, wf.protocol.RpcResponse_Result.SearchLocal(wf.protocol.SearchLocalResponse {}))
     }
-    let messages = try { srv.db.search_messages(req.query.clone(), 50u64)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
-    let chats = try { srv.db.all_chats()? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let messages = match try srv.db.search_messages(req.query, 50u64) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let chats = match try srv.db.all_chats() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     let contacts: std.Vec<wf.protocol.ContactSearchResult> = []
     let groups: std.Vec<wf.protocol.Chat> = []
     for chat in chats {
-        let title_hit = std.text.contains(std.text.lower(chat.title.clone()), needle.clone())
-        let phone_hit = !chat.phone_number.is_empty() && std.text.contains(chat.phone_number.clone(), needle.clone())
+        let title_hit = std.text.contains(std.text.lower(chat.title), needle)
+        let phone_hit = !chat.phone_number.is_empty() && std.text.contains(chat.phone_number, needle)
         if title_hit || phone_hit {
             let group_like: bool = match chat.kind.clone() {
                 .Group => true,
@@ -616,7 +616,7 @@ priv fn srv_search_local(mut srv: Server, request_id: u64, req: wf.protocol.Sear
             messages: messages,
         })),
     }
-    response = srv.guard.filter(srv.who.clone(), response)
+    response = srv.guard.filter(srv.who, response)
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(wf.protocol.Envelope {
         protocol_version: wf.protocol.PROTOCOL_VERSION,
@@ -631,7 +631,7 @@ priv fn srv_send_text(mut srv: Server, request_id: u64, req: wf.protocol.SendTex
         return srv_fail(request_id, "invalid_argument", "chat_id and text are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
+    let id = srv_next_id(mut srv, req.client_message_id, now)
     let message = wf.protocol.Message {
         id: id,
         chat_id: req.chat_id.clone(),
@@ -648,8 +648,8 @@ priv fn srv_send_text(mut srv: Server, request_id: u64, req: wf.protocol.SendTex
             link_preview: .None,
         })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -662,7 +662,7 @@ priv fn srv_send_image(mut srv: Server, request_id: u64, req: wf.protocol.SendIm
         return srv_fail(request_id, "invalid_argument", "chat_id and image_path are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
+    let id = srv_next_id(mut srv, req.client_message_id, now)
     let message = wf.protocol.Message {
         id: id,
         chat_id: req.chat_id.clone(),
@@ -677,14 +677,14 @@ priv fn srv_send_image(mut srv: Server, request_id: u64, req: wf.protocol.SendIm
         reply_to_chat_id: req.reply_to_chat_id.clone(),
         content: .Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
             caption: req.caption.clone(),
-            mime_type: wf.protocol.fake_mime_of(req.image_path.clone(), "image/jpeg"),
+            mime_type: wf.protocol.fake_mime_of(req.image_path, "image/jpeg"),
             local_path: req.image_path.clone(),
             thumbnail_path: req.image_path.clone(),
             downloadable: true,
         })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message.clone()) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -715,12 +715,12 @@ priv fn srv_send_attachment(mut srv: Server, request_id: u64, req: wf.protocol.S
         return srv_fail(request_id, "invalid_argument", "chat_id and file_path are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
-    let mime = if req.voice_note { "audio/ogg; codecs=opus".clone() } else { wf.protocol.fake_mime_of(req.file_path.clone(), default_mime.clone()) }
-    let file_name = wf.protocol.basename(req.file_path.clone())
-    let name = if file_name.is_empty() { "attachment".clone() } else { file_name }
-    let size: u64 = if std.sys.Fs.exists(req.file_path.clone()) ?? false {
-        match try std.sys.Fs.stat(req.file_path.clone()) { .Ok(st) => st.len, .Err(_) => 0u64 }
+    let id = srv_next_id(mut srv, req.client_message_id, now)
+    let mime = if req.voice_note { "audio/ogg; codecs=opus" } else { wf.protocol.fake_mime_of(req.file_path, default_mime) }
+    let file_name = wf.protocol.basename(req.file_path)
+    let name = if file_name.is_empty() { "attachment" } else { file_name }
+    let size: u64 = if std.sys.Fs.exists(req.file_path) ?? false {
+        match try std.sys.Fs.stat(req.file_path) { .Ok(st) => st.len, .Err(_) => 0u64 }
     } else { 0u64 }
     let message = wf.protocol.Message {
         id: id,
@@ -745,8 +745,8 @@ priv fn srv_send_attachment(mut srv: Server, request_id: u64, req: wf.protocol.S
             downloadable: true,
         })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message.clone()) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -759,7 +759,7 @@ priv fn srv_send_contact(mut srv: Server, request_id: u64, req: wf.protocol.Send
         return srv_fail(request_id, "invalid_argument", "chat_id, display_name and vcard are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
+    let id = srv_next_id(mut srv, req.client_message_id, now)
     let contacts: std.Vec<wf.protocol.ContactContent> = []
     contacts.push(wf.protocol.ContactContent { display_name: req.display_name.clone(), vcard: req.vcard.clone() })
     let message = wf.protocol.Message {
@@ -774,8 +774,8 @@ priv fn srv_send_contact(mut srv: Server, request_id: u64, req: wf.protocol.Send
         reply_to_chat_id: req.reply_to_chat_id.clone(),
         content: .Some(wf.protocol.Message_Content.Contacts(wf.protocol.ContactsContent { contacts: contacts })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -788,7 +788,7 @@ priv fn srv_send_interactive_reply(mut srv: Server, request_id: u64, req: wf.pro
         return srv_fail(request_id, "invalid_argument", "chat_id and label are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
+    let id = srv_next_id(mut srv, req.client_message_id, now)
     let message = wf.protocol.Message {
         id: id,
         chat_id: req.chat_id.clone(),
@@ -801,8 +801,8 @@ priv fn srv_send_interactive_reply(mut srv: Server, request_id: u64, req: wf.pro
         reply_to_chat_id: req.chat_id.clone(),
         content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: req.label.clone() })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -815,8 +815,8 @@ priv fn srv_forward_message(mut srv: Server, request_id: u64, req: wf.protocol.F
         return srv_fail(request_id, "invalid_argument", "source_chat_id, message_id and target_chat_id are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
-    let source_found = try { srv.db.get_message(req.source_chat_id.clone(), req.message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let id = srv_next_id(mut srv, req.client_message_id, now)
+    let source_found = match try srv.db.get_message(req.source_chat_id, req.message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     match source_found {
         .None => srv_fail(request_id, "not_found", "source message not found"),
         .Some(source) => {
@@ -831,8 +831,8 @@ priv fn srv_forward_message(mut srv: Server, request_id: u64, req: wf.protocol.F
                 forwarding_score: source.forwarding_score + 1u32,
                 content: source.content.clone(),
             }
-            let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-            let chat = try { srv.db.get_chat(req.target_chat_id.clone())? } catch { _ => .None }
+            let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.target_chat_id) { .Ok(value) => value, .Err(_) => .None }
             let out: std.Vec<wf.protocol.Envelope> = []
             out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
             out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -846,14 +846,14 @@ priv fn srv_edit_message(mut srv: Server, request_id: u64, req: wf.protocol.Edit
     if req.chat_id.is_empty() || req.message_id.is_empty() || req.text.is_empty() {
         return srv_fail(request_id, "invalid_argument", "chat_id, message_id and text are required")
     }
-    let found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let found = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     match found {
         .None => srv_fail(request_id, "not_found", "message not found"),
         .Some(original) => {
             let edited = original
             edited.edited = true
             edited.content = .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: req.text.clone() }))
-            let _ = try { srv.db.upsert_message(edited.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+            let _ = match try srv.db.upsert_message(edited) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
             let out: std.Vec<wf.protocol.Envelope> = []
             out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(edited.clone()) })))
             out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.EditMessage(wf.protocol.EditMessageResponse { message: .Some(edited) })))
@@ -866,7 +866,7 @@ priv fn srv_delete_message(mut srv: Server, request_id: u64, req: wf.protocol.De
     if req.chat_id.is_empty() || req.message_id.is_empty() {
         return srv_fail(request_id, "invalid_argument", "chat_id and message_id are required")
     }
-    let found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let found = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     match found {
         .None => srv_fail(request_id, "not_found", "message not found"),
         .Some(original) => {
@@ -876,7 +876,7 @@ priv fn srv_delete_message(mut srv: Server, request_id: u64, req: wf.protocol.De
                 type_name: "revoked",
                 fallback_text: "",
             }))
-            let _ = try { srv.db.upsert_message(revoked.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+            let _ = match try srv.db.upsert_message(revoked) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
             let out: std.Vec<wf.protocol.Envelope> = []
             out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(revoked.clone()) })))
             out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.DeleteMessage(wf.protocol.DeleteMessageResponse { message: .Some(revoked) })))
@@ -891,7 +891,7 @@ priv fn srv_send_reaction(mut srv: Server, request_id: u64, req: wf.protocol.Sen
     }
     let now = now_ms()
     let removed = req.emoji.is_empty()
-    let _ = try { srv.db.set_reaction(req.chat_id.clone(), req.message_id.clone(), ME_JID, req.emoji.clone(), true)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.set_reaction(req.chat_id, req.message_id, ME_JID, req.emoji, true) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     let reaction: Option<wf.protocol.Reaction> = if removed {
         .None
     } else {
@@ -924,7 +924,7 @@ priv fn srv_create_poll(mut srv: Server, request_id: u64, req: wf.protocol.Creat
         return srv_fail(request_id, "invalid_argument", "chat_id, question and at least two options are required")
     }
     let now = now_ms()
-    let id = srv_next_id(mut srv, req.client_message_id.clone(), now)
+    let id = srv_next_id(mut srv, req.client_message_id, now)
     let options: std.Vec<wf.protocol.PollOption> = []
     for name in req.options {
         options.push(wf.protocol.PollOption { name: name.clone() })
@@ -945,8 +945,8 @@ priv fn srv_create_poll(mut srv: Server, request_id: u64, req: wf.protocol.Creat
             total_voters: 0u32,
         })),
     }
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
-    let chat = try { srv.db.get_chat(req.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message.clone()) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(req.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
@@ -955,7 +955,7 @@ priv fn srv_create_poll(mut srv: Server, request_id: u64, req: wf.protocol.Creat
 }
 
 priv fn srv_vote_poll(mut srv: Server, request_id: u64, req: wf.protocol.VotePollRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let voted = try { srv.db.vote_poll(req.chat_id.clone(), req.poll_message_id.clone(), req.selected_options.clone(), ME_JID, true)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let voted = match try srv.db.vote_poll(req.chat_id, req.poll_message_id, req.selected_options, ME_JID, true) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     match voted {
         .None => srv_fail(request_id, "invalid_argument", "poll not found or the selection is invalid"),
         .Some(message) => {
@@ -971,7 +971,7 @@ priv fn srv_set_message_pin(mut srv: Server, request_id: u64, req: wf.protocol.S
     if req.chat_id.is_empty() || req.message_id.is_empty() {
         return srv_fail(request_id, "invalid_argument", "chat_id and message_id are required")
     }
-    let _ = try { srv.db.set_pinned(req.chat_id.clone(), req.message_id.clone(), ME_JID, req.pinned)? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.set_pinned(req.chat_id, req.message_id, ME_JID, req.pinned) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.PinnedMessagesChanged(wf.protocol.PinnedMessagesChanged { chat_id: req.chat_id.clone() })))
     out.push(srv_response_envelope(request_id, wf.protocol.RpcResponse_Result.SetMessagePin(wf.protocol.SetMessagePinResponse {})))
@@ -979,12 +979,12 @@ priv fn srv_set_message_pin(mut srv: Server, request_id: u64, req: wf.protocol.S
 }
 
 priv fn srv_list_pinned(mut srv: Server, request_id: u64, req: wf.protocol.ListPinnedMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let pins = try { srv.db.list_pinned(req.chat_id.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let pins = match try srv.db.list_pinned(req.chat_id) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListPinnedMessages(wf.protocol.ListPinnedMessagesResponse { pins: pins }))
 }
 
 priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let stickers = try { srv.db.list_stickers()? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let stickers = match try srv.db.list_stickers() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     if stickers.len() == 0u64 {
         return srv.fake.handle_request(request_id, wf.protocol.RpcRequest_Request.ListStickers(wf.protocol.ListStickersRequest {}))
     }
@@ -994,7 +994,7 @@ priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
 }
 
 priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let groups = try { srv.db.list_statuses()? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let groups = match try srv.db.list_statuses() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListStatuses(wf.protocol.ListStatusesResponse {
         chat_id: "status@broadcast",
         groups: groups,
@@ -1002,7 +1002,7 @@ priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
 }
 
 priv fn srv_list_newsletters(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let newsletters = try { srv.db.list_newsletters()? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let newsletters = match try srv.db.list_newsletters() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListNewsletters(wf.protocol.ListNewslettersResponse { newsletters: newsletters }))
 }
 
@@ -1011,27 +1011,27 @@ priv fn srv_subscribe_newsletter(mut srv: Server, request_id: u64, req: wf.proto
         return srv_fail(request_id, "invalid_argument", "invite_key is required")
     }
     let key = req.invite_key.trim().clone()
-    let jid = if std.text.ends_with(key.clone(), "@newsletter") { key.clone() } else { "${key}@newsletter" }
+    let jid = if std.text.ends_with(key, "@newsletter") { key.clone() } else { "${key}@newsletter" }
     let newsletter = wf.protocol.Newsletter {
         jid: jid.clone(),
         name: key.clone(),
         subscribed_at_ms: now_ms(),
         muted: false,
     }
-    let _ = try { srv.db.upsert_newsletter(newsletter.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.upsert_newsletter(newsletter) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.SubscribeNewsletter(wf.protocol.SubscribeNewsletterResponse {
         newsletter: .Some(newsletter),
     }))
 }
 
 priv fn srv_unsubscribe_newsletter(mut srv: Server, request_id: u64, req: wf.protocol.UnsubscribeNewsletterRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = try { srv.db.remove_newsletter(req.jid.clone())? } catch { _ => return srv_fail(request_id, "internal", "chats.db: write failed") }
+    let _ = match try srv.db.remove_newsletter(req.jid) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: write failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.UnsubscribeNewsletter(wf.protocol.UnsubscribeNewsletterResponse {}))
 }
 
 priv fn srv_list_newsletter_messages(mut srv: Server, request_id: u64, req: wf.protocol.ListNewsletterMessagesRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let limit: u64 = if req.limit <= 0i32 { 50u64 } else { req.limit.to_i64().to_u64() }
-    let page = try { srv.db.list_messages(req.jid.clone(), limit, 0i64, "")? } catch { _ => return srv_fail(request_id, "internal", "chats.db: read failed") }
+    let page = match try srv.db.list_messages(req.jid, limit, 0i64, "") { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListNewsletterMessages(wf.protocol.ListNewsletterMessagesResponse {
         messages: page.messages.clone(),
     }))
@@ -1041,7 +1041,7 @@ priv fn srv_list_newsletter_messages(mut srv: Server, request_id: u64, req: wf.p
 
 priv fn srv_draft_propose(mut srv: Server, request_id: u64, req: wf.protocol.DraftProposeRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(draft_propose(srv.guard.clone(), srv.who.clone(), req.clone(), now_ms())?)
+        .Some(draft_propose(srv.guard, srv.who, req, now_ms())?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1065,7 +1065,7 @@ priv fn srv_draft_propose(mut srv: Server, request_id: u64, req: wf.protocol.Dra
 
 priv fn srv_draft_list(mut srv: Server, request_id: u64, req: wf.protocol.DraftListRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(draft_list(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone())?)
+        .Some(draft_list(srv.guard.clone(), mut srv.db, srv.who.clone(), req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1089,7 +1089,7 @@ priv fn srv_draft_list(mut srv: Server, request_id: u64, req: wf.protocol.DraftL
 
 priv fn srv_draft_decide(mut srv: Server, request_id: u64, req: wf.protocol.DraftDecideRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(draft_decide(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone())?)
+        .Some(draft_decide(srv.guard.clone(), mut srv.db, srv.who.clone(), req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1113,7 +1113,7 @@ priv fn srv_draft_decide(mut srv: Server, request_id: u64, req: wf.protocol.Draf
 
 priv fn srv_draft_finish(mut srv: Server, request_id: u64, req: wf.protocol.DraftFinishRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(draft_finish(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone())?)
+        .Some(draft_finish(srv.guard.clone(), mut srv.db, srv.who.clone(), req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1137,7 +1137,7 @@ priv fn srv_draft_finish(mut srv: Server, request_id: u64, req: wf.protocol.Draf
 
 priv fn srv_guide_install(mut srv: Server, request_id: u64, req: wf.protocol.GuideInstallRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(guides_install(srv.who.clone(), req.clone(), "")?)
+        .Some(guides_install(srv.who, req, "")?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1161,7 +1161,7 @@ priv fn srv_guide_install(mut srv: Server, request_id: u64, req: wf.protocol.Gui
 
 priv fn srv_guide_remove(mut srv: Server, request_id: u64, req: wf.protocol.GuideRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(guides_remove(srv.who.clone(), req.clone())?)
+        .Some(guides_remove(srv.who, req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1185,7 +1185,7 @@ priv fn srv_guide_remove(mut srv: Server, request_id: u64, req: wf.protocol.Guid
 
 priv fn srv_guide_status(mut srv: Server, request_id: u64, req: wf.protocol.GuideStatusRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(guides_status(srv.who.clone(), req.clone())?)
+        .Some(guides_status(srv.who, req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1209,7 +1209,7 @@ priv fn srv_guide_status(mut srv: Server, request_id: u64, req: wf.protocol.Guid
 
 priv fn srv_schedule_list(mut srv: Server, request_id: u64, req: wf.protocol.ScheduleListRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(schedule_list(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone())?)
+        .Some(schedule_list(srv.guard.clone(), mut srv.db, srv.who.clone(), req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1233,7 +1233,7 @@ priv fn srv_schedule_list(mut srv: Server, request_id: u64, req: wf.protocol.Sch
 
 priv fn srv_schedule_put(mut srv: Server, request_id: u64, req: wf.protocol.SchedulePutRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(schedule_put(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone(), now_ms())?)
+        .Some(schedule_put(srv.guard.clone(), mut srv.db, srv.who.clone(), req, now_ms())?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1257,7 +1257,7 @@ priv fn srv_schedule_put(mut srv: Server, request_id: u64, req: wf.protocol.Sche
 
 priv fn srv_schedule_pause(mut srv: Server, request_id: u64, req: wf.protocol.SchedulePauseRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(schedule_pause(srv.guard.clone(), mut srv.db, srv.who.clone(), req.clone(), now_ms())?)
+        .Some(schedule_pause(srv.guard.clone(), mut srv.db, srv.who.clone(), req, now_ms())?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1281,7 +1281,7 @@ priv fn srv_schedule_pause(mut srv: Server, request_id: u64, req: wf.protocol.Sc
 
 priv fn srv_schedule_remove(mut srv: Server, request_id: u64, req: wf.protocol.ScheduleRemoveRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(schedule_remove(srv.guard.clone(), srv.who.clone(), req.clone())?)
+        .Some(schedule_remove(srv.guard, srv.who, req)?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1306,7 +1306,7 @@ priv fn srv_schedule_remove(mut srv: Server, request_id: u64, req: wf.protocol.S
 // --- message media lookups / typing -----------------------------------------
 
 priv fn srv_message_attachment(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageAttachmentRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => .None }
+    let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     let path = match found {
         .Some(message) => match message.content.clone() {
             .Some(.Attachment(att)) => att.local_path.clone(),
@@ -1323,7 +1323,7 @@ priv fn srv_message_attachment(mut srv: Server, request_id: u64, req: wf.protoco
 }
 
 priv fn srv_message_image(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageImageRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => .None }
+    let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     match found {
         .Some(message) => match message.content.clone() {
             .Some(.Image(img)) => srv_ok(request_id, wf.protocol.RpcResponse_Result.GetMessageImage(wf.protocol.GetMessageImageResponse {
@@ -1339,7 +1339,7 @@ priv fn srv_message_image(mut srv: Server, request_id: u64, req: wf.protocol.Get
 }
 
 priv fn srv_message_sound(mut srv: Server, request_id: u64, req: wf.protocol.GetMessageSoundRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
-    let found = try { srv.db.get_message(req.chat_id.clone(), req.message_id.clone())? } catch { _ => .None }
+    let found: Option<wf.protocol.Message> = match try srv.db.get_message(req.chat_id, req.message_id) { .Ok(value) => value, .Err(_) => .None }
     match found {
         .Some(message) => match message.content.clone() {
             .Some(.Image(img)) => srv_ok(request_id, wf.protocol.RpcResponse_Result.GetMessageSound(wf.protocol.GetMessageSoundResponse {
@@ -1387,13 +1387,13 @@ priv fn srv_repair_reactions(mut srv: Server, request_id: u64, req: wf.protocol.
 
 /// Stores an incoming message, emits its events, and runs the autoreply service.
 pub fn Server.receive_message(mut srv: Server, message: wf.protocol.Message) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
-    let _ = try { srv.db.upsert_message(message.clone())? } catch { _ => return [] }
-    let chat = try { srv.db.get_chat(message.chat_id.clone())? } catch { _ => .None }
+    let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return [] }
+    let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(message.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []
     out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(message.clone()) })))
     out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat })))
     let now = now_ms()
-    let plan = autoreply_plan(srv.guard.clone(), mut srv.db, message.clone(), now)
+    let plan = autoreply_plan(srv.guard.clone(), mut srv.db, message, now)
     match plan {
         .None => (),
         .Some(decision) => {
@@ -1414,8 +1414,8 @@ pub fn Server.receive_message(mut srv: Server, message: wf.protocol.Message) -> 
                     link_preview: .None,
                 })),
             }
-            let _ = try { srv.db.upsert_message(reply.clone())? } catch { _ => return out }
-            let chat_after = try { srv.db.get_chat(message.chat_id.clone())? } catch { _ => .None }
+            let _ = match try srv.db.upsert_message(reply.clone()) { .Ok(value) => value, .Err(_) => return out }
+            let chat_after: Option<wf.protocol.Chat> = match try srv.db.get_chat(message.chat_id) { .Ok(value) => value, .Err(_) => .None }
             out.push(srv.event(wf.protocol.BackendEvent_Event.MessageUpserted(wf.protocol.MessageUpserted { message: .Some(reply.clone()) })))
             out.push(srv.event(wf.protocol.BackendEvent_Event.ChatUpserted(wf.protocol.ChatUpserted { chat: chat_after })))
         },

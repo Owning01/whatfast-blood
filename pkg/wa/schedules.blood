@@ -18,7 +18,10 @@ priv fn schedule_io_denied() -> Denied {
 }
 
 priv fn schedule_wire(mut chats: ChatDb, schedule: wf.auto.Schedule) -> wf.protocol.Schedule needs { std.sys.Fs, std.sys.Clock } {
-    let found: Option<wf.protocol.Chat> = try { chats.get_chat(schedule.chat_id.clone())? } catch { _ => .None }
+    let found: Option<wf.protocol.Chat> = match try chats.get_chat(schedule.chat_id) {
+            .Ok(value) => value,
+            .Err(_) => .None,
+        }
     let chat_title = match found {
         .Some(chat) => chat.title.clone(),
         .None => "",
@@ -31,7 +34,7 @@ priv fn schedule_wire(mut chats: ChatDb, schedule: wf.auto.Schedule) -> wf.proto
         .Some(v) => v.clone(),
         .None => "",
     }
-    let window = match schedule.window.clone() {
+    let window = match schedule.window {
         .Some(w) => w.to_str(),
         .None => "",
     }
@@ -61,7 +64,7 @@ priv fn schedule_turn(guard: Guard, schedule: wf.auto.Schedule, now_ms: i64) -> 
         .Once => match schedule.at_ms {
             .Some(at) => {
                 if at > now_ms {
-                    .Some(wf.auto.defer_to_window(at, schedule.window.clone(), offset))
+                    .Some(wf.auto.defer_to_window(at, schedule.window, offset))
                 } else {
                     .None
                 }
@@ -69,7 +72,7 @@ priv fn schedule_turn(guard: Guard, schedule: wf.auto.Schedule, now_ms: i64) -> 
             .None => .None,
         },
         .Cron => match schedule.cron.clone() {
-            .Some(expression) => guard.next_turn(expression, now_ms, schedule.window.clone()),
+            .Some(expression) => guard.next_turn(expression, now_ms, schedule.window),
             .None => .None,
         },
     }
@@ -100,7 +103,7 @@ priv fn schedule_build(guard: Guard, request: wf.protocol.SchedulePutRequest, no
         fail Denied { code: "invalid_argument", message: "a task needs an agent" }
     }
     if agent_id != "__direct__" {
-        let spec = match wf.agents.spec.by_id(agent_id.clone()) {
+        let spec = match wf.agents.spec.by_id(agent_id) {
             .Some(s) => s,
             .None => fail Denied {
                 code: "invalid_argument",
@@ -126,7 +129,10 @@ priv fn schedule_build(guard: Guard, request: wf.protocol.SchedulePutRequest, no
     let paused: bool = if request.id == 0i64 {
         false
     } else {
-        let existing: Option<wf.auto.Schedule> = try { guard.schedule(request.id)? } catch { _ => .None }
+        let existing: Option<wf.auto.Schedule> = match try guard.schedule(request.id) {
+            .Ok(value) => value,
+            .Err(_) => .None,
+        }
         match existing {
             .Some(row) => row.paused,
             .None => false,
@@ -158,7 +164,7 @@ priv fn schedule_build(guard: Guard, request: wf.protocol.SchedulePutRequest, no
         },
         .Cron => {
             let expression = request.cron.trim().clone()
-            match wf.auto.Cron.parse(expression.clone()) {
+            match wf.auto.Cron.parse(expression) {
                 .None => fail Denied {
                     code: "invalid_argument",
                     message: "`${expression}` is not a cron of five fields",
@@ -168,7 +174,7 @@ priv fn schedule_build(guard: Guard, request: wf.protocol.SchedulePutRequest, no
             schedule.cron = .Some(expression)
         },
     }
-    let next = schedule_turn(guard, schedule.clone(), now_ms)
+    let next = schedule_turn(guard, schedule, now_ms)
     match next {
         .Some(value) => schedule.next_at_ms = .Some(value),
         .None => fail Denied { code: "invalid_argument", message: "the expression has no turn ahead" },
@@ -211,7 +217,7 @@ pub fn schedule_list(guard: Guard, mut chats: ChatDb, who: Who, request: wf.prot
     let rows = guard.schedules()?
     let schedules: std.Vec<wf.protocol.Schedule> = []
     for row in rows {
-        schedules.push(schedule_wire(mut chats, row.clone()))
+        schedules.push(schedule_wire(mut chats, row))
     }
     wf.protocol.RpcResponse {
         result: .Some(wf.protocol.RpcResponse_Result.ScheduleList(wf.protocol.ScheduleListResponse {
@@ -225,29 +231,32 @@ pub fn schedule_put(guard: Guard, mut chats: ChatDb, who: Who, request: wf.proto
     let saved: Option<wf.auto.Schedule> = .None
     let error_msg = ""
     try {
-        saved = .Some(schedule_build(guard, request.clone(), now_ms)?)
+        saved = .Some(schedule_build(guard, request, now_ms)?)
     } catch {
         d => {
             error_msg = d.message.clone()
         },
     }
     let schedule: wf.auto.Schedule = match saved.clone() {
-        .None => schedule_refused(request.clone()),
+        .None => schedule_refused(request),
         .Some(built) => {
             if built.id == 0i64 {
-                let id: i64 = guard.upsert_schedule(built.clone())?
+                let id: i64 = guard.upsert_schedule(built)?
                 built.id = id
                 built
             } else {
-                let existing: Option<wf.auto.Schedule> = try { guard.schedule(built.id)? } catch { _ => .None }
+                let existing: Option<wf.auto.Schedule> = match try guard.schedule(built.id) {
+            .Ok(value) => value,
+            .Err(_) => .None,
+        }
                 match existing {
                     .Some(_) => {
-                        let _ = guard.upsert_schedule(built.clone())?
+                        let _ = guard.upsert_schedule(built)?
                         built
                     },
                     .None => {
                         error_msg = "the task ${request.id} does not exist"
-                        schedule_refused(request.clone())
+                        schedule_refused(request)
                     },
                 }
             }
@@ -273,8 +282,8 @@ pub fn schedule_pause(guard: Guard, mut chats: ChatDb, who: Who, request: wf.pro
     let updated = row
     updated.paused = request.paused
     if !request.paused {
-        updated.next_at_ms = schedule_turn(guard, updated.clone(), now_ms)
-        guard.set_schedule_next(updated.id, updated.next_at_ms.clone())?
+        updated.next_at_ms = schedule_turn(guard, updated, now_ms)
+        guard.set_schedule_next(updated.id, updated.next_at_ms)?
     }
     let wire = schedule_wire(mut chats, updated)
     wf.protocol.RpcResponse {
@@ -287,7 +296,10 @@ pub fn schedule_pause(guard: Guard, mut chats: ChatDb, who: Who, request: wf.pro
 
 pub fn schedule_remove(guard: Guard, who: Who, request: wf.protocol.ScheduleRemoveRequest) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
     schedule_user_only(who)?
-    let existing: Option<wf.auto.Schedule> = try { guard.schedule(request.id)? } catch { _ => .None }
+    let existing: Option<wf.auto.Schedule> = match try guard.schedule(request.id) {
+            .Ok(value) => value,
+            .Err(_) => .None,
+        }
     let existed: bool = match existing {
         .Some(_) => true,
         .None => false,

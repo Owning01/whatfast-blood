@@ -31,14 +31,14 @@ pub fn autoreply_text_of(message: wf.protocol.Message) -> Option<str> {
 pub fn autoreply_ignored_chat(chat_id: str) -> bool {
     chat_id.is_empty()
         || chat_id == "status@broadcast"
-        || std.text.ends_with(chat_id.clone(), "@newsletter")
-        || std.text.ends_with(chat_id.clone(), "@broadcast")
+        || std.text.ends_with(chat_id, "@newsletter")
+        || std.text.ends_with(chat_id, "@broadcast")
 }
 
 pub fn autoreply_is_group(chat: Option<wf.protocol.Chat>, chat_id: str) -> bool {
-    if is_group_jid(chat_id.clone()) { return true }
+    if is_group_jid(chat_id) { return true }
     match chat {
-        .Some(row) => is_group_jid(row.transport_jid.clone()) || is_group_jid(row.id.clone()),
+        .Some(row) => is_group_jid(row.transport_jid) || is_group_jid(row.id),
         .None => false,
     }
 }
@@ -63,10 +63,10 @@ priv fn autoreply_clamp_delay(delay: u8) -> u8 {
 pub fn autoreply_plan(guard: Guard, mut chats: ChatDb, message: wf.protocol.Message, now_ms: i64) -> Option<AutoReplyPlan> needs { std.sys.Fs, std.sys.Clock } {
     if message.from_me || message.revoked { return .None }
     let chat_id = message.chat_id.clone()
-    if autoreply_ignored_chat(chat_id.clone()) { return .None }
+    if autoreply_ignored_chat(chat_id) { return .None }
     if message.timestamp_ms <= 0i64 { return .None }
     if now_ms > message.timestamp_ms && now_ms - message.timestamp_ms > AUTOREPLY_FRESH_MS { return .None }
-    let text = match autoreply_text_of(message.clone()) {
+    let text = match autoreply_text_of(message) {
         .Some(t) => t,
         .None => return .None,
     }
@@ -75,12 +75,15 @@ pub fn autoreply_plan(guard: Guard, mut chats: ChatDb, message: wf.protocol.Mess
         .None => return .None,
     }
     if !cfg.enabled { return .None }
-    let chat_found: Option<wf.protocol.Chat> = try { chats.get_chat(chat_id.clone())? } catch { _ => .None }
+    let chat_found: Option<wf.protocol.Chat> = match try chats.get_chat(chat_id) {
+        .Ok(found) => found,
+        .Err(_) => .None,
+    }
     let chat = match chat_found {
         .Some(c) => c,
         .None => return .None,
     }
-    let is_group = autoreply_is_group(.Some(chat.clone()), chat_id.clone())
+    let is_group = autoreply_is_group(.Some(chat.clone()), chat_id)
     let is_archived = chat.archived
     let is_muted = chat.muted || chat.mute_until_ms > now_ms
     let rules = guard.autoreply_rules()
@@ -97,21 +100,21 @@ pub fn autoreply_plan(guard: Guard, mut chats: ChatDb, message: wf.protocol.Mess
         _ => chat_id.clone(),
     }
     let decision = wf.auto.evaluate_message(
-        cfg.clone(),
+        cfg,
         rules.clone(),
         eval_chat,
         is_group,
         is_archived,
         is_muted,
-        message.sender_name.clone(),
+        message.sender_name,
         text,
         minute_of_day,
     )
-    let cooldown = autoreply_cooldown_of(decision.clone(), cfg.clone(), rules.clone())
+    let cooldown = autoreply_cooldown_of(decision, cfg, rules)
     match decision {
         .Reply { rule_id, rule_name: _, text, delay_secs, quote_reply, is_away } => {
-            let rule_key = if is_away { "away".clone() } else { "rule:${rule_id}" }
-            if !guard.claim_cooldown(chat_id.clone(), rule_key.clone(), cooldown, now_ms) {
+            let rule_key = if is_away { "away" } else { "rule:${rule_id}" }
+            if !guard.claim_cooldown(chat_id, rule_key, cooldown, now_ms) {
                 return .None
             }
             .Some(AutoReplyPlan {

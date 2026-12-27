@@ -206,15 +206,15 @@ test "data dir resolution follows whatfast-model paths" {
         Option.None,
         Option.None,
     )
-    assert std.text.ends_with(base.clone(), "whatfast")
+    assert std.text.ends_with(base, "whatfast")
     let profile = wf.platform.resolve_data_dir(
         Option.None,
         Option.Some("C:/Users/u/AppData/Local"),
         Option.None,
         Option.Some("  work  "),
     )
-    assert std.text.ends_with(profile.clone(), "work")
-    assert std.text.contains(profile.clone(), "profiles")
+    assert std.text.ends_with(profile, "work")
+    assert std.text.contains(profile, "profiles")
     let blank = wf.platform.resolve_data_dir(
         Option.None,
         Option.Some("C:/Users/u/AppData/Local"),
@@ -248,10 +248,10 @@ test "path_exists reports the real answer for files and folders" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         let file = std.path.join(dir, "there.txt")
-        assert wf.platform.path_exists(dir.clone())
-        assert !wf.platform.path_exists(file.clone())
-        std.sys.write_text(file.clone(), "x")?
-        assert wf.platform.path_exists(file.clone())
+        assert wf.platform.path_exists(dir)
+        assert !wf.platform.path_exists(file)
+        std.sys.write_text(file, "x")?
+        assert wf.platform.path_exists(file)
         assert !wf.platform.path_exists(std.path.join(dir, "missing/nested.txt"))
     }
 }
@@ -261,7 +261,7 @@ test "named pipe server roundtrip" {
         if std.os.target() is .Windows {
             let pid = wf.platform.WinPlatform.wf_win_current_pid()
             let name = "\\\\.\\pipe\\whatfast-platform-test-${pid}"
-            let name_bytes = std.bytes.of_str(name.clone())
+            let name_bytes = std.bytes.of_str(name)
             let listener = wf.platform.WinPlatform.wf_win_pipe_server_open(name_bytes.view_of())
             assert listener >= 0
             let client = wf.platform.WinPlatform.wf_win_pipe_connect(name_bytes.view_of(), 1000)
@@ -271,7 +271,6 @@ test "named pipe server roundtrip" {
             while conn < 0 && tries < 200i64 {
                 conn = wf.platform.WinPlatform.wf_win_pipe_server_accept(listener)
                 if conn < 0 {
-                    std.time.sleep(std.time.millis(5i64))
                     tries += 1i64
                 }
             }
@@ -285,7 +284,6 @@ test "named pipe server roundtrip" {
             while got == 0 && read_tries < 200i64 {
                 got = wf.platform.WinPlatform.wf_win_pipe_server_read(conn, mut in_sl)
                 if got == 0 {
-                    std.time.sleep(std.time.millis(5i64))
                     read_tries += 1i64
                 }
             }
@@ -300,7 +298,6 @@ test "named pipe server roundtrip" {
             while reply == 0 && out_tries < 200i64 {
                 reply = wf.platform.WinPlatform.wf_win_pipe_read(client, mut out_sl)
                 if reply == 0 {
-                    std.time.sleep(std.time.millis(5i64))
                     out_tries += 1i64
                 }
             }
@@ -309,6 +306,9 @@ test "named pipe server roundtrip" {
             assert wf.platform.WinPlatform.wf_win_pipe_close(client) == 1
             assert wf.platform.WinPlatform.wf_win_pipe_server_close(conn) == 1
             assert wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener) == 1
+        } else {
+            let stub_name = std.bytes.of_str("\\\\.\\pipe\\whatfast-platform-test-stub")
+            assert wf.platform.WinPlatform.wf_win_pipe_server_open(stub_name.view_of()) < 0
         }
     }
 }

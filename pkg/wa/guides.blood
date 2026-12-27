@@ -30,9 +30,9 @@ priv fn guide_io_denied() -> Denied {
 
 pub fn guides_install(who: Who, request: wf.protocol.GuideInstallRequest, exe: str) -> wf.protocol.RpcResponse needs { std.sys.Env, std.sys.Fs } fails { Denied } {
     guide_user_only(who)?
-    let spec = guide_spec_of(request.agent_id.clone())?
+    let spec = guide_spec_of(request.agent_id)?
     let report: wf.agents.Report = try {
-        wf.agents.guide.install(spec.clone(), exe)?
+        wf.agents.guide.install(spec, exe)?
     } catch {
         _ => fail guide_io_denied(),
     }
@@ -42,7 +42,7 @@ pub fn guides_install(who: Who, request: wf.protocol.GuideInstallRequest, exe: s
     }
     wf.protocol.RpcResponse {
         result: .Some(wf.protocol.RpcResponse_Result.GuideInstall(wf.protocol.GuideInstallResponse {
-            installed: wf.agents.guide.installed(spec.clone()),
+            installed: wf.agents.guide.installed(spec),
             target: report.target.clone(),
             backup: backup,
         })),
@@ -51,9 +51,9 @@ pub fn guides_install(who: Who, request: wf.protocol.GuideInstallRequest, exe: s
 
 pub fn guides_remove(who: Who, request: wf.protocol.GuideRemoveRequest) -> wf.protocol.RpcResponse needs { std.sys.Env, std.sys.Fs } fails { Denied } {
     guide_user_only(who)?
-    let spec = guide_spec_of(request.agent_id.clone())?
+    let spec = guide_spec_of(request.agent_id)?
     let removed: bool = try {
-        wf.agents.guide.remove(spec.clone())?
+        wf.agents.guide.remove(spec)?
     } catch {
         _ => fail guide_io_denied(),
     }
@@ -66,14 +66,14 @@ pub fn guides_remove(who: Who, request: wf.protocol.GuideRemoveRequest) -> wf.pr
 
 pub fn guides_status(who: Who, request: wf.protocol.GuideStatusRequest) -> wf.protocol.RpcResponse needs { std.sys.Env, std.sys.Fs } fails { Denied } {
     guide_user_only(who)?
-    let spec = guide_spec_of(request.agent_id.clone())?
-    let target = match wf.agents.guide.rules_file(spec.clone()) {
+    let spec = guide_spec_of(request.agent_id)?
+    let target = match wf.agents.guide.rules_file(spec) {
         .Some(path) => path.clone(),
         .None => "",
     }
     wf.protocol.RpcResponse {
         result: .Some(wf.protocol.RpcResponse_Result.GuideStatus(wf.protocol.GuideStatusResponse {
-            installed: wf.agents.guide.installed(spec.clone()),
+            installed: wf.agents.guide.installed(spec),
             target: target,
         })),
     }

@@ -16,7 +16,7 @@ fn draft_agent_of(who: Who, named: str) -> str fails { Denied } {
         },
         .User => {
             let trimmed = named.trim()
-            if trimmed.is_empty() { "usuario".clone() } else { trimmed.clone() }
+            if trimmed.is_empty() { "usuario" } else { trimmed.clone() }
         },
         .Denied(reason) => fail Denied { code: "unauthorized", message: reason.clone() },
     }
@@ -31,7 +31,7 @@ priv fn draft_agent_of_optional(who: Who) -> Option<str> {
 
 priv fn draft_one_line(text: str) -> str {
     let trimmed = text.trim()
-    let end: u64 = std.text.find(trimmed.clone(), "\n") ?? trimmed.len()
+    let end: u64 = std.text.find(trimmed, "\n") ?? trimmed.len()
     let line = trimmed[0..end].trim().clone()
     if line.len() <= 200u64 { return line }
     let out = ""
@@ -45,7 +45,10 @@ priv fn draft_one_line(text: str) -> str {
 }
 
 priv fn draft_wire(mut chats: ChatDb, draft: wf.auto.Draft) -> wf.protocol.Draft needs { std.sys.Fs, std.sys.Clock } {
-    let found: Option<wf.protocol.Chat> = try { chats.get_chat(draft.chat_id.clone())? } catch { _ => .None }
+    let found: Option<wf.protocol.Chat> = match try chats.get_chat(draft.chat_id) {
+        .Ok(value) => value,
+        .Err(_) => .None,
+    }
     let chat_title = match found {
         .Some(chat) => chat.title.clone(),
         .None => "",
@@ -77,12 +80,12 @@ priv fn draft_wire(mut chats: ChatDb, draft: wf.auto.Draft) -> wf.protocol.Draft
 }
 
 pub fn draft_propose(guard: Guard, who: Who, request: wf.protocol.DraftProposeRequest, now_ms: i64) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
-    let agent_id = draft_agent_of(who.clone(), request.agent_id.clone())?
-    let is_group = is_group_jid(request.chat_id.clone())
+    let agent_id = draft_agent_of(who, request.agent_id)?
+    let is_group = is_group_jid(request.chat_id)
     let allowed: bool = match who {
         .Agent { id, .. } => {
-            let grant = guard.current_grant(id.clone())?
-            grant.allows(request.chat_id.clone(), is_group, .Draft)
+            let grant = guard.current_grant(id)?
+            grant.allows(request.chat_id, is_group, .Draft)
         },
         _ => true,
     }
@@ -129,16 +132,17 @@ pub fn draft_list(guard: Guard, mut chats: ChatDb, who: Who, request: wf.protoco
         },
     }
     let me = draft_agent_of_optional(who)
+    let me_pair: (bool, str) = match me {
+        .Some(agent) => (false, agent),
+        .None => (true, ""),
+    }
     let drafts: std.Vec<wf.protocol.Draft> = []
     for si in 0..states.len() {
         let rows = guard.list_drafts(states[si], limit)?
         for row in rows {
-            let mine: bool = match me.clone() {
-                .Some(agent) => row.agent_id == agent,
-                .None => true,
-            }
+            let mine: bool = me_pair.0 || row.agent_id == me_pair.1
             if mine {
-                drafts.push(draft_wire(mut chats, row.clone()))
+                drafts.push(draft_wire(mut chats, row))
             }
         }
     }
@@ -242,7 +246,7 @@ pub fn draft_finish(guard: Guard, mut chats: ChatDb, who: Who, request: wf.proto
     let updated = draft
     updated.state = next
     if !request.sent && !request.error.trim().is_empty() {
-        updated.reason = .Some(draft_one_line(request.error.clone()))
+        updated.reason = .Some(draft_one_line(request.error))
     }
     let wire = draft_wire(mut chats, updated)
     wf.protocol.RpcResponse {

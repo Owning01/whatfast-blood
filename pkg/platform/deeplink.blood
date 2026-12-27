@@ -383,7 +383,10 @@ pub fn take_pending() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 
 pub fn take_pending_in(profile: str) -> Option<str> needs { std.sys.Fs } {
     let path = pending_path(profile)
-    let text: Option<str> = try { Option.Some(std.sys.Fs.read_text(path.clone())?) } catch { _ => Option.None }
+    let text: Option<str> = try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => Option.None,
+        std.Malformed { .. } => Option.None,
+    }
     let text = match text {
         Option.Some(value) => value,
         Option.None => return Option.None,

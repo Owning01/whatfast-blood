@@ -184,7 +184,7 @@ pub fn CallState.placed(call: CallState, call_id: str) -> CallState {
     if out.call_id.is_empty() {
         out.call_id = call_id.clone()
         if out.phase == "placing" {
-            out.phase = "dialing".clone()
+            out.phase = "dialing"
         }
     }
     out
@@ -529,7 +529,7 @@ pub fn is_status_message(state: RpcEventsState, message_id: str) -> bool {
 pub fn message_in_store(state: RpcEventsState, message_id: str) -> Option<wf.protocol.Message> {
     match state.store.selected_chat_id.clone() {
         .Some(chat_id) => {
-            match state.store.message_by_id(chat_id.clone(), message_id.clone()) {
+            match state.store.message_by_id(chat_id, message_id) {
                 .Some(message) => return Option<wf.protocol.Message>.Some(message),
                 .None => ()
             }
@@ -560,7 +560,7 @@ priv fn chat_has_draft(state: RpcEventsState, chat_id: str) -> bool {
 
 /// Applies the changes of one message's content pointers back to the store.
 pub fn set_message_image_paths(mut store: wf.model.Store, chat_id: str, message_id: str, image_path: str, thumbnail_path: str) -> bool {
-    match store.message_by_id(chat_id.clone(), message_id.clone()) {
+    match store.message_by_id(chat_id, message_id) {
         .Some(message) => {
             match message.content.clone() {
                 .Some(.Image(image)) => {
@@ -581,7 +581,7 @@ pub fn set_message_image_paths(mut store: wf.model.Store, chat_id: str, message_
 
 /// Replaces the local path of one attachment in the store.
 pub fn set_message_attachment_path(mut store: wf.model.Store, chat_id: str, message_id: str, local_path: str) -> bool {
-    match store.message_by_id(chat_id.clone(), message_id.clone()) {
+    match store.message_by_id(chat_id, message_id) {
         .Some(message) => {
             match message.content.clone() {
                 .Some(.Attachment(attachment)) => {
@@ -601,7 +601,7 @@ pub fn set_message_attachment_path(mut store: wf.model.Store, chat_id: str, mess
 
 /// Replaces the local path of the sound of a sound sticker.
 pub fn set_message_audio_sticker_path(mut store: wf.model.Store, chat_id: str, message_id: str, local_path: str) -> bool {
-    match store.message_by_id(chat_id.clone(), message_id.clone()) {
+    match store.message_by_id(chat_id, message_id) {
         .Some(message) => {
             match message.content.clone() {
                 .Some(.Image(image)) => {
@@ -620,11 +620,11 @@ pub fn set_message_audio_sticker_path(mut store: wf.model.Store, chat_id: str, m
 }
 
 priv fn chat_is_status(state: RpcEventsState, chat: wf.protocol.Chat) -> bool {
-    wf.app.navigation.is_status_chat(chat.clone()) || is_status_chat_id(state, chat.id.clone())
+    wf.app.navigation.is_status_chat(chat) || is_status_chat_id(state, chat.id)
 }
 
 pub fn message_is_audio(state: RpcEventsState, message_id: str) -> bool {
-    match message_in_store(state, message_id.clone()) {
+    match message_in_store(state, message_id) {
         .Some(message) => match message.content.clone() {
             .Some(.Attachment(attachment)) => attachment.kind == "audio",
             _ => false
@@ -673,7 +673,7 @@ pub fn logout_pending(state: RpcEventsState) -> bool {
 
 /// Pushes a pending request and asks the host to send it.
 pub fn emit_request(mut state: RpcEventsState, pending: wf.app.rpc.PendingRequest, request: wf.protocol.RpcRequest_Request, effects: Vec<RpcEffect>) -> Vec<RpcEffect> {
-    wf.app.navigation.push_pending(mut state.nav, pending.clone())
+    wf.app.navigation.push_pending(mut state.nav, pending)
     let out = effects.clone()
     out.push(RpcEffect.Request { pending: pending.clone(), request: request.clone() })
     out
@@ -708,11 +708,11 @@ pub fn map_nav_effects(mut state: RpcEventsState, actions: Vec<wf.app.navigation
             .DiscardVoiceRecording => out.push(RpcEffect.DiscardVoiceRecording),
             .InvalidateMessageHeights => out.push(RpcEffect.InvalidateMessageHeights),
             .QueueChatAudios { chat_id, limit } => {
-                let more = queue_chat_audios(mut state, chat_id.clone(), limit)
+                let more = queue_chat_audios(mut state, chat_id, limit)
                 push_contents(mut out, more)
             },
             .QueueBotPictures { chat_id } => {
-                queue_bot_pictures(mut state, chat_id.clone())
+                queue_bot_pictures(mut state, chat_id)
             },
             .PumpImageQueue => {
                 let more = pump_image_download_queue(mut state)
@@ -737,7 +737,7 @@ pub fn notification_title(catalog: wf.i18n.Catalog, chat: wf.protocol.Chat, mess
         return message.sender_name.clone()
     }
     if !chat.phone_number.is_empty() {
-        return wf.core.phone.format(chat.phone_number.clone())
+        return wf.core.phone.format(chat.phone_number)
     }
     catalog.t(TEXT_NEW_WHATSAPP_MESSAGE)
 }
@@ -847,22 +847,22 @@ pub fn notification_body(catalog: wf.i18n.Catalog, message: wf.protocol.Message,
 }
 
 priv fn notify_sound_choice(state: RpcEventsState, chat_id: str) -> wf.app.sounds.Choice {
-    match state.settings.chat_sound(chat_id.clone()) {
+    match state.settings.chat_sound(chat_id) {
         .Some(text) => match wf.app.sounds.Choice.parse(text) {
             .Some(choice) => choice,
-            .None => wf.app.sounds.Choice.from_setting(state.settings.sound_notification.clone(), wf.app.sounds.Builtin.Bell)
+            .None => wf.app.sounds.Choice.from_setting(state.settings.sound_notification, wf.app.sounds.Builtin.Bell)
         },
-        .None => wf.app.sounds.Choice.from_setting(state.settings.sound_notification.clone(), wf.app.sounds.Builtin.Bell)
+        .None => wf.app.sounds.Choice.from_setting(state.settings.sound_notification, wf.app.sounds.Builtin.Bell)
     }
 }
 
 priv fn received_sound_choice(state: RpcEventsState, chat_id: str) -> wf.app.sounds.Choice {
-    match state.settings.chat_sound(chat_id.clone()) {
+    match state.settings.chat_sound(chat_id) {
         .Some(text) => match wf.app.sounds.Choice.parse(text) {
             .Some(choice) => choice,
-            .None => wf.app.sounds.Choice.from_setting(state.settings.sound_received.clone(), wf.app.sounds.Builtin.Pop)
+            .None => wf.app.sounds.Choice.from_setting(state.settings.sound_received, wf.app.sounds.Builtin.Pop)
         },
-        .None => wf.app.sounds.Choice.from_setting(state.settings.sound_received.clone(), wf.app.sounds.Builtin.Pop)
+        .None => wf.app.sounds.Choice.from_setting(state.settings.sound_received, wf.app.sounds.Builtin.Pop)
     }
 }
 
@@ -871,11 +871,11 @@ priv fn enqueue_sound(mut state: RpcEventsState, choice: wf.app.sounds.Choice, e
     match choice.clone() {
         .None => (),
         wf.app.sounds.Choice.Builtin(_) => {
-            wf.app.sounds.Sounds.play(mut state.sounds, choice.clone())
+            wf.app.sounds.Sounds.play(mut state.sounds, choice)
             out.push(RpcEffect.PlaySound { choice: choice.clone() })
         },
         wf.app.sounds.Choice.File(_) => {
-            wf.app.sounds.Sounds.play(mut state.sounds, choice.clone())
+            wf.app.sounds.Sounds.play(mut state.sounds, choice)
             out.push(RpcEffect.PlaySound { choice: choice.clone() })
         }
     }
@@ -903,11 +903,11 @@ pub fn notify_message(mut state: RpcEventsState, message: wf.protocol.Message, i
     if std.i64.saturating_sub(state.nav.now_ms, message.timestamp_ms) > NOTIFICATION_MAX_AGE_MS {
         return effects
     }
-    let chat = match state.store.chat_by_id(message.chat_id.clone()) {
+    let chat = match state.store.chat_by_id(message.chat_id) {
         .Some(chat) => chat,
         .None => return effects
     }
-    if chat_is_status(state, chat.clone()) {
+    if chat_is_status(state, chat) {
         return effects
     }
     let chat_in_front = match state.store.selected_chat_id.clone() {
@@ -917,11 +917,11 @@ pub fn notify_message(mut state: RpcEventsState, message: wf.protocol.Message, i
     if state.do_not_disturb || chat.muted || (window_active && chat_in_front) {
         return effects
     }
-    let title = notification_title(state.catalog.clone(), chat.clone(), message.clone())
-    let body = notification_body(state.catalog.clone(), message.clone(), state.settings.notification_previews)
+    let title = notification_title(state.catalog, chat, message)
+    let body = notification_body(state.catalog, message, state.settings.notification_previews)
     effects.push(RpcEffect.Notify { title: title, body: body })
     if state.settings.sounds_enabled {
-        let choice = notify_sound_choice(state, chat.id.clone())
+        let choice = notify_sound_choice(state, chat.id)
         return enqueue_sound(mut state, choice, effects)
     }
     effects
@@ -935,7 +935,7 @@ pub fn test_notification(mut state: RpcEventsState) -> Vec<RpcEffect> {
         body: state.catalog.t(TEXT_TEST_NOTIFICATION)
     })
     if state.settings.sounds_enabled {
-        let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_notification.clone(), wf.app.sounds.Builtin.Bell)
+        let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_notification, wf.app.sounds.Builtin.Bell)
         return enqueue_sound(mut state, choice, effects)
     }
     effects
@@ -944,11 +944,11 @@ pub fn test_notification(mut state: RpcEventsState) -> Vec<RpcEffect> {
 /// Plays the sound of a message that arrives, if the profile asks for it.
 pub fn play_received_sound(mut state: RpcEventsState, message: wf.protocol.Message, is_new: bool) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    let chat = match state.store.chat_by_id(message.chat_id.clone()) {
+    let chat = match state.store.chat_by_id(message.chat_id) {
         .Some(chat) => chat,
         .None => return effects
     }
-    if chat_is_status(state, chat.clone()) {
+    if chat_is_status(state, chat) {
         return effects
     }
     let incoming = wf.app.sounds.Incoming {
@@ -964,7 +964,7 @@ pub fn play_received_sound(mut state: RpcEventsState, message: wf.protocol.Messa
     if !incoming.plays(NOTIFICATION_MAX_AGE_MS) {
         return effects
     }
-    let choice = received_sound_choice(state, chat.id.clone())
+    let choice = received_sound_choice(state, chat.id)
     enqueue_sound(mut state, choice, effects)
 }
 
@@ -974,7 +974,7 @@ pub fn play_sent_sound(mut state: RpcEventsState) -> Vec<RpcEffect> {
     if !state.settings.sounds_enabled {
         return effects
     }
-    let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_sent.clone(), wf.app.sounds.Builtin.Ping)
+    let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_sent, wf.app.sounds.Builtin.Ping)
     enqueue_sound(mut state, choice, effects)
 }
 
@@ -996,7 +996,7 @@ pub fn set_sounds_enabled(mut state: RpcEventsState, enabled: bool) -> Vec<RpcEf
     }
     state.settings.sounds_enabled = enabled
     if enabled {
-        let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_received.clone(), wf.app.sounds.Builtin.Pop)
+        let choice = wf.app.sounds.Choice.from_setting(state.settings.sound_received, wf.app.sounds.Builtin.Pop)
         effects = enqueue_sound(mut state, choice, effects)
     }
     effects.push(RpcEffect.SaveSettings { settings: state.settings.clone() })
@@ -1061,10 +1061,10 @@ pub fn file_picker_failed(mut state: RpcEventsState, error: str) -> Vec<RpcEffec
 /// Picks the sound of the messages that arrive in one conversation.
 pub fn set_chat_sound(mut state: RpcEventsState, chat_id: str, value: Option<str>) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    state.settings.set_chat_sound(chat_id.clone(), value)
+    state.settings.set_chat_sound(chat_id, value)
     state.nav.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
     if state.settings.sounds_enabled {
-        let choice = received_sound_choice(state, chat_id.clone())
+        let choice = received_sound_choice(state, chat_id)
         effects = enqueue_sound(mut state, choice, effects)
     }
     effects.push(RpcEffect.SaveSettings { settings: state.settings.clone() })
@@ -1097,7 +1097,7 @@ priv fn option_str_eq(value: Option<str>, expected: str) -> bool {
 }
 
 priv fn selected_is(state: RpcEventsState, chat_id: str) -> bool {
-    option_str_eq(state.store.selected_chat_id.clone(), chat_id.clone())
+    option_str_eq(state.store.selected_chat_id, chat_id)
 }
 
 /// Marks the initial import as done: sounds and toasts wake up.
@@ -1214,12 +1214,12 @@ pub fn enqueue_message_image(
     front: bool,
 ) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    let key = pair_key(chat_id.clone(), message_id.clone())
-    if state.image_download_attempted.contains_str(key.clone()) {
+    let key = pair_key(chat_id, message_id)
+    if state.image_download_attempted.contains_str(key) {
         return effects
     }
-    if pending_media_count(state.clone()) >= MAX_PENDING_MEDIA {
-        state.image_download_queue = pair_in(state.image_download_queue.clone(), (chat_id.clone(), message_id.clone()), front)
+    if pending_media_count(state) >= MAX_PENDING_MEDIA {
+        state.image_download_queue = pair_in(state.image_download_queue, (chat_id.clone(), message_id.clone()), front)
         return effects
     }
     let more = emit_request(
@@ -1249,16 +1249,16 @@ pub fn enqueue_message_attachment(
     front: bool,
 ) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    let key = pair_key(chat_id.clone(), message_id.clone())
-    if state.attachment_download_attempted.contains_str(key.clone()) {
+    let key = pair_key(chat_id, message_id)
+    if state.attachment_download_attempted.contains_str(key) {
         return effects
     }
-    if message_is_audio(state.clone(), message_id.clone()) {
-        state.audio_download_queue = pair_in(state.audio_download_queue.clone(), (chat_id.clone(), message_id.clone()), true)
+    if message_is_audio(state, message_id) {
+        state.audio_download_queue = pair_in(state.audio_download_queue, (chat_id.clone(), message_id.clone()), true)
         return pump_image_download_queue(mut state)
     }
-    if pending_media_count(state.clone()) >= MAX_PENDING_MEDIA {
-        state.attachment_download_queue = pair_in(state.attachment_download_queue.clone(), (chat_id.clone(), message_id.clone()), front)
+    if pending_media_count(state) >= MAX_PENDING_MEDIA {
+        state.attachment_download_queue = pair_in(state.attachment_download_queue, (chat_id.clone(), message_id.clone()), front)
         return effects
     }
     let more = emit_request(
@@ -1285,7 +1285,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
     // Audios: hasta dos en vuelo, comparten el tope de cuatro con el resto.
     let keep_audio = true
-    while keep_audio && pending_media_count(state.clone()) < MAX_PENDING_MEDIA && pending_audio_downloads(state.clone()) < MAX_PENDING_AUDIO {
+    while keep_audio && pending_media_count(state) < MAX_PENDING_MEDIA && pending_audio_downloads(state) < MAX_PENDING_AUDIO {
         if state.audio_download_queue.len() == 0u64 {
             break
         }
@@ -1293,8 +1293,8 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
         state.audio_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
-        let key = pair_key(chat_id.clone(), message_id.clone())
-        if state.attachment_download_attempted.contains_str(key.clone()) {
+        let key = pair_key(chat_id, message_id)
+        if state.attachment_download_attempted.contains_str(key) {
             continue
         }
         let more = emit_request(
@@ -1307,12 +1307,12 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
                 chat_id: chat_id.clone()
                 message_id: message_id.clone()
             }),
-            effects.clone(),
+            effects,
         )
         effects = more
         let _ = state.attachment_download_attempted.insert(key)
     }
-    while pending_media_count(state.clone()) < MAX_PENDING_MEDIA {
+    while pending_media_count(state) < MAX_PENDING_MEDIA {
         if state.image_download_queue.len() == 0u64 {
             break
         }
@@ -1320,8 +1320,8 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
         state.image_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
-        let key = pair_key(chat_id.clone(), message_id.clone())
-        if state.image_download_attempted.contains_str(key.clone()) {
+        let key = pair_key(chat_id, message_id)
+        if state.image_download_attempted.contains_str(key) {
             continue
         }
         let more = emit_request(
@@ -1334,12 +1334,12 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
                 chat_id: chat_id.clone()
                 message_id: message_id.clone()
             }),
-            effects.clone(),
+            effects,
         )
         effects = more
         let _ = state.image_download_attempted.insert(key)
     }
-    while pending_media_count(state.clone()) < MAX_PENDING_MEDIA {
+    while pending_media_count(state) < MAX_PENDING_MEDIA {
         if state.bot_picture_queue.len() == 0u64 {
             break
         }
@@ -1348,8 +1348,8 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
         let message_id = item.0.clone()
         let url = item.1.clone()
         if state.bot_pictures.lookup_str(url.clone()).is_some()
-            || state.bot_picture_requested.contains_str(url.clone())
-            || state.bot_picture_failures.contains_str(url.clone()) {
+            || state.bot_picture_requested.contains_str(url)
+            || state.bot_picture_failures.contains_str(url) {
             continue
         }
         let more = emit_request(
@@ -1362,12 +1362,12 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
                 message_id: message_id.clone()
                 url: url.clone()
             }),
-            effects.clone(),
+            effects,
         )
         effects = more
         let _ = state.bot_picture_requested.insert(url)
     }
-    while pending_media_count(state.clone()) < MAX_PENDING_MEDIA {
+    while pending_media_count(state) < MAX_PENDING_MEDIA {
         if state.attachment_download_queue.len() == 0u64 {
             break
         }
@@ -1375,8 +1375,8 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
         state.attachment_download_queue.drop_front(1u64)
         let chat_id = item.0.clone()
         let message_id = item.1.clone()
-        let key = pair_key(chat_id.clone(), message_id.clone())
-        if state.attachment_download_attempted.contains_str(key.clone()) {
+        let key = pair_key(chat_id, message_id)
+        if state.attachment_download_attempted.contains_str(key) {
             continue
         }
         let more = emit_request(
@@ -1389,7 +1389,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
                 chat_id: chat_id.clone()
                 message_id: message_id.clone()
             }),
-            effects.clone(),
+            effects,
         )
         effects = more
         let _ = state.attachment_download_attempted.insert(key)
@@ -1399,7 +1399,7 @@ pub fn pump_image_download_queue(mut state: RpcEventsState) -> Vec<RpcEffect> {
 
 /// Pide las fotos de las respuestas de bots que el chat abierto no tenga.
 pub fn queue_bot_pictures(mut state: RpcEventsState, chat_id: str) {
-    let messages = state.store.messages_for(chat_id.clone())
+    let messages = state.store.messages_for(chat_id)
     for i in 0..messages.len() {
         let message = messages[i].clone()
         if message.chat_id != chat_id || message.revoked {
@@ -1410,8 +1410,8 @@ pub fn queue_bot_pictures(mut state: RpcEventsState, chat_id: str) {
                 for j in 0..bot.pictures.len() {
                     let url = bot.pictures[j].url.clone()
                     if state.bot_pictures.lookup_str(url.clone()).is_some()
-                        || state.bot_picture_requested.contains_str(url.clone())
-                        || state.bot_picture_failures.contains_str(url.clone()) {
+                        || state.bot_picture_requested.contains_str(url)
+                        || state.bot_picture_failures.contains_str(url) {
                         continue
                     }
                     state.bot_picture_queue.push((message.id.clone(), url))
@@ -1426,7 +1426,7 @@ pub fn queue_bot_pictures(mut state: RpcEventsState, chat_id: str) {
 /// viejo y con un tope.
 pub fn queue_chat_audios(mut state: RpcEventsState, chat_id: str, limit: u64) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    let messages = state.store.messages_for(chat_id.clone())
+    let messages = state.store.messages_for(chat_id)
     let pending: Vec<(str, str)> = []
     let idx: u64 = messages.len()
     while idx > 0u64 {
@@ -1472,13 +1472,13 @@ pub fn download_status_media(mut state: RpcEventsState) -> Vec<RpcEffect> {
             match message.content.clone() {
                 .Some(.Image(image)) => {
                     if image.local_path.is_empty() {
-                        let more = load_message_image(mut state, message.chat_id.clone(), message.id.clone())
+                        let more = load_message_image(mut state, message.chat_id, message.id)
                         push_contents(mut effects, more)
                     }
                 },
                 .Some(.Attachment(attachment)) => {
-                    if wf.app.attachments.is_video(attachment.clone()) && attachment.local_path.is_empty() {
-                        let more = load_message_attachment(mut state, message.chat_id.clone(), message.id.clone())
+                    if wf.app.attachments.is_video(attachment) && attachment.local_path.is_empty() {
+                        let more = load_message_attachment(mut state, message.chat_id, message.id)
                         push_contents(mut effects, more)
                     }
                 },
@@ -1493,24 +1493,24 @@ pub fn download_status_media(mut state: RpcEventsState) -> Vec<RpcEffect> {
 pub fn auto_download_message_media(mut state: RpcEventsState, message: wf.protocol.Message) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
     if !state.sync_complete
-        || is_status_message(state.clone(), message.id.clone())
-        || is_status_chat_id(state.clone(), message.chat_id.clone()) {
+        || is_status_message(state, message.id)
+        || is_status_chat_id(state, message.chat_id) {
         return effects
     }
     match message.content.clone() {
         .Some(.Bot(_)) => {
-            queue_bot_pictures(mut state, message.chat_id.clone())
+            queue_bot_pictures(mut state, message.chat_id)
             return pump_image_download_queue(mut state)
         },
         _ => ()
     }
     let max_bytes: u64 = state.settings.auto_download_max_mb.to_u64() * 1024u64 * 1024u64
-    match auto_download_target(message.clone(), max_bytes) {
+    match auto_download_target(message, max_bytes) {
         .Image => {
             match message.content.clone() {
                 .Some(.Image(image)) => {
                     if wf.app.helpers.image_needs_download(image) {
-                        return enqueue_message_image(mut state, message.chat_id.clone(), message.id.clone(), false)
+                        return enqueue_message_image(mut state, message.chat_id, message.id, false)
                     }
                 },
                 _ => ()
@@ -1521,7 +1521,7 @@ pub fn auto_download_message_media(mut state: RpcEventsState, message: wf.protoc
                 .Some(.Attachment(attachment)) => {
                     // media_exists depende de Fs; se aproxima por local_path.
                     if attachment.local_path.is_empty() {
-                        return enqueue_message_attachment(mut state, message.chat_id.clone(), message.id.clone(), false)
+                        return enqueue_message_attachment(mut state, message.chat_id, message.id, false)
                     }
                 },
                 _ => ()
@@ -1536,8 +1536,8 @@ pub fn auto_download_message_media(mut state: RpcEventsState, message: wf.protoc
 pub fn load_participant_avatar(mut state: RpcEventsState, participant_id: str) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
     if participant_id.is_empty()
-        || state.participant_avatar_attempted.contains_str(participant_id.clone())
-        || pending_media_count(state.clone()) >= MAX_PENDING_MEDIA {
+        || state.participant_avatar_attempted.contains_str(participant_id)
+        || pending_media_count(state) >= MAX_PENDING_MEDIA {
         return effects
     }
     let _ = state.participant_avatar_attempted.insert(participant_id.clone())
@@ -1604,7 +1604,7 @@ pub fn mark_read_effects(mut state: RpcEventsState) -> Vec<RpcEffect> {
 /// Pide la reparacion de reacciones recientes si la cuenta esta conectada.
 pub fn repair_recent_reactions(mut state: RpcEventsState, chat_id: str) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    if !is_connected(state.clone()) || state.nav.reaction_repair_attempted.contains_str(chat_id.clone()) {
+    if !is_connected(state) || state.nav.reaction_repair_attempted.contains_str(chat_id) {
         return effects
     }
     let _ = state.nav.reaction_repair_attempted.insert(chat_id.clone())
@@ -1621,7 +1621,7 @@ pub fn repair_recent_reactions(mut state: RpcEventsState, chat_id: str) -> Vec<R
 /// Arma el reintento de la reparacion de reacciones (601 s).
 pub fn schedule_reaction_repair_retry(mut state: RpcEventsState, chat_id: str) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    state.nav.reaction_repair_retry_at = Option<i64>.Some(now_ms(state.clone()) + REACTION_REPAIR_RETRY_MS)
+    state.nav.reaction_repair_retry_at = Option<i64>.Some(now_ms(state) + REACTION_REPAIR_RETRY_MS)
     effects.push(RpcEffect.ScheduleReactionRepairRetry {
         chat_id: chat_id.clone()
         delay_ms: REACTION_REPAIR_RETRY_MS
@@ -1632,15 +1632,15 @@ pub fn schedule_reaction_repair_retry(mut state: RpcEventsState, chat_id: str) -
 /// El timer de reparacion vencio: suelta el intento y reintenta si sigue abierto.
 pub fn fire_reaction_repair_retry(mut state: RpcEventsState, chat_id: str) -> Vec<RpcEffect> {
     let _ = state.nav.reaction_repair_attempted.remove(chat_id.clone())
-    if selected_is(state.clone(), chat_id.clone()) {
+    if selected_is(state, chat_id) {
         return repair_recent_reactions(mut state, chat_id)
     }
     []
 }
 
 pub fn apply_chat_cleared(mut state: RpcEventsState, chat_id: str, chat: Option<wf.protocol.Chat>) {
-    let was_selected = selected_is(state.clone(), chat_id.clone())
-    wf.app.navigation.apply_chat_cleared(mut state.nav, mut state.store, chat_id.clone(), chat)
+    let was_selected = selected_is(state, chat_id)
+    wf.app.navigation.apply_chat_cleared(mut state.nav, mut state.store, chat_id, chat)
     if was_selected {
         state.image_viewer = Option<ImageViewerRef>.None
         state.nav.image_viewer_open = false
@@ -1651,11 +1651,11 @@ pub fn apply_chat_cleared(mut state: RpcEventsState, chat_id: str, chat: Option<
 
 pub fn apply_chat_deleted_effects(mut state: RpcEventsState, chat_id: str) -> Vec<RpcEffect> {
     let actions: Vec<wf.app.navigation.NavigationAction> = []
-    let was_selected = selected_is(state.clone(), chat_id.clone())
+    let was_selected = selected_is(state, chat_id)
     drafts_sync_to_nav(mut state)
-    wf.app.navigation.apply_chat_deleted(mut state.nav, mut state.store, chat_id.clone(), mut actions)
+    wf.app.navigation.apply_chat_deleted(mut state.nav, mut state.store, chat_id, mut actions)
     drafts_sync_from_nav(mut state)
-    wf.app.composer.remove_chat_draft(mut state.composer, chat_id.clone())
+    wf.app.composer.remove_chat_draft(mut state.composer, chat_id)
     drafts_sync_to_nav(mut state)
     state.nav.drafts_dirty = true
     if was_selected {
@@ -1678,7 +1678,7 @@ pub fn flush_pending_chat_sync_effects(mut state: RpcEventsState) -> Vec<RpcEffe
     state.pending_chat_sync = Option<PendingChatSync>.None
     state.nav.pending_chat_sync_ts = Option<i64>.None
     let chat_id = pending.chat_id.clone()
-    if !selected_is(state.clone(), chat_id.clone()) {
+    if !selected_is(state, chat_id) {
         return effects
     }
     for i in 0..state.nav.pending.len() {
@@ -1701,7 +1701,7 @@ pub fn flush_pending_chat_sync_effects(mut state: RpcEventsState) -> Vec<RpcEffe
             _ => ()
         }
     }
-    let messages = state.store.messages_for(chat_id.clone())
+    let messages = state.store.messages_for(chat_id)
     if messages.len() == 0u64 {
         return load_selected_chat_effects(mut state, chat_id)
     }
@@ -1817,7 +1817,7 @@ pub fn begin_pairing_effects(mut state: RpcEventsState) -> Vec<RpcEffect> {
 
 pub fn request_pairing_effects(mut state: RpcEventsState) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    if has_pending_request(state.clone(), wf.app.rpc.PendingRequest.Pairing) {
+    if has_pending_request(state, wf.app.rpc.PendingRequest.Pairing) {
         return effects
     }
     return emit_request(
@@ -1868,7 +1868,7 @@ pub fn fire_auth_probe_effects(mut state: RpcEventsState) -> Vec<RpcEffect> {
         || state.nav.screen is .Fatal {
         return effects
     }
-    if has_pending_request(state.clone(), wf.app.rpc.PendingRequest.Auth) {
+    if has_pending_request(state, wf.app.rpc.PendingRequest.Auth) {
         return effects
     }
     emit_request(
@@ -1894,10 +1894,10 @@ priv fn send_reaction_from_composer(
     let effects: Vec<RpcEffect> = []
     let actions = wf.app.composer.send_reaction_request(
         mut state.composer,
-        chat_id.clone(),
-        message_id.clone(),
-        emoji.clone(),
-        client_reaction_id.clone(),
+        chat_id,
+        message_id,
+        emoji,
+        client_reaction_id,
         attempt,
     )
     for i in 0..actions.len() {
@@ -1910,7 +1910,7 @@ priv fn send_reaction_from_composer(
                     client_reaction_id: pending.client_reaction_id.clone()
                     attempt: pending.attempt
                 }
-                wf.app.navigation.push_pending(mut state.nav, pr.clone())
+                wf.app.navigation.push_pending(mut state.nav, pr)
                 effects.push(RpcEffect.Request {
                     pending: pr
                     request: wf.protocol.RpcRequest_Request.SendReaction(request)
@@ -1931,7 +1931,7 @@ pub fn fire_reaction_retry(
     client_reaction_id: str,
     attempt: u8,
 ) -> Vec<RpcEffect> {
-    if !wf.app.composer.reaction_intent_is_current(state.composer.clone(), chat_id.clone(), message_id.clone(), client_reaction_id.clone()) {
+    if !wf.app.composer.reaction_intent_is_current(state.composer, chat_id, message_id, client_reaction_id) {
         return []
     }
     send_reaction_from_composer(mut state, chat_id, message_id, emoji, client_reaction_id, attempt)
@@ -1946,8 +1946,8 @@ pub fn react_to_viewed_image_effects(mut state: RpcEventsState, emoji: str) -> V
     let client_reaction_id = wf.app.composer.new_client_id(mut state.composer)
     let effects = send_reaction_from_composer(
         mut state,
-        viewer.chat_id.clone(),
-        viewer.message_id.clone(),
+        viewer.chat_id,
+        viewer.message_id,
         emoji,
         client_reaction_id,
         0u8,
@@ -1959,7 +1959,7 @@ pub fn react_to_viewed_image_effects(mut state: RpcEventsState, emoji: str) -> V
 /// Un Zap enviado llega al hilo: se cierra el modal y suena el envio.
 pub fn finish_zap_sent_effects(mut state: RpcEventsState, message: wf.protocol.Message) -> Vec<RpcEffect> {
     let effects: Vec<RpcEffect> = []
-    let selected = selected_is(state.clone(), message.chat_id.clone())
+    let selected = selected_is(state, message.chat_id)
     let chat_id = message.chat_id.clone()
     let message_id = message.id.clone()
     state.store.upsert_message(message)
@@ -2141,21 +2141,21 @@ priv fn nav_to_composer_drafts(source: Map<str, wf.app.navigation.ChatDraft>) ->
 }
 
 priv fn drafts_sync_to_nav(mut state: RpcEventsState) {
-    state.nav.chat_drafts = composer_to_nav_drafts(state.composer.chat_drafts.clone())
+    state.nav.chat_drafts = composer_to_nav_drafts(state.composer.chat_drafts)
     if state.composer.drafts_dirty {
         state.nav.drafts_dirty = true
     }
 }
 
 priv fn drafts_sync_from_nav(mut state: RpcEventsState) {
-    state.composer.chat_drafts = nav_to_composer_drafts(state.nav.chat_drafts.clone())
+    state.composer.chat_drafts = nav_to_composer_drafts(state.nav.chat_drafts)
     if state.nav.drafts_dirty {
         state.composer.drafts_dirty = true
     }
 }
 
 priv fn pending_same(a: wf.app.rpc.PendingRequest, b: wf.app.rpc.PendingRequest) -> bool {
-    if wf.app.navigation.pending_matches(a.clone(), b.clone()) {
+    if wf.app.navigation.pending_matches(a, b) {
         return true
     }
     match (a, b) {
@@ -2220,7 +2220,7 @@ priv fn remove_pending_request(mut state: RpcEventsState, pending: wf.app.rpc.Pe
     let removed = false
     for i in 0..state.nav.pending.len() {
         let item = state.nav.pending[i].clone()
-        if !removed && pending_same(item.clone(), pending) {
+        if !removed && pending_same(item, pending) {
             removed = true
         } else {
             kept.push(item)
@@ -2297,7 +2297,7 @@ pub fn handle_response(
     response: wf.protocol.RpcResponse,
     window_active: bool,
 ) -> Vec<RpcEffect> {
-    let _ = remove_pending_request(mut state, pending.clone())
+    let _ = remove_pending_request(mut state, pending)
     let effects: Vec<RpcEffect> = []
     let result = match response.result.clone() {
         .Some(value) => value,
@@ -2314,8 +2314,8 @@ pub fn handle_response(
         .SendText { chat_id, draft_text, draft_id, .. } => wf.app.agents_panel.AgentsPanel.take_send(
             mut state.agents_panel,
             draft_id,
-            chat_id.clone(),
-            draft_text.clone(),
+            chat_id,
+            draft_text,
         ),
         _ => Option<wf.app.agents_panel.PendingSend>.None
     }
@@ -2521,7 +2521,7 @@ priv fn handle_response_error(
                         emoji: emoji.clone()
                         client_reaction_id: client_reaction_id.clone()
                         attempt: retry.attempt
-                        delay_ms: duration_ms(retry.delay.clone())
+                        delay_ms: duration_ms(retry.delay)
                     })
                     return out
                 },
@@ -2577,7 +2577,7 @@ priv fn handle_response_error(
                         key: chat_id.clone()
                         chat_id: chat_id.clone()
                         participant_id: ""
-                        delay_ms: duration_ms(retry.delay.clone())
+                        delay_ms: duration_ms(retry.delay)
                     })
                 },
                 .None => ()
@@ -2600,7 +2600,7 @@ priv fn handle_response_error(
                         key: retry_key.clone()
                         chat_id: ""
                         participant_id: participant_id.clone()
-                        delay_ms: duration_ms(retry.delay.clone())
+                        delay_ms: duration_ms(retry.delay)
                     })
                 },
                 .None => ()
@@ -2621,7 +2621,7 @@ priv fn handle_response_error(
     }
     match pending.clone() {
         .MessageImage { chat_id, message_id } => {
-            let sticker = match message_in_store(state.clone(), message_id.clone()) {
+            let sticker = match message_in_store(state.clone(), message_id) {
                 .Some(message) => match message.content.clone() {
                     .Some(.Image(image)) => image.sticker,
                     _ => false
@@ -2637,7 +2637,7 @@ priv fn handle_response_error(
             } else {
                 state.catalog.t(TEXT_PHOTO_UNAVAILABLE)
             }
-            let image_key = pair_key(chat_id.clone(), message_id.clone())
+            let image_key = pair_key(chat_id, message_id)
             let _ = state.image_failures.insert(image_key.clone(), label.clone())
             match state.pending_image_saves.remove(image_key.clone()) {
                 .Some(pending_save) => out.push(RpcEffect.FinishImageSave {
@@ -2655,7 +2655,7 @@ priv fn handle_response_error(
     }
     match pending.clone() {
         .MessageSound { chat_id, message_id } => {
-            let key = wf.app.composer.pair_key(chat_id.clone(), message_id.clone())
+            let key = wf.app.composer.pair_key(chat_id, message_id)
             let _ = state.composer.sticker_sound_wanted.remove(key.clone())
             let text = if error.retryable {
                 state.catalog.t(TEXT_SOUND_DOWNLOAD_FAILED)
@@ -2669,7 +2669,7 @@ priv fn handle_response_error(
     }
     match pending.clone() {
         .MarkRead { chat_id, previous_unread } => {
-            if !selected_is(state.clone(), chat_id.clone()) {
+            if !selected_is(state.clone(), chat_id) {
                 state.store.restore_unread(chat_id.clone(), previous_unread)
                 state.nav.last_mark_read_id = Option<str>.None
             } else if error.retryable {
@@ -2727,7 +2727,7 @@ priv fn handle_response_error(
     }
     match pending.clone() {
         .DeleteMessage { chat_id, message_id } => {
-            let key = pair_key(chat_id.clone(), message_id.clone())
+            let key = pair_key(chat_id, message_id)
             match state.nav.pending_message_deletes.remove(key.clone()) {
                 .Some(previous) => state.store.upsert_message(previous),
                 .None => ()
@@ -2832,7 +2832,7 @@ priv fn handle_response_error(
     }
     match pending.clone() {
         .MessageAttachment { chat_id, message_id } => {
-            let key = pair_key(chat_id.clone(), message_id.clone())
+            let key = pair_key(chat_id, message_id)
             state.attachment_open_requested = Option<str>.None
             let save_matches = match state.attachment_save_requested.clone() {
                 .Some(saved) => saved == key.clone(),
@@ -3052,9 +3052,9 @@ priv fn handle_response_success(
             out.push(RpcEffect.Redraw)
         },
         (.MessageImage { chat_id, message_id }, .GetMessageImage(image)) if image.chat_id == chat_id && image.message_id == message_id => {
-            let key = pair_key(chat_id.clone(), message_id.clone())
+            let key = pair_key(chat_id, message_id)
             if image.image_path.is_empty() {
-                let sticker = match message_in_store(state.clone(), message_id.clone()) {
+                let sticker = match message_in_store(state.clone(), message_id) {
                     .Some(message) => match message.content.clone() {
                         .Some(.Image(content)) => content.sticker,
                         _ => false
@@ -3096,7 +3096,7 @@ priv fn handle_response_success(
                             out.push(RpcEffect.CopyImageForBatch {
                                 key: key.clone()
                                 source: source.clone()
-                                suggested_name: with_source_extension(pending_save.suggested_name.clone(), source.clone())
+                                suggested_name: with_source_extension(pending_save.suggested_name, source)
                                 directory: pending_save.directory.clone()
                                 batch_id: pending_save.batch_id
                             })
@@ -3228,7 +3228,7 @@ priv fn handle_response_success(
             }
         },
         (.MessageAttachment { chat_id, message_id }, .GetMessageAttachment(response)) if response.chat_id == chat_id && response.message_id == message_id => {
-            let key = pair_key(chat_id.clone(), message_id.clone())
+            let key = pair_key(chat_id, message_id)
             if response.local_path.is_empty() {
                 state.attachment_open_requested = Option<str>.None
                 state.attachment_save_requested = Option<str>.None
@@ -3286,7 +3286,7 @@ priv fn handle_response_success(
                 }
                 if open_matches {
                     state.attachment_open_requested = Option<str>.None
-                    let voice = match message_in_store(state.clone(), message_id.clone()) {
+                    let voice = match message_in_store(state.clone(), message_id) {
                         .Some(message) => match message.content.clone() {
                             .Some(.Attachment(attachment)) => attachment.voice_note,
                             _ => false
@@ -3320,7 +3320,7 @@ priv fn handle_response_success(
             }
         },
         (.MessageSound { chat_id, message_id }, .GetMessageSound(response)) if response.chat_id == chat_id && response.message_id == message_id => {
-            let key = wf.app.composer.pair_key(chat_id.clone(), message_id.clone())
+            let key = wf.app.composer.pair_key(chat_id, message_id)
             if response.local_path.is_empty() {
                 let _ = state.composer.sticker_sound_wanted.remove(key.clone())
                 state.nav.toast_error = Option<str>.Some(state.catalog.t(TEXT_STICKER_NO_SOUND))
@@ -3464,7 +3464,7 @@ priv fn handle_response_success(
         (.CallPlace, .CallPlace(response)) => {
             match state.call.clone() {
                 .Some(call) => {
-                    state.call = Option<CallState>.Some(wf.app.rpc_events.CallState.placed(call, response.call_id.clone()))
+                    state.call = Option<CallState>.Some(wf.app.rpc_events.CallState.placed(call, response.call_id))
                 },
                 .None => {
                     out = emit_request(
@@ -3503,7 +3503,7 @@ priv fn handle_response_success(
                     state.store.upsert_chat(chat)
                     state.composer.store = state.store.clone()
                     state.overlays.create_group = Option<wf.app.overlays.CreateGroupState>.None
-                    let more = open_chat_effects(mut state, chat_id.clone())
+                    let more = open_chat_effects(mut state, chat_id)
                     push_contents(mut out, more)
                 },
                 .None => {
@@ -3568,12 +3568,12 @@ priv fn handle_response_success(
 
 priv fn file_base(path: str) -> str {
     let slash_a: u64 = try {
-        std.text.rfind(path.clone(), "/")?
+        std.text.rfind(path, "/")?
     } catch {
         std.NotFound { .. } => 0u64
     }
     let slash_b: u64 = try {
-        std.text.rfind(path.clone(), "\\")?
+        std.text.rfind(path, "\\")?
     } catch {
         std.NotFound { .. } => 0u64
     }
@@ -3587,7 +3587,7 @@ priv fn file_base(path: str) -> str {
 priv fn source_extension(source: str) -> Option<str> {
     let base = file_base(source)
     let dot: u64 = try {
-        std.text.rfind(base.clone(), ".")?
+        std.text.rfind(base, ".")?
     } catch {
         std.NotFound { .. } => return Option<str>.None
     }
@@ -3609,7 +3609,7 @@ priv fn with_source_extension(name: str, source: str) -> str {
     }
     let base = file_base(name)
     let dot: u64 = try {
-        std.text.rfind(base.clone(), ".")?
+        std.text.rfind(base, ".")?
     } catch {
         std.NotFound { .. } => base.len
     }
@@ -3629,16 +3629,16 @@ priv fn handle_message_upserted(
     effects: Vec<RpcEffect>,
 ) -> Vec<RpcEffect> {
     let out = effects.clone()
-    let is_new = message_in_store(state.clone(), message.id.clone()).is_none()
-    let notify_effects = notify_message(mut state, message.clone(), is_new, window_active)
+    let is_new = message_in_store(state, message.id).is_none()
+    let notify_effects = notify_message(mut state, message, is_new, window_active)
     let notified = effects_have_notify(notify_effects.clone())
     push_contents(mut out, notify_effects)
     if !notified {
-        let more = play_received_sound(mut state, message.clone(), is_new)
+        let more = play_received_sound(mut state, message, is_new)
         push_contents(mut out, more)
     }
     if is_new {
-        let more = auto_download_message_media(mut state, message.clone())
+        let more = auto_download_message_media(mut state, message)
         push_contents(mut out, more)
     }
     let from_me = message.from_me
@@ -3656,7 +3656,7 @@ priv fn handle_message_upserted(
             .None => ()
         }
     }
-    let is_open_chat = selected_is(state.clone(), message.chat_id.clone())
+    let is_open_chat = selected_is(state, message.chat_id)
     match state.pending_chat_sync.clone() {
         .Some(pending) => {
             if pending.chat_id == message.chat_id && message.timestamp_ms >= pending.timestamp_ms {
@@ -3670,7 +3670,7 @@ priv fn handle_message_upserted(
         state.nav.newer_activity = true
     } else {
         composer_sync_from_store(mut state)
-        let preserved = wf.app.composer.preserve_pending_poll_intent(state.composer.clone(), message.clone())
+        let preserved = wf.app.composer.preserve_pending_poll_intent(state.composer, message)
         state.store.upsert_message(preserved)
         state.composer.store = state.store.clone()
         wf.app.composer.refresh_reaction_details(mut state.composer)
@@ -3698,7 +3698,7 @@ priv fn handle_connection_changed(
     state.connection_detail = ""
     match next {
         .LoggedOut => {
-            if logout_pending(state.clone()) {
+            if logout_pending(state) {
                 state.connection_detail = state.catalog.t(TEXT_LOGGED_OUT_CLEARING)
             } else {
                 let more = begin_pairing_effects(mut state)
@@ -3709,7 +3709,7 @@ priv fn handle_connection_changed(
             let queued = state.composer.offline_outbox.clone()
             for i in 0..queued.len() {
                 let item = queued[i].clone()
-                let encoded = wf.app.text.encode_mentions(item.text.clone(), item.mentions.clone())
+                let encoded = wf.app.text.encode_mentions(item.text, item.mentions.clone())
                 let wire_text = encoded.0.clone()
                 let mentioned_jids = encoded.1.clone()
                 let pairs: Vec<(str, str)> = []
@@ -3724,9 +3724,9 @@ priv fn handle_connection_changed(
                 let request = wf.protocol.SendTextRequest {
                     client_message_id: client_message_id
                     chat_id: item.chat_id.clone()
-                    text: wire_text.clone()
+                    text: wire_text
                     reply_to_message_id: reply_id
-                    mentioned_jids: mentioned_jids.clone()
+                    mentioned_jids: mentioned_jids
                     reply_to_chat_id: item.reply_to_chat_id.clone()
                 }
                 let pending = wf.app.rpc.PendingRequest.SendText {
@@ -3741,7 +3741,7 @@ priv fn handle_connection_changed(
             state.composer.offline_outbox = []
             let screen_needs_auth = (state.nav.screen is .Pairing) || (state.nav.screen is .Starting)
             if (screen_needs_auth || !state.account_ready)
-                && !has_pending_request(state.clone(), wf.app.rpc.PendingRequest.Auth) {
+                && !has_pending_request(state, wf.app.rpc.PendingRequest.Auth) {
                 out = emit_request(
                     mut state,
                     wf.app.rpc.PendingRequest.Auth,
@@ -3751,7 +3751,7 @@ priv fn handle_connection_changed(
             }
             match state.store.selected_chat_id.clone() {
                 .Some(chat_id) => {
-                    let more = repair_recent_reactions(mut state, chat_id.clone())
+                    let more = repair_recent_reactions(mut state, chat_id)
                     push_contents(mut out, more)
                 },
                 .None => ()
@@ -3847,10 +3847,10 @@ pub fn handle_event(
         .ChatUpserted(upsert) => {
             match upsert.chat.clone() {
                 .Some(chat) => {
-                    if !chat_is_status(state.clone(), chat.clone()) {
-                        if selected_is(state.clone(), chat.id.clone()) && chat.last_message_timestamp_ms > 0i64 {
-                            let latest_loaded = last_message_timestamp(state.clone(), chat.id.clone())
-                            let empty_thread = state.store.messages_for(chat.id.clone()).len() == 0u64
+                    if !chat_is_status(state.clone(), chat) {
+                        if selected_is(state.clone(), chat.id) && chat.last_message_timestamp_ms > 0i64 {
+                            let latest_loaded = last_message_timestamp(state.clone(), chat.id)
+                            let empty_thread = state.store.messages_for(chat.id).len() == 0u64
                             if empty_thread || chat.last_message_timestamp_ms > latest_loaded {
                                 state.pending_chat_sync = Option<PendingChatSync>.Some(PendingChatSync {
                                     chat_id: chat.id.clone()
@@ -3874,14 +3874,14 @@ pub fn handle_event(
         .ChatMerged(merge) => {
             let old_id = merge.old_chat_id.clone()
             let new_id = merge.new_chat_id.clone()
-            let old_was_selected = selected_is(state.clone(), old_id.clone())
+            let old_was_selected = selected_is(state.clone(), old_id)
             let selected = state.store.merge_chat_id(old_id.clone(), new_id.clone())
             state.composer.store = state.store.clone()
-            state.nav.recent_chat_ids = remap_recent_chat_ids(state.nav.recent_chat_ids.clone(), old_id.clone(), new_id.clone())
+            state.nav.recent_chat_ids = remap_recent_chat_ids(state.nav.recent_chat_ids.clone(), old_id, new_id)
             match state.nav.chat_switcher.clone() {
                 .Some(switcher) => {
                     let updated = switcher.clone()
-                    updated.chat_ids = remap_recent_chat_ids(updated.chat_ids.clone(), old_id.clone(), new_id.clone())
+                    updated.chat_ids = remap_recent_chat_ids(updated.chat_ids, old_id, new_id)
                     let count = updated.chat_ids.len()
                     if count == 0u64 {
                         updated.highlighted = 0u64
@@ -3969,7 +3969,7 @@ pub fn handle_event(
             }
         },
         .RecentReactionsRepaired(repair) => {
-            if selected_is(state.clone(), repair.chat_id.clone()) {
+            if selected_is(state.clone(), repair.chat_id) {
                 let more = refresh_latest_effects(mut state)
                 push_contents(mut effects, more)
             }
@@ -3980,7 +3980,7 @@ pub fn handle_event(
             }
         },
         .PinnedMessagesChanged(changed) => {
-            if selected_is(state.clone(), changed.chat_id.clone()) {
+            if selected_is(state.clone(), changed.chat_id) {
                 let more = load_pinned_messages_effects(mut state, changed.chat_id.clone())
                 push_contents(mut effects, more)
             }

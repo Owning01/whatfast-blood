@@ -241,7 +241,7 @@ pub fn status_message(
 
 /// La linea debajo del encabezado "Status" de una cita a un estado.
 pub fn status_preview(message: wf.protocol.Message, catalog: wf.i18n.Catalog) -> str {
-    let generic = wf.app.helpers.message_preview(message.clone(), catalog.clone())
+    let generic = wf.app.helpers.message_preview(message, catalog)
     if generic != catalog.t("Media message") {
         return generic
     }
@@ -280,7 +280,7 @@ pub fn photo_albums(
     let count = messages.len()
     while index < count {
         let first = messages[index].clone()
-        if wf.app.zaps.zap_is_active_visual(first.clone(), now_ms) {
+        if wf.app.zaps.zap_is_active_visual(first, now_ms) {
             let from_me = first.from_me
             let sender_id = first.sender_id.clone()
             let run: Vec<u64> = []
@@ -288,10 +288,10 @@ pub fn photo_albums(
             let cursor = index + 1u64
             while cursor < count {
                 let candidate = messages[cursor].clone()
-                if !wf.app.zaps.zap_is_active_visual(candidate.clone(), now_ms)
+                if !wf.app.zaps.zap_is_active_visual(candidate, now_ms)
                     || candidate.from_me != from_me
                     || (!from_me && candidate.sender_id != sender_id)
-                    || starts_a_day(messages.clone(), cursor, tz_offset_min)
+                    || starts_a_day(messages, cursor, tz_offset_min)
                 {
                     break
                 }
@@ -307,9 +307,9 @@ pub fn photo_albums(
             index += run_len
             continue
         }
-        if !is_album_photo(first.clone()) {
-            if is_album_placeholder(first.clone())
-                && album_placeholder_has_children(messages.clone(), index)
+        if !is_album_photo(first) {
+            if is_album_placeholder(first)
+                && album_placeholder_has_children(messages, index)
             {
                 index += 1u64
                 continue
@@ -320,11 +320,11 @@ pub fn photo_albums(
         }
         let run: Vec<u64> = []
         run.push(index)
-        let caption = album_caption(first.clone())
+        let caption = album_caption(first)
         let cursor = index + 1u64
         while cursor < count
             && is_album_photo(messages[cursor].clone())
-            && album_continues(messages.clone(), run[run.len() - 1u64], cursor, tz_offset_min)
+            && album_continues(messages, run[run.len() - 1u64], cursor, tz_offset_min)
             && messages[cursor].reply_to_message_id.is_empty()
         {
             let candidate = album_caption(messages[cursor].clone())
@@ -357,9 +357,9 @@ pub fn display_index_for_message(
     now_ms: i64,
     tz_offset_min: i32,
 ) -> Option<u64> {
-    let rows = photo_albums(messages.clone(), now_ms, tz_offset_min)
+    let rows = photo_albums(messages, now_ms, tz_offset_min)
     for i in 0..rows.len() {
-        if rows[i].clone().matches_id(messages.clone(), message_id.clone()) {
+        if rows[i].clone().matches_id(messages, message_id) {
             return Option<u64>.Some(i)
         }
     }
@@ -373,11 +373,11 @@ pub fn album_ids_for_message(
     now_ms: i64,
     tz_offset_min: i32,
 ) -> Vec<str> {
-    let rows = photo_albums(messages.clone(), now_ms, tz_offset_min)
+    let rows = photo_albums(messages, now_ms, tz_offset_min)
     let ids: Vec<str> = []
     for i in 0..rows.len() {
         let row = rows[i].clone()
-        if !row.clone().matches_id(messages.clone(), message_id.clone()) {
+        if !row.matches_id(messages, message_id) {
             continue
         }
         match row {
@@ -386,8 +386,8 @@ pub fn album_ids_for_message(
                     ids.push(messages[index].id.clone())
                 }
             },
-            .PhotoAlbum { indices } => push_row_ids(mut ids, indices, messages.clone()),
-            .ZapPile { indices } => push_row_ids(mut ids, indices, messages.clone()),
+            .PhotoAlbum { indices } => push_row_ids(mut ids, indices, messages),
+            .ZapPile { indices } => push_row_ids(mut ids, indices, messages),
         }
         return ids
     }
@@ -436,7 +436,7 @@ pub fn album_reactions(
             continue
         }
         let message = messages[index].clone()
-        let counts = wf.app.message_view.reaction_counts(message.clone())
+        let counts = wf.app.message_view.reaction_counts(message)
         for j in 0..counts.len() {
             let count = counts[j].clone()
             let found: Option<u64> = Option<u64>.None
@@ -521,12 +521,12 @@ pub fn viewer_item(
     }
     match message.content.clone() {
         .Some(.Image(image)) => {
-            let path = wf.app.album.album_viewer_image_path(image.clone(), exists)
+            let path = wf.app.album.album_viewer_image_path(image, exists)
             if path.is_empty() {
                 return Option<wf.app.viewers.ViewerItem>.None
             }
             Option<wf.app.viewers.ViewerItem>.Some(
-                viewer_item_from(message.clone(), image.clone(), path),
+                viewer_item_from(message, image, path),
             )
         },
         _ => Option<wf.app.viewers.ViewerItem>.None,
@@ -540,12 +540,12 @@ pub fn viewer_item_fs(message: wf.protocol.Message) -> Option<wf.app.viewers.Vie
     }
     match message.content.clone() {
         .Some(.Image(image)) => {
-            let path = wf.app.album.album_viewer_image_path_fs(image.clone())
+            let path = wf.app.album.album_viewer_image_path_fs(image)
             if path.is_empty() {
                 return Option<wf.app.viewers.ViewerItem>.None
             }
             Option<wf.app.viewers.ViewerItem>.Some(
-                viewer_item_from(message.clone(), image.clone(), path),
+                viewer_item_from(message, image, path),
             )
         },
         _ => Option<wf.app.viewers.ViewerItem>.None,
@@ -657,9 +657,9 @@ pub fn chat_preview(preview: str, catalog: wf.i18n.Catalog) -> str {
 
 /// La linea debajo del titulo de una conversacion.
 pub fn chat_subtitle(chat: wf.protocol.Chat, catalog: wf.i18n.Catalog) -> str {
-    let number = wf.core.phone.format(chat.phone_number.clone())
+    let number = wf.core.phone.format(chat.phone_number)
     let preview = if !chat.last_message_preview.is_empty() {
-        chat_preview(chat.last_message_preview.clone(), catalog.clone())
+        chat_preview(chat.last_message_preview, catalog)
     } else if !number.is_empty() && number != chat.title {
         number.clone()
     } else {
@@ -826,7 +826,7 @@ pub fn resolve_mention(
     participants: Option<Vec<wf.protocol.ChatParticipant>>,
     chats: Vec<wf.protocol.Chat>,
 ) -> Option<MentionParts> {
-    let at_offset = match find_opt(token.clone(), "@") {
+    let at_offset = match find_opt(token, "@") {
         Option.Some(value) => value,
         Option.None => return Option<MentionParts>.None,
     }
@@ -838,7 +838,7 @@ pub fn resolve_mention(
     let id_len: u64 = 0u64
     let cursor: u64 = 0u64
     while cursor < rest.len() {
-        let decoded = std.text.decode_char(rest.clone(), cursor)
+        let decoded = std.text.decode_char(rest, cursor)
         let ch = decoded.c
         if !std.text.is_alphanumeric(ch) && ch != '-' && ch != '_' {
             break
@@ -857,11 +857,11 @@ pub fn resolve_mention(
             let found: Option<str> = Option<str>.None
             for i in 0..members.len() {
                 let p = members[i].clone()
-                let p_id = jid_user(p.participant_id.clone())
-                let phone = clean_phone(p.phone_number.clone())
+                let p_id = jid_user(p.participant_id)
+                let phone = clean_phone(p.phone_number)
                 let id_matches = !p_id.is_empty() && p_id == candidate_id
                 let phone_matches = !phone.is_empty()
-                    && (phone == candidate_id || candidate_id.ends_with(phone.clone()))
+                    && (phone == candidate_id || candidate_id.ends_with(phone))
                 if id_matches || phone_matches {
                     let name = p.display_name.trim().clone()
                     if !name.is_empty() {
@@ -885,7 +885,7 @@ pub fn resolve_mention(
             let found: Option<str> = Option<str>.None
             for i in 0..chats.len() {
                 let c = chats[i].clone()
-                let c_id = jid_user(c.id.clone())
+                let c_id = jid_user(c.id)
                 if !c_id.is_empty() && c_id == candidate_id && !c.title.trim().is_empty() {
                     found = Option<str>.Some(c.title.trim().clone())
                     break
@@ -899,7 +899,7 @@ pub fn resolve_mention(
         Option.Some(name) => Option<MentionParts>.Some(MentionParts {
             prefix: prefix.clone()
             name: name.clone()
-            suffix: suffix.clone()
+            suffix: suffix
         }),
         Option.None => Option<MentionParts>.None,
     }
@@ -919,7 +919,7 @@ pub fn message_html_with_mentions(
         html.push("<div><pre>")
         if line.trim().is_empty() {
             html.push("&#8203;")
-            html.push(escape_html(line.clone()))
+            html.push(escape_html(line))
         } else {
             let tokens = line.split(" ")
             for token_index in 0..tokens.len() {
@@ -927,30 +927,30 @@ pub fn message_html_with_mentions(
                     html.push(" ")
                 }
                 let token = tokens[token_index].clone()
-                match wf.app.text.split_url_token(token.clone()) {
+                match wf.app.text.split_url_token(token) {
                     Option.Some(parts) => {
-                        html.push(escape_html(parts.0.clone()))
+                        html.push(escape_html(parts.0))
                         html.push("<a href=\"")
-                        html.push(escape_html(parts.1.clone()))
+                        html.push(escape_html(parts.1))
                         html.push("\">")
-                        html.push(escape_html(parts.1.clone()))
+                        html.push(escape_html(parts.1))
                         html.push("</a>")
-                        html.push(escape_html(parts.2.clone()))
+                        html.push(escape_html(parts.2))
                     },
                     Option.None => match resolve_mention(
-                        token.clone(),
-                        participants.clone(),
-                        chats.clone(),
+                        token,
+                        participants,
+                        chats,
                     ) {
                         Option.Some(mention) => {
-                            html.push(escape_html(mention.prefix.clone()))
+                            html.push(escape_html(mention.prefix))
                             html.push("<a href=\"#\">@")
-                            html.push(escape_html(mention.name.clone()))
+                            html.push(escape_html(mention.name))
                             html.push("</a>")
-                            html.push(escape_html(mention.suffix.clone()))
+                            html.push(escape_html(mention.suffix))
                         },
                         Option.None => {
-                            html.push(escape_html(token.clone()))
+                            html.push(escape_html(token))
                         },
                     },
                 }
@@ -1229,7 +1229,7 @@ pub fn sound_row<Msg>(
         .Sent => wf.app.sounds.Builtin.Ping,
         .Notification => wf.app.sounds.Builtin.Bell,
     }
-    let choice = wf.app.sounds.Choice.from_setting(current.clone(), fallback)
+    let choice = wf.app.sounds.Choice.from_setting(current, fallback)
     let event_id = wf.app.sounds.SoundEvent.id(event)
     v.row("sound-row-${event_id}", ui.Box {
         w: .Fill
@@ -1279,7 +1279,7 @@ pub fn sound_row<Msg>(
             .None => true,
             _ => false,
         }
-        let none_msg = on_action(SoundRowAction.Set { value: "none".clone() })
+        let none_msg = on_action(SoundRowAction.Set { value: "none" })
         chip_button(
             mut v,
             "sound-${event_id}-none",
@@ -1322,7 +1322,7 @@ pub struct CallContact {
 }
 
 pub fn call_contact(store: wf.model.Store, call: CallInfo) -> CallContact {
-    match store.chat_by_id(call.chat_id.clone()) {
+    match store.chat_by_id(call.chat_id) {
         Option.Some(chat) => {
             let title = chat.title.trim().clone()
             let name: Option<str> = if !title.is_empty() {
@@ -1729,7 +1729,7 @@ pub fn render_call_video<Msg>(
         h: .Fixed { pt: height }
         style: box_st
     }, { mut v =>
-        match video.remote.clone() {
+        match video.remote {
             Option.Some(frame) => v.image("remote", ui.Size { w: width, h: height }, frame),
             Option.None => (),
         }
@@ -1753,7 +1753,7 @@ pub fn render_call_video<Msg>(
                 v.text("waiting", catalog.t("Waiting for video"), empty_st)
             })
         }
-        match video.local.clone() {
+        match video.local {
             Option.Some(frame) => {
                 let local_w = 144.0 * scale
                 let local_h = 81.0 * scale
@@ -1960,13 +1960,13 @@ pub fn settings_state_for_palette(
 ) -> wf.app.settings_panel.SettingsState {
     let adjusted = state.clone()
     let theme_pal = wf.app.theme.palette_from_theme(
-        wf.app.theme.theme_for_id(adjusted.settings.theme_id.clone()),
+        wf.app.theme.theme_for_id(adjusted.settings.theme_id),
     )
     if theme_pal.is_dark != pal.is_dark {
         adjusted.settings.theme_id = if pal.is_dark {
-            "whatsapp-dark".clone()
+            "whatsapp-dark"
         } else {
-            "whatsapp-light".clone()
+            "whatsapp-light"
         }
     }
     adjusted
@@ -1990,7 +1990,7 @@ pub fn draw(
         h: .Fill
         style: root_st
     }, { mut v =>
-        match state.screen.clone() {
+        match state.screen {
             .Starting => {
                 let texts = wf.app.overlays.starting_texts(catalog.clone())
                 v.scope(
@@ -2285,11 +2285,11 @@ priv fn draw_chats(
         sidebar_state.sidebar_width = wf.app.sidebar.DEFAULT_WIDTH
     }
     let clamped_width = wf.app.sidebar.sidebar_width_for(
-        sidebar_state.clone(),
+        sidebar_state,
         viewport_w,
     )
     sidebar_state.sidebar_width = clamped_width
-    let column_w = wf.app.sidebar.column_width(sidebar_state.clone())
+    let column_w = wf.app.sidebar.column_width(sidebar_state)
     let rail_w = wf.app.navrail.column_width(scale)
     let main_w = if show_sidebar && !full_column {
         std.f32.max(viewport_w - rail_w - column_w, 0.0)
@@ -2433,7 +2433,7 @@ priv fn draw_conversation_area(
     let selected_chat = state.store.selected_chat()
     let chat_id = match selected_chat.clone() {
         Option.Some(chat) => chat.id.clone(),
-        Option.None => "".clone(),
+        Option.None => "",
     }
     let is_group = match selected_chat.clone() {
         Option.Some(chat) => match chat.kind {
@@ -2456,7 +2456,7 @@ priv fn draw_conversation_area(
     }
     let member_open = state.member_panel.open && is_group
     let member_w = if member_open { MEMBER_PANEL_WIDTH * scale } else { 0.0 }
-    let dock_info = wf.app.chat_info.ChatInfoPanel.is_open(state.chat_info.clone())
+    let dock_info = wf.app.chat_info.ChatInfoPanel.is_open(state.chat_info)
         && viewport_w >= CHAT_INFO_DOCK_VIEWPORT
     let dock_w = if dock_info { CHAT_INFO_DOCK_WIDTH * scale } else { 0.0 }
     let center_w = std.f32.max(main_w - dock_w, 0.0)
@@ -2587,16 +2587,16 @@ priv fn draw_chat_info_scope(
     let chat = state.store.selected_chat()
     let chat_id = match chat.clone() {
         Option.Some(value) => value.id.clone(),
-        Option.None => "".clone(),
+        Option.None => "",
     }
-    let messages = state.store.messages_for(chat_id.clone())
-    let is_favorite = state.sidebar.favorites.contains_str(chat_id.clone())
+    let messages = state.store.messages_for(chat_id)
+    let is_favorite = state.sidebar.favorites.contains_str(chat_id)
     let chat_avatar = if !state.chat_avatar.is_none() {
         state.chat_avatar
     } else {
         let avatar_path = match chat.clone() {
             Option.Some(value) => value.avatar_path.clone(),
-            Option.None => "".clone(),
+            Option.None => "",
         }
         match state.avatars.lookup_str(avatar_path) {
             Option.Some(id) => id,
@@ -2635,7 +2635,7 @@ priv fn draw_root_overlays(
     let viewport_w = v.width()
     let viewport_h = v.height()
 
-    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+    if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details) {
         v.scope(
             "reaction-details-scope",
             { move m => RenderMsg.ReactionDetails { msg: move m } },
@@ -2652,7 +2652,7 @@ priv fn draw_root_overlays(
     if state.viewers.video_fullscreen {
         let attachment = match state.video_attachment.clone() {
             Option.Some(value) => value.clone(),
-            Option.None => wf.protocol.AttachmentContent { kind: "video".clone() },
+            Option.None => wf.protocol.AttachmentContent { kind: "video" },
         }
         wf.app.video.render_video_viewer(
             mut v,
@@ -2750,7 +2750,7 @@ priv fn draw_root_overlays(
     if state.overlays.confirm_delete_message.is_some() {
         let selected_messages = state.store.messages_for(match state.store.selected_chat_id.clone() {
             Option.Some(id) => id.clone(),
-            Option.None => "".clone(),
+            Option.None => "",
         })
         v.scope(
             "delete-message-scope",
@@ -2889,7 +2889,7 @@ priv fn draw_root_overlays(
         0.0
     }
     if settings_open {
-        let adjusted_settings = settings_state_for_palette(state.settings.clone(), pal)
+        let adjusted_settings = settings_state_for_palette(state.settings, pal)
         v.scope(
             "settings-panel-scope",
             { move m => RenderMsg.Settings { msg: move m } },
@@ -3069,7 +3069,7 @@ priv fn draw_root_overlays(
             },
         )
     }
-    if wf.app.chat_info.ChatInfoPanel.is_open(state.chat_info.clone())
+    if wf.app.chat_info.ChatInfoPanel.is_open(state.chat_info)
         && viewport_w < CHAT_INFO_DOCK_VIEWPORT
     {
         v.row("chat-info-overlay-layer", ui.Box {
@@ -3080,7 +3080,7 @@ priv fn draw_root_overlays(
             draw_chat_info_scope(mut v, state.clone(), pal, catalog.clone(), scale)
         })
     }
-    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu.clone()) {
+    if wf.app.chat_info.ParticipantMenuPanel.is_open(state.participant_menu) {
         v.scope(
             "participant-menu-scope",
             { move m => RenderMsg.ParticipantMenu { msg: move m } },
@@ -3097,7 +3097,7 @@ priv fn draw_root_overlays(
             },
         )
     }
-    if wf.app.quick_ask.is_open(state.quick_ask.clone()) {
+    if wf.app.quick_ask.is_open(state.quick_ask) {
         v.scope(
             "quick-ask-scope",
             { move m => RenderMsg.QuickAsk { msg: move m } },
@@ -3216,7 +3216,7 @@ priv fn draw_root_overlays(
                     style: layer_st
                 }
             }
-            let contact = call_contact(state.store.clone(), call.clone())
+            let contact = call_contact(state.store, call)
             let max_card_w = std.f32.min(
                 400.0 * scale,
                 std.f32.max(viewport_w - 24.0, 240.0),

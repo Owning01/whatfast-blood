@@ -100,7 +100,7 @@ priv fn audio_msg(id: str, chat_id: str, local_path: str) -> wf.protocol.Message
 
 priv fn video_msg(id: str, chat_id: str, local_path: str) -> wf.protocol.Message {
     let attachment = attachment_content("video", local_path, "clip.mp4", false, 5000u64)
-    attachment.mime_type = "video/mp4".clone()
+    attachment.mime_type = "video/mp4"
     attachment.duration_seconds = 12u32
     attachment_msg(id, chat_id, attachment)
 }
@@ -135,10 +135,10 @@ priv fn write_file(path: str) -> bool needs { std.sys.Fs } {
     data.push(7u8)
     data.push(8u8)
     try {
-        std.sys.Fs.write(path.clone(), data)?
+        std.sys.Fs.write(path, data)?
         true
     } catch {
-        _ => false
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -252,18 +252,18 @@ test "media_downloads: constants and oracle texts" {
 
 test "media_downloads: auto_download_target applies size and direction rules" {
     let image = image_msg("m1", "c1", "")
-    assert wf.app.media_downloads.auto_download_target(image.clone(), 0u64) is .Image
-    assert wf.app.media_downloads.auto_download_target(image.clone(), 1234u64) is .Image
-    assert wf.app.media_downloads.auto_download_target(image.clone(), 1233u64) is .None
+    assert wf.app.media_downloads.auto_download_target(image, 0u64) is .Image
+    assert wf.app.media_downloads.auto_download_target(image, 1234u64) is .Image
+    assert wf.app.media_downloads.auto_download_target(image, 1233u64) is .None
     image.from_me = true
-    assert wf.app.media_downloads.auto_download_target(image.clone(), 0u64) is .None
+    assert wf.app.media_downloads.auto_download_target(image, 0u64) is .None
     image.from_me = false
     image.revoked = true
-    assert wf.app.media_downloads.auto_download_target(image.clone(), 0u64) is .None
+    assert wf.app.media_downloads.auto_download_target(image, 0u64) is .None
 
     let attachment = attachment_msg("m2", "c1", attachment_content("document", "", "a.pdf", false, 5000u64))
-    assert wf.app.media_downloads.auto_download_target(attachment.clone(), 5000u64) is .Attachment
-    assert wf.app.media_downloads.auto_download_target(attachment.clone(), 4999u64) is .None
+    assert wf.app.media_downloads.auto_download_target(attachment, 5000u64) is .Attachment
+    assert wf.app.media_downloads.auto_download_target(attachment, 4999u64) is .None
     let zero = attachment_msg("m3", "c1", attachment_content("document", "", "empty.bin", false, 0u64))
     assert wf.app.media_downloads.auto_download_target(zero, 0u64) is .None
     let not_downloadable = attachment_content("document", "", "a.pdf", false, 100u64)
@@ -325,18 +325,18 @@ test "media_downloads: attachment download names use timestamp and offset" {
     let offset = -180i32
     let stamp = wf.app.helpers.file_stamp_at_offset(1_700_000_000_000i64, offset)
     let expected = "nota-de-voz-${stamp}.ogg"
-    match wf.app.media_downloads.attachment_download_name_at_offset(store.clone(), "m1", att.clone(), offset) {
+    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", att, offset) {
         .Some(name) => assert name == expected,
         .None => assert false,
     }
     let named = attachment_content("document", "C:/cache/zzz.bin", "informe.pdf", false, 100u64)
-    match wf.app.media_downloads.attachment_download_name_at_offset(store.clone(), "m1", named.clone(), offset) {
+    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", named, offset) {
         .Some(name) => assert name == "informe.pdf",
         .None => assert false,
     }
     let video = attachment_content("video", "C:/cache/clip.mp4", "", false, 100u64)
     let vstamp = wf.app.helpers.file_stamp_at_offset(1_700_000_000_000i64, offset)
-    match wf.app.media_downloads.attachment_download_name_at_offset(store.clone(), "m1", video, offset) {
+    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", video, offset) {
         .Some(name) => assert name == "video-${vstamp}.mp4",
         .None => assert false,
     }
@@ -351,8 +351,8 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
         let actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1" },
         )
         let reqs = enqueued_actions(actions)
         assert reqs.len() == 1u64
@@ -364,13 +364,13 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
             .GetChatAvatar(req) => assert req.chat_id == "c1",
             _ => assert false,
         }
-        assert wf.app.media_downloads.pending_media_count(state.clone()) == 1u64
+        assert wf.app.media_downloads.pending_media_count(state) == 1u64
         // Pedir dos veces el mismo avatar no duplica.
         let again = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1" },
         )
         assert enqueued_actions(again).len() == 0u64
 
@@ -378,38 +378,38 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
         let empty = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.AvatarDownloaded { chat_id: "c1".clone(), avatar_path: "" },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.AvatarDownloaded { chat_id: "c1", avatar_path: "" },
         )
-        assert wf.app.media_downloads.pending_media_count(state.clone()) == 0u64
+        assert wf.app.media_downloads.pending_media_count(state) == 0u64
         assert count_actions(empty, "refresh") == 1u64
-        assert state.avatar_attempted.contains("c1".clone())
+        assert state.avatar_attempted.contains("c1")
         let timer = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.AvatarRefreshTimer { key: "c1".clone(), chat_id: "c1".clone(), participant: false },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.AvatarRefreshTimer { key: "c1", chat_id: "c1", participant: false },
         )
         assert count_actions(timer, "refresh") == 0u64
-        assert !state.avatar_attempted.contains("c1".clone())
+        assert !state.avatar_attempted.contains("c1")
 
         // Un avatar con archivo vuelve a pedirse si el backend lo pierde.
         let loaded = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c1" },
         )
         assert enqueued_actions(loaded).len() == 1u64
         let filled = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.AvatarDownloaded { chat_id: "c1".clone(), avatar_path: "C:/avatars/ana.jpg" },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.AvatarDownloaded { chat_id: "c1", avatar_path: "C:/avatars/ana.jpg" },
         )
         assert count_actions(filled, "refresh") == 0u64
-        assert !state.avatar_attempted.contains("c1".clone())
-        match store.chat_by_id("c1".clone()) {
+        assert !state.avatar_attempted.contains("c1")
+        match store.chat_by_id("c1") {
             .Some(chat) => assert chat.avatar_path == "C:/avatars/ana.jpg",
             .None => assert false,
         }
@@ -420,8 +420,8 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
         let retry = wf.app.media_downloads.update(
             mut retry_state,
             mut retry_store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c2".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c2" },
         )
         assert enqueued_actions(retry).len() == 1u64
         let delays: Vec<i64> = []
@@ -429,9 +429,9 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
             let failed = wf.app.media_downloads.update(
                 mut retry_state,
                 mut retry_store,
-                settings.clone(),
+                settings,
                 wf.app.media_downloads.MediaDownloadsMsg.Error {
-                    pending: wf.app.rpc.PendingRequest.Avatar { chat_id: "c2".clone() },
+                    pending: wf.app.rpc.PendingRequest.Avatar { chat_id: "c2" },
                     retryable: true
                 },
             )
@@ -448,15 +448,15 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
             let reset = wf.app.media_downloads.update(
                 mut retry_state,
                 mut retry_store,
-                settings.clone(),
-                wf.app.media_downloads.MediaDownloadsMsg.AvatarRetryTimer { key: "c2".clone(), chat_id: "c2".clone(), participant: false },
+                settings,
+                wf.app.media_downloads.MediaDownloadsMsg.AvatarRetryTimer { key: "c2", chat_id: "c2", participant: false },
             )
             let _ = reset
             let reload = wf.app.media_downloads.update(
                 mut retry_state,
                 mut retry_store,
-                settings.clone(),
-                wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c2".clone() },
+                settings,
+                wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c2" },
             )
             let _ = reload
         }
@@ -471,26 +471,26 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
         let preq = wf.app.media_downloads.update(
             mut pstate,
             mut pstore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadParticipantAvatar { participant_id: "p1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadParticipantAvatar { participant_id: "p1" },
         )
         assert enqueued_actions(preq).len() == 1u64
         let pdown = wf.app.media_downloads.update(
             mut pstate,
             mut pstore,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ParticipantAvatarDownloaded {
-                participant_id: "p1".clone(),
+                participant_id: "p1",
                 avatar_path: "C:/avatars/p1.jpg"
             },
         )
-        assert count_actions(pdown.clone(), "participant") == 1u64
+        assert count_actions(pdown, "participant") == 1u64
         assert count_actions(pdown, "refresh") == 1u64
-        assert pstate.participant_avatars.lookup("p1".clone()) == Option.Some("C:/avatars/p1.jpg".clone())
+        assert pstate.participant_avatars.lookup("p1") == Option.Some("C:/avatars/p1.jpg")
         let empty_id = wf.app.media_downloads.update(
             mut pstate,
             mut pstore,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.LoadParticipantAvatar { participant_id: "" },
         )
         assert enqueued_actions(empty_id).len() == 0u64
@@ -503,9 +503,9 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
             mut dead,
             mut dead_store,
             settings,
-            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c3".clone() },
+            wf.app.media_downloads.MediaDownloadsMsg.LoadAvatar { chat_id: "c3" },
         )
-        assert has_fatal(fatal.clone())
+        assert has_fatal(fatal)
         assert enqueued_actions(fatal).len() == 0u64
         assert dead.pending.len() == 0u64
     }
@@ -519,12 +519,12 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
         let total = 6u64
         for i in 0..total {
             let id = "m${i}"
-            store.upsert_message(image_msg(id.clone(), "c1".clone(), ""))
+            store.upsert_message(image_msg(id, "c1", ""))
             let actions = wf.app.media_downloads.update(
                 mut state,
                 mut store,
-                settings.clone(),
-                wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1".clone(), message_id: id },
+                settings,
+                wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1", message_id: id },
             )
             let reqs = enqueued_actions(actions)
             if i < 4u64 {
@@ -535,14 +535,14 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
         }
         assert state.pending.len() == 4u64
         assert state.image_download_queue.len() == 2u64
-        assert wf.app.media_downloads.pending_media_count(state.clone()) == 4u64
+        assert wf.app.media_downloads.pending_media_count(state) == 4u64
 
         // Un pedido repetido no gasta cupo ni encola de nuevo.
         let dup = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1".clone(), message_id: "m0".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1", message_id: "m0" },
         )
         assert enqueued_actions(dup).len() == 0u64
         assert state.pending.len() == 4u64
@@ -551,10 +551,10 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
         let done = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ImageDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "m0".clone(),
+                chat_id: "c1",
+                message_id: "m0",
                 image_path: "C:/cache/m0.jpg"
                 thumbnail_path: "C:/cache/m0.thumb.jpg"
             },
@@ -567,7 +567,7 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
         }
         assert state.pending.len() == 4u64
         assert state.image_download_queue.len() == 1u64
-        match store.message_by_id("c1".clone(), "m0".clone()) {
+        match store.message_by_id("c1", "m0") {
             .Some(message) => match message.content.clone() {
                 .Some(.Image(image)) => {
                     assert image.local_path == "C:/cache/m0.jpg"
@@ -583,9 +583,9 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
             let actions = wf.app.media_downloads.update(
                 mut state,
                 mut store,
-                settings.clone(),
+                settings,
                 wf.app.media_downloads.MediaDownloadsMsg.ImageDownloaded {
-                    chat_id: "c1".clone(),
+                    chat_id: "c1",
                     message_id: id.clone(),
                     image_path: "C:/cache/${id}.jpg"
                     thumbnail_path: ""
@@ -597,7 +597,7 @@ test "media_downloads: image queue caps at four, dedupes and pumps on completion
         assert state.image_download_queue.len() == 0u64
         let attempted = 0u64
         for i in 0..total {
-            if state.image_download_attempted.contains(wf.app.media_downloads.pair_key("c1".clone(), "m${i}")) {
+            if state.image_download_attempted.contains(wf.app.media_downloads.pair_key("c1", "m${i}")) {
                 attempted += 1u64
             }
         }
@@ -616,29 +616,29 @@ test "media_downloads: image failure, retry and timeout keep oracle labels" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1".clone(), message_id: "m1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1", message_id: "m1" },
         )
         let failed = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Error {
-                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1".clone(), message_id: "m1".clone() },
+                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1", message_id: "m1" },
                 retryable: true
             },
         )
         assert enqueued_actions(failed).len() == 0u64
         assert state.pending.len() == 0u64
-        let key = wf.app.media_downloads.pair_key("c1".clone(), "m1".clone())
+        let key = wf.app.media_downloads.pair_key("c1", "m1")
         assert state.image_failures.lookup(key.clone()) == Option.Some(wf.app.media_downloads.TEXT_PHOTO_RETRY.clone())
         // El intento sigue latcheado hasta que el usuario reintenta.
         assert state.image_download_attempted.contains(key.clone())
         let retried = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1".clone(), message_id: "m1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1", message_id: "m1" },
         )
         assert enqueued_actions(retried).len() == 1u64
         assert state.image_failures.lookup(key.clone()) is .None
@@ -648,9 +648,9 @@ test "media_downloads: image failure, retry and timeout keep oracle labels" {
         let timed_out = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Timeout {
-                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1".clone(), message_id: "m1".clone() }
+                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1", message_id: "m1" }
             },
         )
         let _ = timed_out
@@ -661,33 +661,33 @@ test "media_downloads: image failure, retry and timeout keep oracle labels" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1".clone(), message_id: "s1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageImage { chat_id: "c1", message_id: "s1" },
         )
         let sfail = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Error {
-                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1".clone(), message_id: "s1".clone() },
+                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1", message_id: "s1" },
                 retryable: false
             },
         )
         let _ = sfail
-        let skey = wf.app.media_downloads.pair_key("c1".clone(), "s1".clone())
+        let skey = wf.app.media_downloads.pair_key("c1", "s1")
         assert state.image_failures.lookup(skey.clone()) == Option.Some(wf.app.media_downloads.TEXT_STICKER_UNAVAILABLE.clone())
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1".clone(), message_id: "s1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1", message_id: "s1" },
         )
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Timeout {
-                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1".clone(), message_id: "s1".clone() }
+                pending: wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1", message_id: "s1" }
             },
         )
         assert state.image_failures.lookup(skey) == Option.Some(wf.app.media_downloads.TEXT_STICKER_TIMEOUT.clone())
@@ -697,15 +697,15 @@ test "media_downloads: image failure, retry and timeout keep oracle labels" {
             mut state,
             mut store,
             settings,
-            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1".clone(), message_id: "m1".clone() },
+            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageImage { chat_id: "c1", message_id: "m1" },
         )
         let empty = wf.app.media_downloads.update(
             mut state,
             mut store,
             wf.model.Settings.default(),
             wf.app.media_downloads.MediaDownloadsMsg.ImageDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "m1".clone(),
+                chat_id: "c1",
+                message_id: "m1",
                 image_path: ""
                 thumbnail_path: ""
             },
@@ -720,15 +720,15 @@ test "media_downloads: audio downloads have their own two-slot budget and newest
         let state = wf.app.media_downloads.MediaDownloadsState.new()
         let store = store_with_chat("c1")
         for id in ["a0", "a1", "a2"] {
-            store.upsert_message(audio_msg(id.clone(), "c1".clone(), ""))
+            store.upsert_message(audio_msg(id, "c1", ""))
         }
         for idx in 0..3u64 {
             let id = "a${idx}"
             let actions = wf.app.media_downloads.update(
                 mut state,
                 mut store,
-                settings.clone(),
-                wf.app.media_downloads.MediaDownloadsMsg.LoadMessageAttachment { chat_id: "c1".clone(), message_id: id },
+                settings,
+                wf.app.media_downloads.MediaDownloadsMsg.LoadMessageAttachment { chat_id: "c1", message_id: id },
             )
             let reqs = enqueued_actions(actions)
             if idx < 2u64 {
@@ -739,15 +739,15 @@ test "media_downloads: audio downloads have their own two-slot budget and newest
         }
         assert state.pending.len() == 2u64
         assert state.audio_download_queue.len() == 1u64
-        assert wf.app.media_downloads.pending_audio_downloads(state.clone(), store.clone()) == 2u64
+        assert wf.app.media_downloads.pending_audio_downloads(state, store) == 2u64
         // El tercer audio espera; al terminar uno entra en su lugar.
         let done = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AttachmentDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "a0".clone(),
+                chat_id: "c1",
+                message_id: "a0",
                 local_path: "C:/cache/a0.ogg"
             },
         )
@@ -759,7 +759,7 @@ test "media_downloads: audio downloads have their own two-slot budget and newest
         }
         assert state.audio_download_queue.len() == 0u64
         assert state.pending.len() == 2u64
-        match store.message_by_id("c1".clone(), "a0".clone()) {
+        match store.message_by_id("c1", "a0") {
             .Some(message) => match message.content.clone() {
                 .Some(.Attachment(att)) => assert att.local_path == "C:/cache/a0.ogg",
                 _ => assert false,
@@ -778,8 +778,8 @@ test "media_downloads: audio downloads have their own two-slot budget and newest
         let queued = wf.app.media_downloads.update(
             mut qstate,
             mut qstore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.QueueChatAudios { chat_id: "c1".clone(), limit: 1u64 },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.QueueChatAudios { chat_id: "c1", limit: 1u64 },
         )
         let reqs = enqueued_actions(queued)
         assert reqs.len() == 1u64
@@ -795,7 +795,7 @@ test "media_downloads: attachment failures, open and save flows" {
         let tmp = std.r#test.TempDir.with_prefix("wf-media-att")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let settings = settings_with(dir.clone())
+        let settings = settings_with(dir)
 
         // Fallo reintentable, reintento explicito y timeout.
         let state = wf.app.media_downloads.MediaDownloadsState.new()
@@ -804,27 +804,27 @@ test "media_downloads: attachment failures, open and save flows" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageAttachment { chat_id: "c1".clone(), message_id: "m1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.LoadMessageAttachment { chat_id: "c1", message_id: "m1" },
         )
         let failed = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Error {
-                pending: wf.app.rpc.PendingRequest.MessageAttachment { chat_id: "c1".clone(), message_id: "m1".clone() },
+                pending: wf.app.rpc.PendingRequest.MessageAttachment { chat_id: "c1", message_id: "m1" },
                 retryable: true
             },
         )
         assert count_actions(failed, "invalidate") == 1u64
         assert state.pending.len() == 0u64
-        let key = wf.app.media_downloads.pair_key("c1".clone(), "m1".clone())
+        let key = wf.app.media_downloads.pair_key("c1", "m1")
         assert state.attachment_failures.lookup(key.clone()) == Option.Some(wf.app.media_downloads.TEXT_FILE_RETRY.clone())
         let retried = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageAttachment { chat_id: "c1".clone(), message_id: "m1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.RetryMessageAttachment { chat_id: "c1", message_id: "m1" },
         )
         assert enqueued_actions(retried).len() == 1u64
         assert count_actions(retried, "invalidate") == 1u64
@@ -832,9 +832,9 @@ test "media_downloads: attachment failures, open and save flows" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Timeout {
-                pending: wf.app.rpc.PendingRequest.MessageAttachment { chat_id: "c1".clone(), message_id: "m1".clone() }
+                pending: wf.app.rpc.PendingRequest.MessageAttachment { chat_id: "c1", message_id: "m1" }
             },
         )
         assert state.attachment_failures.lookup(key) == Option.Some(wf.app.media_downloads.TEXT_FILE_TIMEOUT.clone())
@@ -846,28 +846,28 @@ test "media_downloads: attachment failures, open and save flows" {
         let opened = wf.app.media_downloads.update(
             mut ostate,
             mut ostore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenMessageAttachment { chat_id: "c1".clone(), message_id: "d1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenMessageAttachment { chat_id: "c1", message_id: "d1" },
         )
         assert enqueued_actions(opened).len() == 1u64
-        let dkey = wf.app.media_downloads.pair_key("c1".clone(), "d1".clone())
+        let dkey = wf.app.media_downloads.pair_key("c1", "d1")
         assert ostate.attachment_open_requested == Option.Some(dkey.clone())
-        let doc_path = std.path.join(dir.clone(), "doc.pdf")
-        assert write_file(doc_path.clone())
+        let doc_path = std.path.join(dir, "doc.pdf")
+        assert write_file(doc_path)
         let arrived = wf.app.media_downloads.update(
             mut ostate,
             mut ostore,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AttachmentDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "d1".clone(),
+                chat_id: "c1",
+                message_id: "d1",
                 local_path: doc_path.clone()
             },
         )
-        assert count_actions(arrived.clone(), "open_url") == 1u64
+        assert count_actions(arrived, "open_url") == 1u64
         assert count_actions(arrived, "voice") == 0u64
         assert ostate.attachment_open_requested is .None
-        match ostore.message_by_id("c1".clone(), "d1".clone()) {
+        match ostore.message_by_id("c1", "d1") {
             .Some(message) => match message.content.clone() {
                 .Some(.Attachment(att)) => assert att.local_path == doc_path.clone(),
                 _ => assert false,
@@ -882,62 +882,62 @@ test "media_downloads: attachment failures, open and save flows" {
         let _ = wf.app.media_downloads.update(
             mut vstate,
             mut vstore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenMessageAttachment { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenMessageAttachment { chat_id: "c1", message_id: "v1" },
         )
-        let vpath = std.path.join(dir.clone(), "nota.ogg")
-        assert write_file(vpath.clone())
+        let vpath = std.path.join(dir, "nota.ogg")
+        assert write_file(vpath)
         let vdone = wf.app.media_downloads.update(
             mut vstate,
             mut vstore,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AttachmentDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "v1".clone(),
+                chat_id: "c1",
+                message_id: "v1",
                 local_path: vpath.clone()
             },
         )
-        assert count_actions(vdone.clone(), "voice") == 1u64
+        assert count_actions(vdone, "voice") == 1u64
         assert count_actions(vdone, "open_url") == 0u64
 
         // Guardar un adjunto ya descargado emite la copia con su nombre.
         let sstate = wf.app.media_downloads.MediaDownloadsState.new()
         let sstore = store_with_chat("c1")
-        sstore.upsert_message(attachment_msg("s1", "c1", attachment_content("document", doc_path.clone(), "informe.pdf", false, 500u64)))
+        sstore.upsert_message(attachment_msg("s1", "c1", attachment_content("document", doc_path, "informe.pdf", false, 500u64)))
         let saved = wf.app.media_downloads.update(
             mut sstate,
             mut sstore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.SaveMessageAttachment { chat_id: "c1".clone(), message_id: "s1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.SaveMessageAttachment { chat_id: "c1", message_id: "s1" },
         )
-        assert count_actions(saved.clone(), "save_file") == 1u64
+        assert count_actions(saved, "save_file") == 1u64
         for i in 0..saved.len() {
             match saved[i].clone() {
                 .SaveFileToDownloads { source, directory, suggested_name } => {
-                    assert source == doc_path.clone()
-                    assert directory == dir.clone()
-                    assert suggested_name == Option.Some("informe.pdf".clone())
+                    assert source == doc_path
+                    assert directory == dir
+                    assert suggested_name == Option.Some("informe.pdf")
                 },
                 _ => (),
             }
         }
-        let destination = std.path.join(dir.clone(), "informe.pdf")
-        assert write_file(destination.clone())
+        let destination = std.path.join(dir, "informe.pdf")
+        assert write_file(destination)
         let result = wf.app.media_downloads.update(
             mut sstate,
             mut sstore,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.FileSaveResult { ok: true, destination: destination.clone(), error: "" },
         )
-        assert count_actions(result.clone(), "expiry") == 1u64
+        assert count_actions(result, "expiry") == 1u64
         assert sstate.toast_error is .None
         let expected = sstate.catalog.t_args("Saved to {path}", [("path", destination.clone())])
         assert sstate.toast_info == Option.Some(expected)
         let bad = wf.app.media_downloads.update(
             mut sstate,
             mut sstore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.FileSaveResult { ok: false, destination: "", error: "disk full".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.FileSaveResult { ok: false, destination: "", error: "disk full" },
         )
         let _ = bad
         match sstate.toast_error.clone() {
@@ -952,19 +952,19 @@ test "media_downloads: attachment failures, open and save flows" {
         let asked = wf.app.media_downloads.update(
             mut astate,
             mut astore,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.SaveMessageAttachment { chat_id: "c1".clone(), message_id: "a1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.SaveMessageAttachment { chat_id: "c1", message_id: "a1" },
         )
         assert enqueued_actions(asked).len() == 1u64
-        let song = std.path.join(dir.clone(), "song.mp3")
-        assert write_file(song.clone())
+        let song = std.path.join(dir, "song.mp3")
+        assert write_file(song)
         let arrived2 = wf.app.media_downloads.update(
             mut astate,
             mut astore,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.AttachmentDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "a1".clone(),
+                chat_id: "c1",
+                message_id: "a1",
                 local_path: song.clone()
             },
         )
@@ -985,21 +985,21 @@ test "media_downloads: auto download, bot pictures and status media" {
         let early = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AutoDownloadMessageMedia { message: bot_msg("b2", "c1", ["https://img/early.jpg"]) },
         )
         assert enqueued_actions(early).len() == 0u64
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SetSyncComplete { complete: true },
         )
         // Bot: pide sus dos fotos en el acto.
         let bot_actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AutoDownloadMessageMedia { message: bot_msg("b1", "c1", ["https://img/1.jpg", "https://img/2.jpg"]) },
         )
         let bot_reqs = enqueued_actions(bot_actions)
@@ -1011,41 +1011,41 @@ test "media_downloads: auto download, bot pictures and status media" {
             },
             _ => assert false,
         }
-        assert state.bot_picture_requested.contains("https://img/1.jpg".clone())
+        assert state.bot_picture_requested.contains("https://img/1.jpg")
         let bot_done = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.BotPictureDownloaded { url: "https://img/1.jpg".clone(), local_path: "C:/cache/1.jpg".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.BotPictureDownloaded { url: "https://img/1.jpg", local_path: "C:/cache/1.jpg" },
         )
         let _ = bot_done
-        assert state.bot_pictures.lookup("https://img/1.jpg".clone()) == Option.Some("C:/cache/1.jpg".clone())
+        assert state.bot_pictures.lookup("https://img/1.jpg") == Option.Some("C:/cache/1.jpg")
         let bot_fail = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.Error {
-                pending: wf.app.rpc.PendingRequest.BotPicture { message_id: "b1".clone(), url: "https://img/2.jpg".clone() },
+                pending: wf.app.rpc.PendingRequest.BotPicture { message_id: "b1", url: "https://img/2.jpg" },
                 retryable: false
             },
         )
         let _ = bot_fail
-        assert state.bot_picture_failures.contains("https://img/2.jpg".clone())
+        assert state.bot_picture_failures.contains("https://img/2.jpg")
         // Una direccion que fallo no se vuelve a encolar.
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.QueueBotPictures { chat_id: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.QueueBotPictures { chat_id: "c1" },
         )
         let empty_actions: Vec<wf.app.media_downloads.MediaDownloadsAction> = []
-        let _ = wf.app.media_downloads.pump_image_download_queue(mut state, store.clone(), mut empty_actions)
+        let _ = wf.app.media_downloads.pump_image_download_queue(mut state, store, mut empty_actions)
 
         // Foto chica: se pide; el mensaje propio no.
         let img_actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AutoDownloadMessageMedia { message: image_msg("i1", "c1", "") },
         )
         let reqs = enqueued_actions(img_actions)
@@ -1059,7 +1059,7 @@ test "media_downloads: auto download, bot pictures and status media" {
         let own_actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AutoDownloadMessageMedia { message: own },
         )
         assert enqueued_actions(own_actions).len() == 0u64
@@ -1067,7 +1067,7 @@ test "media_downloads: auto download, bot pictures and status media" {
         let att_actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AutoDownloadMessageMedia {
                 message: attachment_msg("d1", "c1", attachment_content("document", "", "doc.pdf", false, 500u64))
             },
@@ -1115,7 +1115,7 @@ test "media_downloads: auto download, bot pictures and status media" {
             mut st_state,
             mut st_store,
             wf.model.Settings.default(),
-            wf.app.media_downloads.MediaDownloadsMsg.DeleteStatus { message_id: "local-status-1".clone() },
+            wf.app.media_downloads.MediaDownloadsMsg.DeleteStatus { message_id: "local-status-1" },
         )
         assert count_actions(del_local, "delete_remote") == 0u64
         assert st_state.toast_info == Option.Some(wf.app.media_downloads.TEXT_STATUS_DELETED.clone())
@@ -1123,7 +1123,7 @@ test "media_downloads: auto download, bot pictures and status media" {
             mut st_state,
             mut st_store,
             wf.model.Settings.default(),
-            wf.app.media_downloads.MediaDownloadsMsg.DeleteStatus { message_id: "remote-1".clone() },
+            wf.app.media_downloads.MediaDownloadsMsg.DeleteStatus { message_id: "remote-1" },
         )
         assert count_actions(del_remote, "delete_remote") == 1u64
     }
@@ -1134,50 +1134,50 @@ test "media_downloads: file copies reserve unique names and clean partials" {
         let tmp = std.r#test.TempDir.with_prefix("wf-media-files")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let src = std.path.join(dir.clone(), "source.bin")
-        assert write_file(src.clone())
+        let src = std.path.join(dir, "source.bin")
+        assert write_file(src)
 
-        let reserved = unwrap_copy(wf.app.media_downloads.reserve_destination(dir.clone(), "foto", ".jpg"))
-        assert wf.app.media_downloads.is_file(reserved.clone())
-        let reserved2 = unwrap_copy(wf.app.media_downloads.reserve_destination(dir.clone(), "foto", ".jpg"))
-        assert wf.app.media_downloads.is_file(reserved2.clone())
+        let reserved = unwrap_copy(wf.app.media_downloads.reserve_destination(dir, "foto", ".jpg"))
+        assert wf.app.media_downloads.is_file(reserved)
+        let reserved2 = unwrap_copy(wf.app.media_downloads.reserve_destination(dir, "foto", ".jpg"))
+        assert wf.app.media_downloads.is_file(reserved2)
         assert reserved2 != reserved
-        assert wf.app.media_downloads.path_file_name(reserved2.clone()) == "foto (2).jpg"
+        assert wf.app.media_downloads.path_file_name(reserved2) == "foto (2).jpg"
 
-        let copy1 = unwrap_copy(wf.app.media_downloads.copy_file_reserved(src.clone(), dir.clone(), "foto.jpg"))
-        assert wf.app.media_downloads.is_file(copy1.clone())
-        let copy2 = unwrap_copy(wf.app.media_downloads.copy_file_reserved(src.clone(), dir.clone(), "foto.jpg"))
+        let copy1 = unwrap_copy(wf.app.media_downloads.copy_file_reserved(src, dir, "foto.jpg"))
+        assert wf.app.media_downloads.is_file(copy1)
+        let copy2 = unwrap_copy(wf.app.media_downloads.copy_file_reserved(src, dir, "foto.jpg"))
         assert copy2 != copy1
-        assert wf.app.media_downloads.path_file_name(copy2.clone()) == "foto (4).jpg"
+        assert wf.app.media_downloads.path_file_name(copy2) == "foto (4).jpg"
 
         // Un nombre sugerido sin extension toma la del archivo fuente.
-        let clip = std.path.join(dir.clone(), "clip.mp4")
-        assert write_file(clip.clone())
+        let clip = std.path.join(dir, "clip.mp4")
+        assert write_file(clip)
         let named = unwrap_copy(wf.app.media_downloads.copy_attachment_to_file(
-            clip.clone(),
-            dir.clone(),
-            Option.Some("informe".clone()),
+            clip,
+            dir,
+            Option.Some("informe"),
         ))
         assert wf.app.media_downloads.path_file_name(named) == "informe.mp4"
         let sanitized = unwrap_copy(wf.app.media_downloads.copy_attachment_to_file(
-            clip.clone(),
-            dir.clone(),
-            Option.Some("a/b:c".clone()),
+            clip,
+            dir,
+            Option.Some("a/b:c"),
         ))
         assert wf.app.media_downloads.path_file_name(sanitized) == "a_b_c.mp4"
-        let fallback = unwrap_copy(wf.app.media_downloads.copy_attachment_to_file(src.clone(), dir.clone(), Option.None))
+        let fallback = unwrap_copy(wf.app.media_downloads.copy_attachment_to_file(src, dir, Option.None))
         assert wf.app.media_downloads.path_file_name(fallback) == "source (2).bin"
 
         // Una foto del album sin extension toma la del archivo que llega.
-        let png = std.path.join(dir.clone(), "shot.png")
-        assert write_file(png.clone())
-        let photo = unwrap_copy(wf.app.media_downloads.copy_image_for_batch_file(png.clone(), dir.clone(), "vacaciones".clone()))
+        let png = std.path.join(dir, "shot.png")
+        assert write_file(png)
+        let photo = unwrap_copy(wf.app.media_downloads.copy_image_for_batch_file(png, dir, "vacaciones"))
         assert wf.app.media_downloads.path_file_name(photo) == "vacaciones.png"
 
-        let configured = wf.app.media_downloads.download_directory(settings_with(dir.clone()))
+        let configured = wf.app.media_downloads.download_directory(settings_with(dir))
         assert configured == dir.clone()
-        let missing = std.path.join(dir.clone(), "no-existe")
-        let fallback_dir = wf.app.media_downloads.download_directory(settings_with(missing.clone()))
+        let missing = std.path.join(dir, "no-existe")
+        let fallback_dir = wf.app.media_downloads.download_directory(settings_with(missing))
         assert fallback_dir != missing
     }
 }
@@ -1186,14 +1186,14 @@ test "media_downloads: album batches report progress, prompt once and finish" {
         let tmp = std.r#test.TempDir.with_prefix("wf-media-album")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let photo1 = std.path.join(dir.clone(), "p1.jpg")
-        let photo2 = std.path.join(dir.clone(), "p2.jpg")
-        assert write_file(photo1.clone())
-        assert write_file(photo2.clone())
-        let settings = settings_with(dir.clone())
+        let photo1 = std.path.join(dir, "p1.jpg")
+        let photo2 = std.path.join(dir, "p2.jpg")
+        assert write_file(photo1)
+        assert write_file(photo2)
+        let settings = settings_with(dir)
         let state = wf.app.media_downloads.MediaDownloadsState.new()
         let store = store_with_chat("c1")
-        let m1 = image_msg_caption("m1", "c1", photo1.clone(), "Vacation", false)
+        let m1 = image_msg_caption("m1", "c1", photo1, "Vacation", false)
         store.upsert_message(m1)
         let m2 = image_msg_caption("m2", "c1", "", "Sunset", false)
         store.upsert_message(m2)
@@ -1202,30 +1202,30 @@ test "media_downloads: album batches report progress, prompt once and finish" {
         let single = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SaveMessageImage {
-                chat_id: "c1".clone(),
-                message_id: "m1".clone(),
+                chat_id: "c1",
+                message_id: "m1",
                 always_prompt: false
             },
         )
-        assert count_actions(single.clone(), "copy_batch") == 1u64
+        assert count_actions(single, "copy_batch") == 1u64
         for i in 0..single.len() {
             match single[i].clone() {
                 .CopyImageForBatch { source, directory, suggested_name, batch_id } => {
-                    assert source == photo1.clone()
-                    assert directory == dir.clone()
+                    assert source == photo1
+                    assert directory == dir
                     assert suggested_name == "Vacation.jpg"
                     assert batch_id == 0u64
                 },
                 _ => (),
             }
         }
-        assert state.toast_info == Option.Some("Downloading 0/1 photos…".clone())
+        assert state.toast_info == Option.Some("Downloading 0/1 photos…")
         let finished = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyImageForBatchResult { batch_id: 0u64, ok: true },
         )
         assert count_actions(finished, "expiry") == 1u64
@@ -1239,10 +1239,10 @@ test "media_downloads: album batches report progress, prompt once and finish" {
         let prompt = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SaveImageAlbum { keys: keys.clone(), always_prompt: true },
         )
-        assert count_actions(prompt.clone(), "pick_dir") == 1u64
+        assert count_actions(prompt, "pick_dir") == 1u64
         for i in 0..prompt.len() {
             match prompt[i].clone() {
                 .PickAlbumDirectory { batch_id, title, keys: picked } => {
@@ -1253,11 +1253,11 @@ test "media_downloads: album batches report progress, prompt once and finish" {
                 _ => (),
             }
         }
-        assert state.toast_info == Option.Some("Downloading 0/2 photos…".clone())
+        assert state.toast_info == Option.Some("Downloading 0/2 photos…")
         let chosen = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AlbumFolderChosen {
                 keys: keys.clone(),
                 batch_id: 1u64,
@@ -1265,27 +1265,27 @@ test "media_downloads: album batches report progress, prompt once and finish" {
             },
         )
         // m1 se copia en el acto; m2 se pide al backend y queda esperando.
-        assert count_actions(chosen.clone(), "copy_batch") == 1u64
+        assert count_actions(chosen, "copy_batch") == 1u64
         assert enqueued_actions(chosen).len() == 1u64
-        let pkey = wf.app.media_downloads.pair_key("c1".clone(), "m2".clone())
+        let pkey = wf.app.media_downloads.pair_key("c1", "m2")
         assert state.pending_image_saves.lookup(pkey.clone()) is .Some
 
         let first_done = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyImageForBatchResult { batch_id: 1u64, ok: true },
         )
         let _ = first_done
-        assert state.toast_info == Option.Some("Downloading 1/2 photos…".clone())
+        assert state.toast_info == Option.Some("Downloading 1/2 photos…")
         // Llega la segunda foto y se copia; su resultado falla.
         let arrived = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ImageDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "m2".clone(),
+                chat_id: "c1",
+                message_id: "m2",
                 image_path: photo2.clone()
                 thumbnail_path: ""
             },
@@ -1295,20 +1295,20 @@ test "media_downloads: album batches report progress, prompt once and finish" {
         let last = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyImageForBatchResult { batch_id: 1u64, ok: false },
         )
         let _ = last
         assert state.image_save_batches.lookup(1u64) is .None
         assert state.toast_info is .None
-        assert state.toast_error == Option.Some("Some photos could not be downloaded".clone())
+        assert state.toast_error == Option.Some("Some photos could not be downloaded")
 
         // Cancelar el dialogo limpia el lote y el aviso colgado.
         let cancel_keys: Vec<(str, str)> = [("c1", "m1")]
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SaveImageAlbum { keys: cancel_keys.clone(), always_prompt: true },
         )
         assert state.toast_info is .Some
@@ -1334,33 +1334,33 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let tmp = std.r#test.TempDir.with_prefix("wf-media-viewer")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let img1 = std.path.join(dir.clone(), "img1.jpg")
-        let img2 = std.path.join(dir.clone(), "img2.jpg")
-        let doc = std.path.join(dir.clone(), "note.txt")
-        assert write_file(img1.clone())
-        assert write_file(img2.clone())
-        assert write_file(doc.clone())
-        let settings = settings_with(dir.clone())
+        let img1 = std.path.join(dir, "img1.jpg")
+        let img2 = std.path.join(dir, "img2.jpg")
+        let doc = std.path.join(dir, "note.txt")
+        assert write_file(img1)
+        assert write_file(img2)
+        assert write_file(doc)
+        let settings = settings_with(dir)
         let state = wf.app.media_downloads.MediaDownloadsState.new()
         state.now_ms = 1_700_000_000_000i64
         let store = store_with_chat("c1")
-        let mut_m1 = image_msg_caption("m1", "c1", img1.clone(), "  sun set  ", false)
+        let mut_m1 = image_msg_caption("m1", "c1", img1, "  sun set  ", false)
         store.upsert_message(mut_m1)
-        let mut_m2 = image_msg_caption("m2", "c1", img2.clone(), "beach", true)
+        let mut_m2 = image_msg_caption("m2", "c1", img2, "beach", true)
         mut_m2.timestamp_ms = 1_700_000_001_000i64
         store.upsert_message(mut_m2)
-        let mut_m3 = image_msg_caption("m3", "c1", std.path.join(dir.clone(), "missing.jpg"), "", false)
+        let mut_m3 = image_msg_caption("m3", "c1", std.path.join(dir, "missing.jpg"), "", false)
         store.upsert_message(mut_m3)
         store.upsert_message(text_msg("m4", "c1", "hola"))
-        let mut_zap = image_msg_caption("z1", "c1", img1.clone(), "zap", false)
+        let mut_zap = image_msg_caption("z1", "c1", img1, "zap", false)
         mut_zap.is_zap = true
         store.upsert_message(mut_zap)
 
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenChatImage { chat_id: "c1".clone(), message_id: "m1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenChatImage { chat_id: "c1", message_id: "m1" },
         )
         match state.image_viewer.clone() {
             .Some(viewer) => {
@@ -1379,7 +1379,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: true },
         );
         match state.image_viewer.clone() {
@@ -1392,7 +1392,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: true },
         );
         match state.image_viewer.clone() {
@@ -1402,7 +1402,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: false },
         );
         match state.image_viewer.clone() {
@@ -1413,7 +1413,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 2.0 },
         );
         match state.image_viewer.clone() {
@@ -1423,7 +1423,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 10.0 },
         );
         match state.image_viewer.clone() {
@@ -1433,7 +1433,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 0.01 },
         );
         match state.image_viewer.clone() {
@@ -1445,7 +1445,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let search = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SearchViewedImage,
         );
         let search_reqs = enqueued_actions(search);
@@ -1455,7 +1455,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let search_actions = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SearchViewedImage,
         );
         for i in 0..search_actions.len() {
@@ -1473,51 +1473,51 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyViewedImage,
         );
         let copied = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyViewedImage,
         );
-        assert count_actions(copied.clone(), "copy_image") == 1u64
+        assert count_actions(copied, "copy_image") == 1u64
         for i in 0..copied.len() {
             match copied[i].clone() {
-                .CopyImage { path } => assert path == img1.clone(),
+                .CopyImage { path } => assert path == img1,
                 _ => (),
             }
         }
         let copy_ok = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CopyImageResult { ok: true, error: "" },
         );
         assert count_actions(copy_ok, "expiry") == 1u64
-        assert state.toast_info == Option.Some("Photo copied".clone())
+        assert state.toast_info == Option.Some("Photo copied")
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.CopyImageResult { ok: false, error: "denied".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.CopyImageResult { ok: false, error: "denied" },
         );
-        assert state.toast_error == Option.Some("The photo could not be copied: denied".clone())
+        assert state.toast_error == Option.Some("The photo could not be copied: denied")
 
         // Copiar un mensaje: imagen -> copiar archivo; texto -> copiar texto.
         let copy_img = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.CopyMessage { message_id: "m1".clone(), text: "".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.CopyMessage { message_id: "m1", text: "" },
         );
         assert count_actions(copy_img, "copy_image") == 1u64
         let copy_text = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.CopyMessage { message_id: "m4".clone(), text: "hola".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.CopyMessage { message_id: "m4", text: "hola" },
         );
         assert count_actions(copy_text, "copy_text") == 1u64
 
@@ -1525,30 +1525,30 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let missing = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenFileExternally { path: std.path.join(dir.clone(), "nope.txt") },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenFileExternally { path: std.path.join(dir, "nope.txt") },
         );
         let _ = missing
         assert state.toast_error == Option.Some(wf.app.media_downloads.TEXT_FILE_UNAVAILABLE.clone())
         let external = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.OpenFileExternally { path: doc.clone() },
         );
         assert count_actions(external, "open_system") == 1u64
         let save_as = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SaveViewedImageAs,
         );
-        assert count_actions(save_as.clone(), "save_viewed") == 1u64
+        assert count_actions(save_as, "save_viewed") == 1u64
         for i in 0..save_as.len() {
             match save_as[i].clone() {
                 .SaveViewedImageAs { source, directory, suggested_name } => {
-                    assert source == img1.clone()
-                    assert directory == dir.clone()
+                    assert source == img1
+                    assert directory == dir
                     assert suggested_name == "sun set.jpg"
                 },
                 _ => (),
@@ -1559,22 +1559,22 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let save_direct = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.SaveImageToDownloads { path: img2.clone(), caption: "playa".clone(), sticker: false },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.SaveImageToDownloads { path: img2.clone(), caption: "playa", sticker: false },
         );
         assert count_actions(save_direct, "save_file") == 1u64
         let save_sticker = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.SaveImageToDownloads { path: img2.clone(), caption: "".clone(), sticker: true },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.SaveImageToDownloads { path: img2.clone(), caption: "", sticker: true },
         );
         assert count_actions(save_sticker, "save_file") == 1u64
 
         let go = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.GoToViewedMessage,
         );
         assert count_actions(go, "go_message") == 1u64
@@ -1584,34 +1584,34 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenAvatarViewer { path: "".clone(), name: "Ana".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenAvatarViewer { path: "", name: "Ana" },
         );
         assert state.avatar_viewer is .None
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenAvatarViewer { path: "C:/avatars/ana.jpg".clone(), name: "Ana".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenAvatarViewer { path: "C:/avatars/ana.jpg", name: "Ana" },
         );
         assert state.avatar_viewer is .Some
         state.now_ms = 1_000i64
-        wf.app.media_downloads.start_avatar_press(mut state, "c1".clone())
+        wf.app.media_downloads.start_avatar_press(mut state, "c1")
         state.now_ms = 1_449i64
-        assert !wf.app.media_downloads.take_avatar_hold(mut state, "c1".clone())
+        assert !wf.app.media_downloads.take_avatar_hold(mut state, "c1")
         state.now_ms = 2_000i64
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.StartAvatarPress { key: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.StartAvatarPress { key: "c1" },
         );
         state.now_ms = 2_450i64
         let hold = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.TakeAvatarHold { key: "c1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.TakeAvatarHold { key: "c1" },
         );
         assert count_actions(hold, "redraw") == 1u64
     }
@@ -1622,24 +1622,24 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let tmp = std.r#test.TempDir.with_prefix("wf-media-video")?
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
-        let clip = std.path.join(dir.clone(), "clip.mp4")
-        assert write_file(clip.clone())
+        let clip = std.path.join(dir, "clip.mp4")
+        assert write_file(clip)
         let settings = wf.model.Settings.default()
         let state = wf.app.media_downloads.MediaDownloadsState.new()
         let store = store_with_chat("c1")
-        store.upsert_message(video_msg("v1", "c1", clip.clone()))
-        store.select_chat("c1".clone())
+        store.upsert_message(video_msg("v1", "c1", clip))
+        store.select_chat("c1")
         state.video_prefs.volume = 0.8
 
         let play = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v1" },
         )
-        assert count_actions(play.clone(), "play_video") == 1u64
-        assert count_actions(play.clone(), "start_tick") == 1u64
-        assert count_actions(play.clone(), "set_volume") == 1u64
+        assert count_actions(play, "play_video") == 1u64
+        assert count_actions(play, "start_tick") == 1u64
+        assert count_actions(play, "set_volume") == 1u64
         assert state.video.is_for(("c1", "v1"))
         assert state.video.active
         assert state.video.playing
@@ -1649,16 +1649,16 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let pause = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v1" },
         );
         assert count_actions(pause, "pause_video") == 1u64
         assert !state.video.playing
         let resume = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v1" },
         );
         assert count_actions(resume, "resume_video") == 1u64
         assert state.video.playing
@@ -1667,7 +1667,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoMute,
         );
         assert state.video_prefs.muted
@@ -1675,7 +1675,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoMute,
         );
         assert !state.video_prefs.muted
@@ -1683,7 +1683,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let zero = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SetVideoVolume { volume: 0.0 },
         );
         assert count_actions(zero, "set_volume") == 1u64
@@ -1692,7 +1692,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoMute,
         );
         assert approx(state.video_prefs.volume, 0.5)
@@ -1700,7 +1700,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SetVideoVolume { volume: 0.25 },
         );
         assert approx(state.video_prefs.volume, 0.25)
@@ -1710,10 +1710,10 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let seek = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SeekVideo {
-                chat_id: "c1".clone(),
-                message_id: "v1".clone(),
+                chat_id: "c1",
+                message_id: "v1",
                 seconds: 5.0,
                 dispatch_engine: true
             },
@@ -1724,10 +1724,10 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let drag = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SeekVideo {
-                chat_id: "c1".clone(),
-                message_id: "v1".clone(),
+                chat_id: "c1",
+                message_id: "v1",
                 seconds: 7.0,
                 dispatch_engine: false
             },
@@ -1737,7 +1737,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let step = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepActiveVideo { delta_seconds: -2.0 },
         );
         assert count_actions(step, "seek_video") == 1u64
@@ -1745,21 +1745,21 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.CloseVideoFullscreen,
         );
         assert !state.video_fullscreen
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.OpenVideoFullscreen { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.OpenVideoFullscreen { chat_id: "c1", message_id: "v1" },
         );
         assert state.video_fullscreen
 
         // El reloj consume eventos del motor y pinta el cuadro.
         let gen = state.video.seek_generation
-        let key = ("c1".clone(), "v1".clone())
+        let key = ("c1", "v1")
         state.video_engine.push_event(wf.app.video.VideoEvent.Duration { key: key.clone(), duration: 20.0 })
         let bytes: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
         let frame = wf.app.video.VideoFrame { width: 1u32, height: 1u32, bgra: bytes }
@@ -1772,17 +1772,17 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let tick = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.TickVideo,
         )
         assert count_actions(tick, "present_frame") == 1u64
         assert approx(state.video.duration, 20.0)
         assert approx(state.video.position, 3.0)
-        state.video_engine.push_event(wf.app.video.VideoEvent.Failed { key: key.clone(), message: "boom".clone() })
+        state.video_engine.push_event(wf.app.video.VideoEvent.Failed { key: key.clone(), message: "boom" })
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.TickVideo,
         );
         assert state.video.error == Option.Some(wf.app.media_downloads.TEXT_VIDEO_PLAY_FAILED.clone())
@@ -1793,19 +1793,19 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         let restart = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v1".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v1" },
         );
         let _ = restart
         assert state.video.active
-        store.select_chat("c2".clone())
+        store.select_chat("c2")
         let moved = wf.app.media_downloads.update(
             mut state,
             mut store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.TickVideo,
         )
-        assert count_actions(moved.clone(), "stop_video") == 1u64
+        assert count_actions(moved, "stop_video") == 1u64
         assert count_actions(moved, "stop_tick") == 1u64
         assert state.video.key is .None
         assert !state.video.active
@@ -1813,45 +1813,45 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         // Un video ausente espera su descarga y aplica el seek pendiente.
         let wait_state = wf.app.media_downloads.MediaDownloadsState.new()
         let wait_store = store_with_chat("c1")
-        let missing = std.path.join(dir.clone(), "missing.mp4")
-        wait_store.upsert_message(video_msg("v2", "c1", missing.clone()))
-        wait_store.select_chat("c1".clone())
+        let missing = std.path.join(dir, "missing.mp4")
+        wait_store.upsert_message(video_msg("v2", "c1", missing))
+        wait_store.select_chat("c1")
         let waiting = wf.app.media_downloads.update(
             mut wait_state,
             mut wait_store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v2".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v2" },
         )
         assert enqueued_actions(waiting).len() == 1u64
         assert wait_state.video.waiting
-        assert wait_state.attachment_play_requested == Option.Some(wf.app.media_downloads.pair_key("c1".clone(), "v2".clone()))
+        assert wait_state.attachment_play_requested == Option.Some(wf.app.media_downloads.pair_key("c1", "v2"))
         let pending_seek = wf.app.media_downloads.update(
             mut wait_state,
             mut wait_store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.SeekVideo {
-                chat_id: "c1".clone(),
-                message_id: "v2".clone(),
+                chat_id: "c1",
+                message_id: "v2",
                 seconds: 4.0,
                 dispatch_engine: true
             },
         );
         assert count_actions(pending_seek, "seek_video") == 0u64
         assert wait_state.video_seek_pending is .Some
-        let clip2 = std.path.join(dir.clone(), "clip2.mp4")
-        assert write_file(clip2.clone())
+        let clip2 = std.path.join(dir, "clip2.mp4")
+        assert write_file(clip2)
         let arrived = wf.app.media_downloads.update(
             mut wait_state,
             mut wait_store,
-            settings.clone(),
+            settings,
             wf.app.media_downloads.MediaDownloadsMsg.AttachmentDownloaded {
-                chat_id: "c1".clone(),
-                message_id: "v2".clone(),
+                chat_id: "c1",
+                message_id: "v2",
                 local_path: clip2.clone()
             },
         )
-        assert count_actions(arrived.clone(), "play_video") == 1u64
-        assert count_actions(arrived.clone(), "seek_video") == 1u64
+        assert count_actions(arrived, "play_video") == 1u64
+        assert count_actions(arrived, "seek_video") == 1u64
         assert wait_state.video.active
         assert wait_state.video.playing
         assert approx(wait_state.video.position, 4.0)
@@ -1860,18 +1860,18 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         // Si la descarga falla, la burbuja explica el motivo.
         let fail_state = wf.app.media_downloads.MediaDownloadsState.new()
         let fail_store = store_with_chat("c1")
-        fail_store.upsert_message(video_msg("v3", "c1", std.path.join(dir.clone(), "missing3.mp4")))
+        fail_store.upsert_message(video_msg("v3", "c1", std.path.join(dir, "missing3.mp4")))
         let _ = wf.app.media_downloads.update(
             mut fail_state,
             mut fail_store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1".clone(), message_id: "v3".clone() },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoPlayback { chat_id: "c1", message_id: "v3" },
         );
         let _ = wf.app.media_downloads.update(
             mut fail_state,
             mut fail_store,
-            settings.clone(),
-            wf.app.media_downloads.MediaDownloadsMsg.AttachmentFailed { chat_id: "c1".clone(), message_id: "v3".clone(), retryable: true },
+            settings,
+            wf.app.media_downloads.MediaDownloadsMsg.AttachmentFailed { chat_id: "c1", message_id: "v3", retryable: true },
         );
         assert !fail_state.video.waiting
         assert fail_state.video.error == Option.Some(wf.app.media_downloads.TEXT_FILE_RETRY.clone())

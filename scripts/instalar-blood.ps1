@@ -9,15 +9,18 @@ $RepoRoot = Split-Path -Parent $BloodRoot
 $BuildDir = Join-Path $BloodRoot "build"
 
 $AppExe = Join-Path $BuildDir "whatfast-blood.exe"
-$BackendExe = Join-Path $BuildDir "whatfast-backend-blood.exe"
+# Sidecar real de WhatsApp (Rust/Go): el backend que habla con WhatsApp.
+# Se instala como whatfast-backend.exe junto a la app para que App.start lo detecte.
+$BackendExe = Join-Path $RepoRoot "dist\whatfast-backend.exe"
+$BloodBackendExe = Join-Path $BuildDir "whatfast-backend-blood.exe"
 $LocalesSrc = Join-Path $BloodRoot "pkg\i18n\locales"
 $IconPath = Join-Path $RepoRoot "assets\icons\icon.ico"
 
-if (-not (Test-Path $AppExe)) { throw "Falta $AppExe (corre scripts\build-win.cmd --release all)" }
-if (-not (Test-Path $BackendExe)) { throw "Falta $BackendExe (corre scripts\build-win.cmd --release all)" }
+if (-not (Test-Path $AppExe)) { throw "Falta $AppExe (corre scripts\build-win.cmd --release app)" }
+if (-not (Test-Path $BackendExe)) { throw "Falta el sidecar real $BackendExe" }
 
 # Cerrar instancia previa de Whatfast Blood si esta abierta (no toca Whatfast Rust!)
-Get-Process -Name "whatfast-blood", "whatfast-backend-blood" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Get-Process -Name "whatfast-blood" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 300
 
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
@@ -25,7 +28,10 @@ $LocalesDst = Join-Path $InstallDir "locales"
 New-Item -ItemType Directory -Force -Path $LocalesDst | Out-Null
 
 Copy-Item -Force $AppExe (Join-Path $InstallDir "whatfast-blood.exe")
-Copy-Item -Force $BackendExe (Join-Path $InstallDir "whatfast-backend-blood.exe")
+Copy-Item -Force $BackendExe (Join-Path $InstallDir "whatfast-backend.exe")
+if (Test-Path $BloodBackendExe) {
+    Copy-Item -Force $BloodBackendExe (Join-Path $InstallDir "whatfast-backend-blood.exe")
+}
 foreach ($lang in @("en.json", "es.json", "zh.json")) {
     $src = Join-Path $LocalesSrc $lang
     if (Test-Path $src) {
