@@ -309,8 +309,11 @@ priv fn render_step(
     app: wf.app.shell.App,
     mut w: ui.Scene<wf.app.shell.Msg>,
     mut sh: ui.Window,
-) -> ui.engine.FrameKind needs { std.sys.Fs, wf.platform.WinPlatform } {
-    ui.prepare_headless_measure(mut w)
+) -> ui.engine.FrameKind needs { ui.WindowHost, std.sys.Fs, wf.platform.WinPlatform } {
+    // Medicion real de DirectWrite, la misma que usa el app en vivo: los anchos
+    // de cada cara coinciden con la tinta y el wrap reserva las lineas exactas.
+    let text = ui.Window.host_text(sh)
+    ui.prepare_host_measure_window(mut w, text)
     let ctx = ui.step_begin(mut w, mut sh)
     if (ctx.flags & ui.STEP_FLAG_NEED_DRAW) != 0u8 {
         let drawn = false
@@ -321,7 +324,7 @@ priv fn render_step(
         drawn = true
         ui.step_end_draw(mut w, ctx.kind)
     }
-    ui.step_finish(mut w, mut sh, PropText {}, ctx)
+    ui.engine.step_finish_host(mut w, mut sh, text, ctx)
 }
 
 priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h: f32) -> u8 needs {

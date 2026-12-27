@@ -723,7 +723,7 @@ priv fn seed_agents(mut app: wf.app.shell.App) needs { std.sys.Clock } {
     panel.state.edit = grant_codex
     panel.state.mode = wf.app.agents_panel.ChatsMode.Chosen
     panel.state.checked = ["chat-0".clone(), "chat-2".clone()]
-    panel.state.notice = Option<str>.Some("Agent connected".clone())
+    panel.state.notice = Option<str>.Some(app.catalog.t("Agent connected"))
     panel.state.error = Option<str>.None
     panel.per_hour_field = "45".clone()
     panel.hours_field = "09:00-17:00".clone()

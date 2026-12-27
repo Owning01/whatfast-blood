@@ -1,0 +1,131 @@
+namespace wf.app.w3_f3_tests
+
+// Regresiones de W3-F3: etiquetas completas (sin truncados por medicion),
+// subtitulos y descripciones con wrap real, y el aviso del demo traducido.
+
+priv fn es_catalog() -> wf.i18n.Catalog needs { std.sys.Fs } {
+    let out = wf.i18n.load_from_dir("pkg/i18n/locales")
+    wf.i18n.set_locale(mut out, wf.i18n.Locale.Es)
+    out
+}
+
+priv fn demo_app(catalog: wf.i18n.Catalog) -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: ""
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: 1_770_000_000_000i64
+    })
+    wf.app.shell.App.new(backend, catalog, "", 0i32)
+}
+
+priv fn decl_has_exact(decl: ui.engine.Decl, want: str) -> bool {
+    let found = false
+    for i in 0..decl.kind.len() {
+        if (decl.kind[i] is .Text || decl.kind[i] is .Button) && decl.text_len[i] > 0u32 {
+            let from = decl.text_at[i].to_u64()
+            let to = from + decl.text_len[i].to_u64()
+            let t = std.text.from_utf8_lossy(decl.bytes.view_range(from, to))
+            if t == want { found = true }
+        }
+    }
+    found
+}
+
+test "w3-f3: agents renders complete labels, subtitle and localized notice" {
+    let cat = wf.i18n.Catalog.fallback()
+    provide { std.sys.SystemFs } { cat = es_catalog() }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        assert cat.t("Agent connected") == "Agente conectado"
+        let app = demo_app(cat.clone())
+        let _ = app.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app)
+        wf.app.visual_demo.apply_screen(mut app, "agents")
+        assert app.screens.agents.state.notice == Option<str>.Some("Agente conectado".clone())
+        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app, mut v)
+        let d = v.decl
+        let subtitle = cat.t("Connect an AI harness to this WhatsApp account with one click.")
+        assert subtitle == "Conectá un harness de IA a esta cuenta de WhatsApp con un clic."
+        assert decl_has_exact(d, subtitle)
+        assert decl_has_exact(d, "Conectá un harness de IA a esta cuenta de WhatsApp con un clic.")
+        assert decl_has_exact(d, "Desconectar")
+        assert decl_has_exact(d, "Conectar")
+        assert decl_has_exact(d, "Elegir archivo de configuración…")
+        assert decl_has_exact(d, "Escribir el servidor de nuevo")
+        assert decl_has_exact(d, "Guardar permisos")
+        assert decl_has_exact(d, "Agente conectado")
+        assert !decl_has_exact(d, "Desconec…")
+        assert !decl_has_exact(d, "Conec…")
+        assert !decl_has_exact(d, "Elegir archivo de configuraci…")
+        assert !decl_has_exact(d, "Escribir el servidor de nu…")
+        assert !decl_has_exact(d, "Guardar permi…")
+        app.close()
+    }
+}
+
+test "w3-f3: command palette keeps the whole shortcut and settings Reset label" {
+    let cat = wf.i18n.Catalog.fallback()
+    provide { std.sys.SystemFs } { cat = es_catalog() }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = demo_app(cat.clone())
+        let _ = app.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app)
+        wf.app.visual_demo.apply_screen(mut app, "command-palette")
+        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app, mut v)
+        assert decl_has_exact(v.decl, "Ctrl+Shift+D")
+        assert !decl_has_exact(v.decl, "Ctrl+Shift…")
+        app.close()
+
+        let app2 = demo_app(cat.clone())
+        let _ = app2.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app2)
+        wf.app.visual_demo.apply_screen(mut app2, "settings")
+        let v2 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app2, mut v2)
+        assert decl_has_exact(v2.decl, "Restablecer")
+        assert !decl_has_exact(v2.decl, "Restable…")
+        app2.close()
+    }
+}
+
+test "w3-f3: dialogs render the full PIN description and group/logout copy" {
+    let cat = wf.i18n.Catalog.fallback()
+    provide { std.sys.SystemFs } { cat = es_catalog() }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = demo_app(cat.clone())
+        let _ = app.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app)
+        wf.app.visual_demo.apply_screen(mut app, "pin-dialog")
+        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app, mut v)
+        let pin_desc = cat.t("Ask for a PIN of 4 to 8 digits when the app starts.")
+        assert pin_desc == "Pide un PIN de 4 a 8 dígitos cuando arranca la aplicación."
+        assert decl_has_exact(v.decl, pin_desc)
+        assert !decl_has_exact(v.decl, "Pide un PIN de 4 a 8 dígitos cuando arranca la")
+        app.close()
+
+        let app2 = demo_app(cat.clone())
+        let _ = app2.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app2)
+        wf.app.visual_demo.apply_screen(mut app2, "create-group")
+        let v2 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app2, mut v2)
+        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_NEW_GROUP))
+        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_NO_DIRECT_CHAT))
+        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_CREATE_GROUP))
+        app2.close()
+
+        let app3 = demo_app(cat.clone())
+        let _ = app3.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app3)
+        wf.app.visual_demo.apply_screen(mut app3, "confirm-logout")
+        let v3 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app3, mut v3)
+        assert decl_has_exact(v3.decl, cat.t(wf.app.overlays.TEXT_LOGOUT_DESC))
+        assert decl_has_exact(v3.decl, cat.t(wf.app.overlays.TEXT_LOGOUT))
+        app3.close()
+    }
+}
