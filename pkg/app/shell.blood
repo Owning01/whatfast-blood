@@ -50,6 +50,23 @@ pub const COMPACT_VIEWPORT_WIDTH: f32 = 800.0f32
 /// Debounce del guardado de borradores (ms).
 pub const DRAFT_SAVE_DEBOUNCE_MS: i64 = 400i64
 
+/// Tope de descargas de media en vuelo (oraculo media_downloads.rs: 4).
+pub const MEDIA_PENDING_LIMIT: u64 = 4u64
+
+/// Un avatar sin foto o vencido se vuelve a pedir a los 15 minutos
+/// (oraculo rpc_events.rs AVATAR_REFRESH / AVATAR_REFRESH_MS).
+pub const AVATAR_REFRESH_MS: u64 = 15u64 * 60u64 * 1_000u64
+
+/// Espera base antes de reintentar una descarga fallida (5 s por intento,
+/// hasta tres intentos: oraculo rpc.rs MAX_RETRIES).
+pub const MEDIA_RETRY_BASE_MS: u64 = 5_000u64
+
+/// Reintentos automaticos de una descarga de media.
+pub const MEDIA_RETRY_MAX: u8 = 3u8
+
+/// Espera antes de reintentar una descarga vencida por timeout.
+pub const MEDIA_TIMEOUT_RETRY_MS: u64 = 10_000u64
+
 /// Texts shown by the real backend screens (port of the oracle keys).
 pub const REAL_BACKEND_STOPPED: str = "Backend stopped. Restart Whatfast to reconnect."
 pub const REAL_START_FAILED: str = "Whatfast could not start. Restart Whatfast."
@@ -218,6 +235,23 @@ pub struct App {
     pub participant_avatar_attempted: Set<str> = Set.new()
     /// Ruta local del avatar de cada participante, por participant_id.
     pub participant_avatars: Map<str, str> = Map.new()
+    /// Descargas de media en modo real: reintentos de avatares, colas de
+    /// fotos y adjuntos, fechas de reintento y fallas (oraculo
+    /// media_downloads.rs / rpc_events.rs).
+    pub avatar_retry_at_ms: Map<str, u64> = Map.new()
+    pub avatar_retries: Map<str, u8> = Map.new()
+    pub participant_avatar_retry_at_ms: Map<str, u64> = Map.new()
+    pub participant_avatar_retries: Map<str, u8> = Map.new()
+    pub image_download_attempted: Set<str> = Set.new()
+    pub image_download_queue: Vec<(str, str)> = []
+    pub image_retry_at_ms: Map<str, u64> = Map.new()
+    pub image_retries: Map<str, u8> = Map.new()
+    pub image_download_failures: Map<str, str> = Map.new()
+    pub attachment_download_attempted: Set<str> = Set.new()
+    pub attachment_download_queue: Vec<(str, str)> = []
+    pub attachment_retry_at_ms: Map<str, u64> = Map.new()
+    pub attachment_retries: Map<str, u8> = Map.new()
+    pub attachment_failures: Map<str, str> = Map.new()
     /// Hay imagenes referenciadas esperando turno de decodificacion/subida.
     pub image_pending: bool = false
     pub statuses_loaded: bool = false
@@ -609,57 +643,25 @@ priv fn App.selected_participant_ids(app: App, selected: str) -> Vec<str> {
     out
 }
 
-/// Pide una vez los avatares de los chats visibles y del chat abierto
-/// (GetChatAvatar / GetParticipantAvatar) y guarda las rutas resultantes.
+/// Pide los avatares que la ventana necesita y, en modo real, bombea las
+/// descargas de media pendientes (fotos, adjuntos y avatares).
+///
+/// Port de `load_avatar` / `load_participant_avatar` y de los pedidos por
+/// fila visible del oraculo (render/sidebar.rs, render/conversation.rs): los
+/// avatares se piden para las filas visibles de la columna de chats, el chat
+/// abierto, los participantes y remitentes de estados/reacciones visibles,
+/// con tope de cuatro descargas en vuelo.
 pub fn App.ensure_avatars(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
-    let selected = match app.store.selected_chat_id.clone() {
-        .Some(id) => id
-        .None => "".clone(),
-    }
-    let chat_ids: Vec<str> = []
-    let limit: u64 = if app.real_mode { 16u64 } else { 20u64 }
-    for i in 0..app.store.chats.len() {
-        let chat = app.store.chats[i].clone()
-        if chat.id.is_empty() {
-            continue
-        }
-        if i >= limit && chat.id != selected {
-            continue
-        }
-        if app.avatar_attempted.contains(chat.id.clone()) {
-            continue
-        }
-        chat_ids.push(chat.id)
-    }
-    let participant_ids = app.selected_participant_ids(selected.clone())
     if app.real_mode {
-        for i in 0..chat_ids.len() {
-            let _ = app.avatar_attempted.insert(chat_ids[i].clone())
-        }
-        for i in 0..participant_ids.len() {
-            let _ = app.participant_avatar_attempted.insert(participant_ids[i].clone())
-        }
-        if chat_ids.is_empty() && participant_ids.is_empty() {
-            return
-        }
-        match move app.backend {
-            .Real(client) => {
-                for i in 0..chat_ids.len() {
-                    let _ = client.request_get_chat_avatar(chat_ids[i].clone())
-                }
-                for i in 0..participant_ids.len() {
-                    let _ = client.request_get_participant_avatar(participant_ids[i].clone())
-                }
-                app.backend = .Real(client)
-            },
-            .Fake(fake) => {
-                app.backend = .Fake(fake)
-            },
-        }
+        app.pump_media_downloads()
         return
     }
+    let chat_ids = app.avatar_chat_candidates()
     for i in 0..chat_ids.len() {
         let cid = chat_ids[i].clone()
+        if app.avatar_attempted.contains(cid.clone()) {
+            continue
+        }
         let _ = app.avatar_attempted.insert(cid.clone())
         let envs = app.fake_request(wf.protocol.RpcRequest_Request.GetChatAvatar(wf.protocol.GetChatAvatarRequest {
             chat_id: cid.clone()
@@ -677,8 +679,19 @@ pub fn App.ensure_avatars(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
             }
         }
     }
-    for i in 0..participant_ids.len() {
+    let participant_ids = app.avatar_participant_candidates()
+    let limit = if participant_ids.len() < 24u64 { participant_ids.len() } else { 24u64 }
+    for i in 0..limit {
         let pid = participant_ids[i].clone()
+        if app.participant_avatar_attempted.contains(pid.clone()) {
+            continue
+        }
+        match app.participant_avatars.lookup_str(pid.clone()) {
+            .Some(path) => if !path.is_empty() {
+                continue
+            },
+            .None => (),
+        }
         let _ = app.participant_avatar_attempted.insert(pid.clone())
         let envs = app.fake_request(wf.protocol.RpcRequest_Request.GetParticipantAvatar(wf.protocol.GetParticipantAvatarRequest {
             participant_id: pid.clone()
@@ -696,6 +709,718 @@ pub fn App.ensure_avatars(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
             }
         }
     }
+}
+
+/// Chats visibles cuyos avatares faltan: la ventana virtual de la columna,
+/// el chat abierto y los archivados cuando se los mira.
+priv fn App.avatar_chat_candidates(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let ids = wf.app.sidebar.visible_chat_ids(app.sidebar.clone(), app.store)
+    let rows = ids.len()
+    let loading = wf.app.sidebar.has_more(app.sidebar.clone())
+    let content_h = wf.app.sidebar.chat_list_content_for(app.sidebar.clone(), rows, loading)
+    let view_h = if app.sidebar.chat_list_view_h > 0.0 {
+        app.sidebar.chat_list_view_h
+    } else {
+        600.0
+    }
+    let win = wf.app.sidebar.chat_list_window(app.sidebar.clone(), content_h, rows, view_h)
+    let start = if win.first < rows { win.first } else { rows }
+    let end = if win.end < rows { win.end } else { rows }
+    let i = start
+    while i < end {
+        let id = ids[i].clone()
+        match app.store.chat_by_id(id.clone()) {
+            .Some(chat) => if chat.avatar_path.is_empty() && seen.lookup_str(id.clone()).is_none() {
+                let _ = seen.insert(id.clone(), true)
+                out.push(id)
+            },
+            .None => (),
+        }
+        i += 1u64
+    }
+    match app.store.selected_chat_id.clone() {
+        .Some(sel) => match app.store.chat_by_id(sel.clone()) {
+            .Some(chat) => if chat.avatar_path.is_empty() && seen.lookup_str(sel.clone()).is_none() {
+                let _ = seen.insert(sel.clone(), true)
+                out.push(sel)
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+    if app.nav == .Archive {
+        let archived = wf.app.sidebar.archived_chat_ids(app.store)
+        let limit = if archived.len() < 24u64 { archived.len() } else { 24u64 }
+        for k in 0..limit {
+            let id = archived[k].clone()
+            match app.store.chat_by_id(id.clone()) {
+                .Some(chat) => if chat.avatar_path.is_empty() && seen.lookup_str(id.clone()).is_none() {
+                    let _ = seen.insert(id.clone(), true)
+                    out.push(id)
+                },
+                .None => (),
+            }
+        }
+    }
+    out
+}
+
+/// Participantes, remitentes y reacciones visibles (incluido el propio)
+/// cuyos avatares faltan.
+priv fn App.avatar_participant_candidates(app: App) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen: Map<str, bool> = Map.new()
+    let selected = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => "".clone(),
+    }
+    if !selected.is_empty() {
+        let messages = app.store.messages_for(selected.clone())
+        for i in 0..messages.len() {
+            let message = messages[i].clone()
+            if !message.from_me && message.sender_avatar_path.is_empty() {
+                add_participant_id(mut seen, mut out, message.sender_id.clone())
+            }
+            for ri in 0..message.reactions.len() {
+                let reaction = message.reactions[ri].clone()
+                if reaction.sender_avatar_path.is_empty() {
+                    add_participant_id(mut seen, mut out, reaction.sender_id.clone())
+                }
+            }
+        }
+        match app.store.group_info_by_chat.lookup_str(selected.clone()) {
+            .Some(info) => {
+                for pi in 0..info.participants.len() {
+                    let participant = info.participants[pi].clone()
+                    add_participant_id(mut seen, mut out, participant.participant_id.clone())
+                }
+            },
+            .None => (),
+        }
+    }
+    let groups = app.screens.statuses.groups.clone()
+    for gi in 0..groups.len() {
+        let group = groups[gi].clone()
+        if status_avatar_path(group.clone()).is_empty() {
+            add_participant_id(mut seen, mut out, group.sender_id.clone())
+        }
+    }
+    match app.overlays.reaction_details.state.clone() {
+        .Some(details) => {
+            for i in 0..details.reactions.len() {
+                let reaction = details.reactions[i].clone()
+                if reaction.sender_avatar_path.is_empty() {
+                    add_participant_id(mut seen, mut out, reaction.sender_id.clone())
+                }
+            }
+        },
+        .None => (),
+    }
+    out
+}
+
+/// Descargas de media en vuelo del RpcClient real.
+priv fn App.pending_media_count(mut app: App) -> u64 {
+    let count: u64 = 0u64
+    match move app.backend {
+        .Real(client) => {
+            let value = wf.app.rpc.RpcClient.pending_media_count(client)
+            app.backend = .Real(client)
+            count = value
+        },
+        .Fake(fake) => {
+            app.backend = .Fake(fake)
+        },
+    }
+    count
+}
+
+/// Vence las peticiones que pasaron su deadline; el oraculo las trata como
+/// timeout y libera los marcadores de descarga.
+priv fn App.expire_real_requests(mut app: App) -> Vec<wf.app.rpc.PendingRequest> needs { std.sys.Clock } {
+    let out: Vec<wf.app.rpc.PendingRequest> = []
+    match move app.backend {
+        .Real(client) => {
+            let expired = wf.app.rpc.RpcClient.expire(mut client)
+            app.backend = .Real(client)
+            for i in 0..expired.len() {
+                let pair = expired[i].clone()
+                out.push(pair.1.clone())
+            }
+        },
+        .Fake(fake) => {
+            app.backend = .Fake(fake)
+        },
+    }
+    out
+}
+
+/// Reintento con espera creciente (5 s por intento, hasta tres intentos).
+priv fn next_media_retry(mut retries: Map<str, u8>, key: str, retryable: bool) -> Option<u8> {
+    if !retryable {
+        return Option<u8>.None
+    }
+    let count = match retries.lookup_str(key.clone()) {
+        .Some(value) => value,
+        .None => 0u8,
+    }
+    if count >= MEDIA_RETRY_MAX {
+        return Option<u8>.None
+    }
+    let next = count + 1u8
+    let _ = retries.insert(key.clone(), next)
+    Option<u8>.Some(next)
+}
+
+/// Falla de una descarga de media: guarda la etiqueta de error y programa el
+/// reintento cuando el error es transitorio (oraculo rpc_events.rs).
+pub fn App.handle_media_request_failed(
+    mut app: App,
+    pending: wf.app.rpc.PendingRequest,
+    retryable: bool,
+) needs { std.sys.Clock } {
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    match pending.clone() {
+        .Avatar { chat_id } => {
+            let retries = app.avatar_retries.clone()
+            match next_media_retry(mut retries, chat_id.clone(), retryable) {
+                .Some(attempt) => {
+                    app.avatar_retries = retries
+                    let _ = app.avatar_attempted.remove(chat_id.clone())
+                    let delay = MEDIA_RETRY_BASE_MS * attempt.to_u64()
+                    let _ = app.avatar_retry_at_ms.insert(chat_id, now_ms + delay)
+                },
+                .None => (),
+            }
+        },
+        .ParticipantAvatar { participant_id } => {
+            let retry_key = "participant:${participant_id}"
+            let retries = app.participant_avatar_retries.clone()
+            match next_media_retry(mut retries, retry_key, retryable) {
+                .Some(attempt) => {
+                    app.participant_avatar_retries = retries
+                    let _ = app.participant_avatar_attempted.remove(participant_id.clone())
+                    let delay = MEDIA_RETRY_BASE_MS * attempt.to_u64()
+                    let _ = app.participant_avatar_retry_at_ms.insert(participant_id, now_ms + delay)
+                },
+                .None => (),
+            }
+        },
+        .MessageImage { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            let sticker = wf.app.media_downloads.message_is_sticker(app.store, message_id.clone())
+            let label = if sticker {
+                app.catalog.t(wf.app.media_downloads.TEXT_STICKER_RETRY)
+            } else {
+                app.catalog.t(wf.app.media_downloads.TEXT_PHOTO_RETRY)
+            }
+            let _ = app.image_download_failures.insert(key.clone(), label)
+            let retries = app.image_retries.clone()
+            match next_media_retry(mut retries, key.clone(), retryable) {
+                .Some(attempt) => {
+                    app.image_retries = retries
+                    let _ = app.image_download_attempted.remove(key.clone())
+                    let delay = MEDIA_RETRY_BASE_MS * attempt.to_u64()
+                    let _ = app.image_retry_at_ms.insert(key, now_ms + delay)
+                },
+                .None => (),
+            }
+        },
+        .MessageAttachment { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            let label = if retryable {
+                app.catalog.t(wf.app.media_downloads.TEXT_FILE_RETRY)
+            } else {
+                app.catalog.t(wf.app.media_downloads.TEXT_FILE_UNAVAILABLE)
+            }
+            let _ = app.attachment_failures.insert(key.clone(), label)
+            let retries = app.attachment_retries.clone()
+            match next_media_retry(mut retries, key.clone(), retryable) {
+                .Some(attempt) => {
+                    app.attachment_retries = retries
+                    let _ = app.attachment_download_attempted.remove(key.clone())
+                    let delay = MEDIA_RETRY_BASE_MS * attempt.to_u64()
+                    let _ = app.attachment_retry_at_ms.insert(key, now_ms + delay)
+                },
+                .None => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+/// Timeout de una descarga de media: etiqueta de timeout y reintento.
+pub fn App.handle_media_request_timed_out(
+    mut app: App,
+    pending: wf.app.rpc.PendingRequest,
+) needs { std.sys.Clock } {
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    match pending.clone() {
+        .Avatar { chat_id } => {
+            let _ = app.avatar_attempted.remove(chat_id.clone())
+            let _ = app.avatar_retry_at_ms.insert(chat_id, now_ms + MEDIA_TIMEOUT_RETRY_MS)
+        },
+        .ParticipantAvatar { participant_id } => {
+            let _ = app.participant_avatar_attempted.remove(participant_id.clone())
+            let _ = app.participant_avatar_retry_at_ms.insert(participant_id, now_ms + MEDIA_TIMEOUT_RETRY_MS)
+        },
+        .MessageImage { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            let sticker = wf.app.media_downloads.message_is_sticker(app.store, message_id.clone())
+            let label = if sticker {
+                app.catalog.t(wf.app.media_downloads.TEXT_STICKER_TIMEOUT)
+            } else {
+                app.catalog.t(wf.app.media_downloads.TEXT_PHOTO_TIMEOUT)
+            }
+            let _ = app.image_download_failures.insert(key.clone(), label)
+            let retries = app.image_retries.clone()
+            match next_media_retry(mut retries, key.clone(), true) {
+                .Some(attempt) => {
+                    app.image_retries = retries
+                    let _ = app.image_download_attempted.remove(key.clone())
+                    let _ = app.image_retry_at_ms.insert(key, now_ms + MEDIA_TIMEOUT_RETRY_MS * attempt.to_u64())
+                },
+                .None => (),
+            }
+        },
+        .MessageAttachment { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            let _ = app.attachment_failures.insert(key.clone(), app.catalog.t(wf.app.media_downloads.TEXT_FILE_TIMEOUT))
+            let retries = app.attachment_retries.clone()
+            match next_media_retry(mut retries, key.clone(), true) {
+                .Some(attempt) => {
+                    app.attachment_retries = retries
+                    let _ = app.attachment_download_attempted.remove(key.clone())
+                    let _ = app.attachment_retry_at_ms.insert(key, now_ms + MEDIA_TIMEOUT_RETRY_MS * attempt.to_u64())
+                },
+                .None => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn queue_has_pair(queue: Vec<(str, str)>, a: str, b: str) -> bool {
+    for i in 0..queue.len() {
+        let pair = queue[i].clone()
+        if pair.0 == a && pair.1 == b {
+            return true
+        }
+    }
+    false
+}
+
+/// Encola una foto para bajar respetando el intento previo y la espera.
+pub fn App.queue_image_download(mut app: App, chat_id: str, message_id: str) needs { std.sys.Clock } {
+    let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    if app.image_download_attempted.contains(key.clone()) {
+        return
+    }
+    if queue_has_pair(app.image_download_queue.clone(), chat_id.clone(), message_id.clone()) {
+        return
+    }
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    match app.image_retry_at_ms.lookup_str(key.clone()) {
+        .Some(at) => if at > now_ms {
+            return
+        },
+        .None => (),
+    }
+    let _ = app.image_retry_at_ms.remove(key)
+    let queue = app.image_download_queue.clone()
+    app.image_download_queue = wf.app.media_downloads.enqueue_download(queue, (chat_id.clone(), message_id.clone()), false)
+}
+
+/// Encola una foto al frente (clic en una foto sin descargar o reintento).
+pub fn App.prioritize_image_download(mut app: App, chat_id: str, message_id: str) needs { std.sys.Clock } {
+    let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    let _ = app.image_retry_at_ms.remove(key)
+    let queue = app.image_download_queue.clone()
+    app.image_download_queue = wf.app.media_downloads.enqueue_download(queue, (chat_id.clone(), message_id.clone()), true)
+}
+
+/// Encola un adjunto (video, audio o archivo) para bajar.
+pub fn App.queue_attachment_download(mut app: App, chat_id: str, message_id: str) needs { std.sys.Clock } {
+    let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    if app.attachment_download_attempted.contains(key.clone()) {
+        return
+    }
+    if queue_has_pair(app.attachment_download_queue.clone(), chat_id.clone(), message_id.clone()) {
+        return
+    }
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    match app.attachment_retry_at_ms.lookup_str(key.clone()) {
+        .Some(at) => if at > now_ms {
+            return
+        },
+        .None => (),
+    }
+    let _ = app.attachment_retry_at_ms.remove(key)
+    let queue = app.attachment_download_queue.clone()
+    app.attachment_download_queue = wf.app.media_downloads.enqueue_download(queue, (chat_id.clone(), message_id.clone()), false)
+}
+
+/// Encola un adjunto al frente (el usuario lo pidio).
+pub fn App.prioritize_attachment_download(mut app: App, chat_id: str, message_id: str) needs { std.sys.Clock } {
+    let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+    let _ = app.attachment_retry_at_ms.remove(key)
+    let queue = app.attachment_download_queue.clone()
+    app.attachment_download_queue = wf.app.media_downloads.enqueue_download(queue, (chat_id.clone(), message_id.clone()), true)
+    let _ = app.attachment_download_attempted.remove(wf.app.media_downloads.pair_key(chat_id, message_id))
+}
+
+/// Si el archivo del adjunto falta en disco.
+pub fn App.attachment_file_missing(app: App, attachment: wf.protocol.AttachmentContent) -> bool needs { std.sys.Fs } {
+    if attachment.local_path.is_empty() {
+        return true
+    }
+    !wf.app.media_downloads.file_exists(attachment.local_path.clone())
+}
+
+/// Baja los adjuntos de un mensaje nuevo apenas llega, si entra en el tope
+/// de descarga automatica de los ajustes (oraculo auto_download_message_media).
+priv fn App.auto_download_message_media(mut app: App, message: wf.protocol.Message) needs { std.sys.Clock, std.sys.Fs } {
+    if !app.real_mode || !app.connected {
+        return
+    }
+    if message.from_me || message.revoked {
+        return
+    }
+    if message.chat_id == "status@broadcast" {
+        return
+    }
+    let statuses_chat = app.screens.statuses.statuses_chat.clone()
+    if !statuses_chat.is_empty() && message.chat_id == statuses_chat {
+        return
+    }
+    let max_mb = app.screens.settings.settings.auto_download_max_mb
+    let max_bytes = max_mb.to_u64() * 1_048_576u64
+    match wf.app.media_downloads.auto_download_target(message.clone(), max_bytes) {
+        .Image => match message.content.clone() {
+            .Some(.Image(image)) => if wf.app.helpers.image_needs_download(image) {
+                app.queue_image_download(message.chat_id.clone(), message.id.clone())
+            },
+            _ => (),
+        },
+        .Attachment => match message.content.clone() {
+            .Some(.Attachment(attachment)) => if app.attachment_file_missing(attachment.clone()) {
+                app.queue_attachment_download(message.chat_id.clone(), message.id.clone())
+            },
+            _ => (),
+        },
+        .None => (),
+    }
+}
+
+priv fn App.request_chat_avatar(mut app: App, chat_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let request = wf.protocol.RpcRequest_Request.GetChatAvatar(wf.protocol.GetChatAvatarRequest {
+        chat_id: chat_id.clone()
+    })
+    let pending = wf.app.rpc.PendingRequest.Avatar { chat_id: chat_id.clone() }
+    match app.real_send_request(request, pending) {
+        .Ok(_) => {
+            let _ = app.avatar_attempted.insert(chat_id.clone())
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn App.request_participant_avatar(mut app: App, participant_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let request = wf.protocol.RpcRequest_Request.GetParticipantAvatar(wf.protocol.GetParticipantAvatarRequest {
+        participant_id: participant_id.clone()
+    })
+    let pending = wf.app.rpc.PendingRequest.ParticipantAvatar { participant_id: participant_id.clone() }
+    match app.real_send_request(request, pending) {
+        .Ok(_) => {
+            let _ = app.participant_avatar_attempted.insert(participant_id.clone())
+            true
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn App.pump_image_queue(mut app: App, starting: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let in_flight = starting
+    let pumping = true
+    while pumping && in_flight < MEDIA_PENDING_LIMIT {
+        let queue = app.image_download_queue.clone()
+        let popped = wf.app.media_downloads.pop_front(mut queue)
+        app.image_download_queue = queue
+        match popped {
+            .None => {
+                pumping = false
+            },
+            .Some(pair) => {
+                let chat_id = pair.0.clone()
+                let message_id = pair.1.clone()
+                let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+                if app.image_download_attempted.contains(key.clone()) {
+                    continue
+                }
+                let request = wf.protocol.RpcRequest_Request.GetMessageImage(wf.protocol.GetMessageImageRequest {
+                    chat_id: chat_id.clone()
+                    message_id: message_id.clone()
+                })
+                let pending = wf.app.rpc.PendingRequest.MessageImage {
+                    chat_id: chat_id.clone()
+                    message_id: message_id.clone()
+                }
+                match app.real_send_request(request, pending) {
+                    .Ok(_) => {
+                        let _ = app.image_download_attempted.insert(key.clone())
+                        let _ = app.image_retry_at_ms.remove(key.clone())
+                        in_flight += 1u64
+                    },
+                    .Err(_) => {
+                        let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+                        let _ = app.image_retry_at_ms.insert(key.clone(), now_ms + MEDIA_RETRY_BASE_MS)
+                        pumping = false
+                    },
+                }
+            },
+        }
+    }
+    in_flight
+}
+
+priv fn App.pump_attachment_queue(mut app: App, starting: u64) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let in_flight = starting
+    let pumping = true
+    while pumping && in_flight < MEDIA_PENDING_LIMIT {
+        let queue = app.attachment_download_queue.clone()
+        let popped = wf.app.media_downloads.pop_front(mut queue)
+        app.attachment_download_queue = queue
+        match popped {
+            .None => {
+                pumping = false
+            },
+            .Some(pair) => {
+                let chat_id = pair.0.clone()
+                let message_id = pair.1.clone()
+                let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+                if app.attachment_download_attempted.contains(key.clone()) {
+                    continue
+                }
+                let request = wf.protocol.RpcRequest_Request.GetMessageAttachment(wf.protocol.GetMessageAttachmentRequest {
+                    chat_id: chat_id.clone()
+                    message_id: message_id.clone()
+                })
+                let pending = wf.app.rpc.PendingRequest.MessageAttachment {
+                    chat_id: chat_id.clone()
+                    message_id: message_id.clone()
+                }
+                match app.real_send_request(request, pending) {
+                    .Ok(_) => {
+                        let _ = app.attachment_download_attempted.insert(key.clone())
+                        let _ = app.attachment_retry_at_ms.remove(key.clone())
+                        in_flight += 1u64
+                    },
+                    .Err(_) => {
+                        let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+                        let _ = app.attachment_retry_at_ms.insert(key.clone(), now_ms + MEDIA_RETRY_BASE_MS)
+                        pumping = false
+                    },
+                }
+            },
+        }
+    }
+    in_flight
+}
+
+priv fn App.pump_avatar_requests(mut app: App, starting: u64, now_ms: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let in_flight = starting
+    if in_flight >= MEDIA_PENDING_LIMIT {
+        return
+    }
+    let chats = app.avatar_chat_candidates()
+    for i in 0..chats.len() {
+        if in_flight >= MEDIA_PENDING_LIMIT {
+            return
+        }
+        let cid = chats[i].clone()
+        if app.avatar_attempted.contains(cid.clone()) {
+            match app.avatar_retry_at_ms.lookup_str(cid.clone()) {
+                .Some(at) => if at <= now_ms {
+                    let _ = app.avatar_attempted.remove(cid.clone())
+                    let _ = app.avatar_retry_at_ms.remove(cid.clone())
+                },
+                .None => continue,
+            }
+        }
+        match app.avatar_retry_at_ms.lookup_str(cid.clone()) {
+            .Some(at) => if at > now_ms {
+                continue
+            },
+            .None => (),
+        }
+        if app.request_chat_avatar(cid.clone()) {
+            in_flight += 1u64
+        }
+    }
+    let participants = app.avatar_participant_candidates()
+    let limit = if participants.len() < 24u64 { participants.len() } else { 24u64 }
+    for i in 0..limit {
+        if in_flight >= MEDIA_PENDING_LIMIT {
+            return
+        }
+        let pid = participants[i].clone()
+        match app.participant_avatars.lookup_str(pid.clone()) {
+            .Some(path) => if !path.is_empty() {
+                continue
+            },
+            .None => (),
+        }
+        if app.participant_avatar_attempted.contains(pid.clone()) {
+            match app.participant_avatar_retry_at_ms.lookup_str(pid.clone()) {
+                .Some(at) => if at <= now_ms {
+                    let _ = app.participant_avatar_attempted.remove(pid.clone())
+                    let _ = app.participant_avatar_retry_at_ms.remove(pid.clone())
+                },
+                .None => continue,
+            }
+        }
+        match app.participant_avatar_retry_at_ms.lookup_str(pid.clone()) {
+            .Some(at) => if at > now_ms {
+                continue
+            },
+            .None => (),
+        }
+        if app.request_participant_avatar(pid.clone()) {
+            in_flight += 1u64
+        }
+    }
+}
+
+/// Bombea las descargas de media del modo real: encola fotos y adjuntos del
+/// hilo abierto y los nuevos que llegan, y pide avatares faltantes, todo con
+/// el tope de cuatro descargas en vuelo del oraculo.
+pub fn App.pump_media_downloads(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    if !app.real_mode || !app.connected || !app.fatal_error.is_empty() || app.backend_exited {
+        return
+    }
+    let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
+    let selected = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => "".clone(),
+    }
+    if !selected.is_empty() {
+        let messages = app.store.messages_for(selected.clone())
+        for i in 0..messages.len() {
+            let message = messages[i].clone()
+            match message.content.clone() {
+                .Some(.Image(image)) => {
+                    if wf.app.helpers.image_needs_download(image) {
+                        app.queue_image_download(message.chat_id.clone(), message.id.clone())
+                    }
+                },
+                .Some(.Attachment(attachment)) => {
+                    if attachment.downloadable && app.attachment_file_missing(attachment.clone()) {
+                        app.queue_attachment_download(message.chat_id.clone(), message.id.clone())
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    // Los estados visibles bajan sus fotos y videos cuando el usuario los mira.
+    if app.nav == .Statuses || app.screens.statuses.strip.viewer.is_some() || app.screens.statuses.gallery {
+        let groups = app.screens.statuses.groups.clone()
+        for gi in 0..groups.len() {
+            let group = groups[gi].clone()
+            for mi in 0..group.messages.len() {
+                let message = group.messages[mi].clone()
+                match message.content.clone() {
+                    .Some(.Image(image)) => {
+                        if wf.app.helpers.image_needs_download(image) || attachment_like_missing(image.clone()) {
+                            app.queue_image_download(message.chat_id.clone(), message.id.clone())
+                        }
+                    },
+                    .Some(.Attachment(attachment)) => {
+                        if attachment.downloadable && app.attachment_file_missing(attachment.clone()) {
+                            app.queue_attachment_download(message.chat_id.clone(), message.id.clone())
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        }
+    }
+    let in_flight = app.pending_media_count()
+    let used = app.pump_image_queue(in_flight)
+    let used_attachments = app.pump_attachment_queue(used)
+    app.pump_avatar_requests(used_attachments, now_ms)
+}
+
+/// Helper de estados: una foto sin miniatura ni archivo local en disco.
+priv fn attachment_like_missing(image: wf.protocol.ImageContent) -> bool needs { std.sys.Fs } {
+    let has_local = !image.local_path.is_empty() && wf.app.media_downloads.file_exists(image.local_path.clone())
+    let has_thumb = !image.thumbnail_path.is_empty() && wf.app.media_downloads.file_exists(image.thumbnail_path.clone())
+    !has_local && !has_thumb
+}
+
+/// Olvida las rutas locales de avatares y media tras vaciar la cache del
+/// backend (oraculo forget_avatars + forget_media_presence): la proxima
+/// pintada vuelve a pedir cada archivo.
+pub fn App.forget_media_cache_local(mut app: App) {
+    for i in 0..app.store.chats.len() {
+        let chat = app.store.chats[i].clone()
+        if !chat.avatar_path.is_empty() {
+            app.store.set_chat_avatar(chat.id.clone(), "")
+        }
+    }
+    let selected = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => "".clone(),
+    }
+    if !selected.is_empty() {
+        let messages = app.store.messages_for(selected.clone())
+        for i in 0..messages.len() {
+            let message = messages[i].clone()
+            let updated = message.clone()
+            updated.sender_avatar_path = ""
+            match message.content.clone() {
+                .Some(.Image(image)) => {
+                    let next_image = image.clone()
+                    next_image.local_path = ""
+                    next_image.thumbnail_path = ""
+                    updated.content = Option.Some(wf.protocol.Message_Content.Image(next_image))
+                },
+                .Some(.Attachment(attachment)) => {
+                    let next_attachment = attachment.clone()
+                    next_attachment.local_path = ""
+                    updated.content = Option.Some(wf.protocol.Message_Content.Attachment(next_attachment))
+                },
+                _ => (),
+            }
+            app.store.upsert_message(updated)
+        }
+    }
+    app.reset_media_downloads()
+}
+
+/// Limpia todo el libro de descargas (logout, cambio de cuenta o borrado de
+/// la cache de media).
+pub fn App.reset_media_downloads(mut app: App) {
+    app.avatar_retry_at_ms = Map.new()
+    app.avatar_retries = Map.new()
+    app.participant_avatar_retry_at_ms = Map.new()
+    app.participant_avatar_retries = Map.new()
+    app.participant_avatar_attempted = Set.new()
+    app.participant_avatars = Map.new()
+    app.avatar_attempted = Set.new()
+    app.image_download_attempted = Set.new()
+    app.image_download_queue = []
+    app.image_retry_at_ms = Map.new()
+    app.image_retries = Map.new()
+    app.image_download_failures = Map.new()
+    app.attachment_download_attempted = Set.new()
+    app.attachment_download_queue = []
+    app.attachment_retry_at_ms = Map.new()
+    app.attachment_retries = Map.new()
+    app.attachment_failures = Map.new()
 }
 
 /// Applies the initial view requested by `--screen <name>` / `--settings`
@@ -1055,7 +1780,63 @@ priv fn pending_tag(pending: wf.app.rpc.PendingRequest) -> u8 {
         .Shutdown => 17u8,
         .Avatar { .. } => 18u8,
         .ParticipantAvatar { .. } => 19u8,
-        _ => 0u8,
+        .OpenContact => 20u8,
+        .MessagesAround { .. } => 21u8,
+        .OpenMessageWindow { .. } => 22u8,
+        .MessagesAfter { .. } => 23u8,
+        .MentionDirectory { .. } => 24u8,
+        .SetTyping => 25u8,
+        .CreateGroup => 26u8,
+        .SendImage { .. } => 27u8,
+        .SendZap { .. } => 28u8,
+        .SendSticker => 29u8,
+        .InteractiveReply { .. } => 30u8,
+        .MessageImage { .. } => 31u8,
+        .BotPicture { .. } => 32u8,
+        .SendReaction { .. } => 33u8,
+        .RepairRecentReactions { .. } => 34u8,
+        .Logout => 35u8,
+        .CallPlace => 36u8,
+        .CallAccept => 37u8,
+        .CallReject => 38u8,
+        .CallHangup => 39u8,
+        .CallMute => 40u8,
+        .CallAudio => 41u8,
+        .CallVideo => 42u8,
+        .OlderHistory { .. } => 43u8,
+        .HistoryCoverage { .. } => 44u8,
+        .HistoryOverview => 45u8,
+        .IntegrityStatus => 46u8,
+        .RepairLocalCache => 47u8,
+        .StorageUsage => 48u8,
+        .ClearMediaCache => 49u8,
+        .SendAttachment { .. } => 50u8,
+        .MessageAttachment { .. } => 51u8,
+        .MessageSound { .. } => 52u8,
+        .Stickers => 53u8,
+        .SendStickerFromLibrary { .. } => 54u8,
+        .SendContact { .. } => 55u8,
+        .JoinGroup { .. } => 56u8,
+        .ForwardMessage { .. } => 57u8,
+        .EditMessage { .. } => 58u8,
+        .DeleteMessage { .. } => 59u8,
+        .SetMessagePin { .. } => 60u8,
+        .PinnedMessages { .. } => 61u8,
+        .CreatePoll { .. } => 62u8,
+        .VotePoll { .. } => 63u8,
+        .UnsubscribeNewsletter { .. } => 64u8,
+        .SetChatPin { .. } => 65u8,
+        .SetChatArchive { .. } => 66u8,
+        .SetChatMute { .. } => 67u8,
+        .SetChatBlock { .. } => 68u8,
+        .ClearChat { .. } => 69u8,
+        .DeleteChat { .. } => 70u8,
+        .AgentAsk { .. } => 71u8,
+        .Schedules => 72u8,
+        .SchedulePut => 73u8,
+        .SchedulePause { .. } => 74u8,
+        .ScheduleRemove { .. } => 75u8,
+        .LinkPreview { .. } => 76u8,
     }
 }
 
@@ -1107,6 +1888,30 @@ priv fn pending_matches(expected: wf.app.rpc.PendingRequest, got: wf.app.rpc.Pen
         },
         .ParticipantAvatar { participant_id } => match got.clone() {
             .ParticipantAvatar { participant_id: other } => other == participant_id,
+            _ => false,
+        },
+        .MessageImage { chat_id, message_id } => match got.clone() {
+            .MessageImage { chat_id: other_chat, message_id: other_message } => {
+                other_chat == chat_id && other_message == message_id
+            },
+            _ => false,
+        },
+        .MessageAttachment { chat_id, message_id } => match got.clone() {
+            .MessageAttachment { chat_id: other_chat, message_id: other_message } => {
+                other_chat == chat_id && other_message == message_id
+            },
+            _ => false,
+        },
+        .MessageSound { chat_id, message_id } => match got.clone() {
+            .MessageSound { chat_id: other_chat, message_id: other_message } => {
+                other_chat == chat_id && other_message == message_id
+            },
+            _ => false,
+        },
+        .BotPicture { message_id, url } => match got.clone() {
+            .BotPicture { message_id: other_message, url: other_url } => {
+                other_message == message_id && other_url == url
+            },
             _ => false,
         },
         _ => pending_tag(expected) == pending_tag(got),
@@ -1232,17 +2037,18 @@ priv fn App.apply_real_event(mut app: App, event: wf.protocol.BackendEvent) need
         .Some(.MessageUpserted(upserted)) => {
             match upserted.message.clone() {
                 .Some(message) => {
-                    app.note_message_preview(message)
-                    match incoming {
+                    app.note_message_preview(message.clone())
+                    match incoming.clone() {
                         .Some((saved, is_new)) => {
                             let _ = saved
-                            let notified = app.notify_real_message(message, is_new)
+                            let notified = app.notify_real_message(message.clone(), is_new)
                             if !notified {
-                                app.play_received_sound(message, is_new)
+                                app.play_received_sound(message.clone(), is_new)
                             }
                         },
                         .None => (),
                     }
+                    app.auto_download_message_media(message)
                 },
                 .None => (),
             }
@@ -1268,6 +2074,27 @@ priv fn App.apply_real_event(mut app: App, event: wf.protocol.BackendEvent) need
     }
 }
 
+/// Al reconectar, las descargas que esperaban su reintento se piden en el
+/// acto (el oraculo vuelve a pedir avatares y media al quedar conectado).
+priv fn App.expedite_media_retries(mut app: App) {
+    for pair in app.avatar_retry_at_ms.entries() {
+        let _ = app.avatar_attempted.remove(pair.0.clone())
+    }
+    app.avatar_retry_at_ms = Map.new()
+    for pair in app.participant_avatar_retry_at_ms.entries() {
+        let _ = app.participant_avatar_attempted.remove(pair.0.clone())
+    }
+    app.participant_avatar_retry_at_ms = Map.new()
+    for pair in app.image_retry_at_ms.entries() {
+        let _ = app.image_download_attempted.remove(pair.0.clone())
+    }
+    app.image_retry_at_ms = Map.new()
+    for pair in app.attachment_retry_at_ms.entries() {
+        let _ = app.attachment_download_attempted.remove(pair.0.clone())
+    }
+    app.attachment_retry_at_ms = Map.new()
+}
+
 priv fn App.handle_connection_changed(
     mut app: App,
     state: wf.protocol.ConnectionState,
@@ -1283,6 +2110,7 @@ priv fn App.handle_connection_changed(
     match state {
         .LoggedOut => app.begin_pairing_real(),
         .Connected => {
+            app.expedite_media_retries()
             if !app.account_ready || app.show_pairing {
                 match move app.backend {
                     .Real(client) => {
@@ -1386,6 +2214,7 @@ priv fn App.begin_pairing_real(mut app: App) needs { std.sys.Fs, std.sys.Clock }
     app.show_pairing = true
     app.connected = false
     app.store.clear_account_state()
+    app.reset_media_downloads()
     app.loaded_chat = ""
     app.store.set_connection_state(wf.protocol.ConnectionState.Pairing)
     app.set_pairing_state_waiting()
@@ -1757,17 +2586,213 @@ priv fn App.apply_real_response(
             }
         },
         .Avatar { chat_id } => {
+            let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
             match response.result.clone() {
                 .Some(.GetChatAvatar(avatar)) => {
-                    app.store.set_chat_avatar(chat_id.clone(), avatar.avatar_path)
+                    let path = avatar.avatar_path.clone()
+                    let _ = app.avatar_retries.remove(chat_id.clone())
+                    app.store.set_chat_avatar(chat_id.clone(), path.clone())
+                    if path.is_empty() {
+                        // Una cuenta sin foto contesta vacio: el marcador queda
+                        // y se vuelve a pedir a los 15 minutos.
+                        let _ = app.avatar_retry_at_ms.insert(chat_id.clone(), now_ms + AVATAR_REFRESH_MS)
+                    } else {
+                        let _ = app.avatar_attempted.remove(chat_id.clone())
+                        let _ = app.avatar_retry_at_ms.remove(chat_id.clone())
+                    }
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    app.handle_media_request_failed(
+                        wf.app.rpc.PendingRequest.Avatar { chat_id: chat_id.clone() },
+                        error.retryable,
+                    )
                 },
                 _ => (),
             }
         },
         .ParticipantAvatar { participant_id } => {
+            let now_ms: u64 = std.sys.Clock.now() / 1_000_000u64
             match response.result.clone() {
                 .Some(.GetParticipantAvatar(avatar)) => {
-                    app.participant_avatars.insert(participant_id.clone(), avatar.avatar_path)
+                    let retry_key = "participant:${participant_id}"
+                    let _ = app.participant_avatar_retries.remove(retry_key)
+                    let path = avatar.avatar_path.clone()
+                    let missing = path.is_empty()
+                    let _ = app.participant_avatars.insert(participant_id.clone(), path)
+                    if missing {
+                        let _ = app.participant_avatar_retry_at_ms.insert(participant_id.clone(), now_ms + AVATAR_REFRESH_MS)
+                    } else {
+                        let _ = app.participant_avatar_attempted.remove(participant_id.clone())
+                        let _ = app.participant_avatar_retry_at_ms.insert(participant_id.clone(), now_ms + AVATAR_REFRESH_MS)
+                    }
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    app.handle_media_request_failed(
+                        wf.app.rpc.PendingRequest.ParticipantAvatar { participant_id: participant_id.clone() },
+                        error.retryable,
+                    )
+                },
+                _ => (),
+            }
+        },
+        .MessageImage { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            match response.result.clone() {
+                .Some(.GetMessageImage(image)) => {
+                    if image.image_path.is_empty() {
+                        let sticker = wf.app.media_downloads.message_is_sticker(app.store, message_id.clone())
+                        let label = if sticker {
+                            app.catalog.t(wf.app.media_downloads.TEXT_STICKER_UNAVAILABLE)
+                        } else {
+                            app.catalog.t(wf.app.media_downloads.TEXT_PHOTO_UNAVAILABLE)
+                        }
+                        let _ = app.image_download_failures.insert(key.clone(), label)
+                    } else {
+                        let changed = wf.app.media_downloads.set_message_image_paths(
+                            mut app.store,
+                            chat_id.clone(),
+                            message_id.clone(),
+                            image.image_path.clone(),
+                            image.thumbnail_path.clone(),
+                        )
+                        if changed {
+                            // El espejo de estados que usa la pantalla inline.
+                            app.screens.statuses.groups = app.store.statuses.clone()
+                        }
+                        let _ = app.image_download_failures.remove(key.clone())
+                        let _ = app.image_retries.remove(key.clone())
+                        let _ = app.image_retry_at_ms.remove(key.clone())
+                    }
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    app.handle_media_request_failed(
+                        wf.app.rpc.PendingRequest.MessageImage {
+                            chat_id: chat_id.clone()
+                            message_id: message_id.clone()
+                        },
+                        error.retryable,
+                    )
+                },
+                _ => (),
+            }
+        },
+        .MessageAttachment { chat_id, message_id } => {
+            let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+            match response.result.clone() {
+                .Some(.GetMessageAttachment(download)) => {
+                    if download.local_path.is_empty() {
+                        let _ = app.attachment_failures.insert(
+                            key.clone(),
+                            app.catalog.t(wf.app.media_downloads.TEXT_FILE_UNAVAILABLE),
+                        )
+                    } else {
+                        let changed = wf.app.media_downloads.set_message_attachment_path(
+                            mut app.store,
+                            chat_id.clone(),
+                            message_id.clone(),
+                            download.local_path.clone(),
+                        )
+                        if changed {
+                            app.screens.statuses.groups = app.store.statuses.clone()
+                        }
+                        let _ = app.attachment_failures.remove(key.clone())
+                        let _ = app.attachment_retries.remove(key.clone())
+                        let _ = app.attachment_retry_at_ms.remove(key.clone())
+                    }
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    app.handle_media_request_failed(
+                        wf.app.rpc.PendingRequest.MessageAttachment {
+                            chat_id: chat_id.clone()
+                            message_id: message_id.clone()
+                        },
+                        error.retryable,
+                    )
+                },
+                _ => (),
+            }
+        },
+        .MessageSound { chat_id, message_id } => {
+            match response.result.clone() {
+                .Some(.GetMessageSound(sound)) => {
+                    if !sound.local_path.is_empty() {
+                        let changed = wf.app.media_downloads.set_message_attachment_path(
+                            mut app.store,
+                            chat_id.clone(),
+                            message_id.clone(),
+                            sound.local_path.clone(),
+                        )
+                        if changed {
+                            app.screens.statuses.groups = app.store.statuses.clone()
+                        }
+                    }
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    app.handle_media_request_failed(
+                        wf.app.rpc.PendingRequest.MessageSound {
+                            chat_id: chat_id.clone()
+                            message_id: message_id.clone()
+                        },
+                        error.retryable,
+                    )
+                },
+                _ => (),
+            }
+        },
+        .SendAttachment { chat_id, .. } => {
+            match response.result.clone() {
+                .Some(.SendAttachment(sent)) => {
+                    match sent.message.clone() {
+                        .Some(message) => {
+                            app.store.upsert_message(message)
+                            app.sync_derived()
+                        },
+                        .None => (),
+                    }
+                },
+                .Some(.Error(error)) => {
+                    let _ = chat_id
+                    app.push_error_toast(error.message.clone())
+                },
+                _ => (),
+            }
+        },
+        .SendImage { chat_id, .. } => {
+            match response.result.clone() {
+                .Some(.SendImage(sent)) => {
+                    match sent.message.clone() {
+                        .Some(message) => {
+                            app.store.upsert_message(message)
+                            app.sync_derived()
+                        },
+                        .None => (),
+                    }
+                },
+                .Some(.Error(error)) => {
+                    let _ = chat_id
+                    app.push_error_toast(error.message.clone())
+                },
+                _ => (),
+            }
+        },
+        .ClearMediaCache => {
+            match response.result.clone() {
+                .Some(.ClearMediaCache(_cleared)) => {
+                    app.forget_media_cache_local()
+                    let settings = app.screens.settings.clone()
+                    settings.storage_clearing = false
+                    app.screens.settings = settings
+                    app.sync_derived()
+                },
+                .Some(.Error(_)) => {
+                    let settings = app.screens.settings.clone()
+                    settings.storage_clearing = false
+                    app.screens.settings = settings
                 },
                 _ => (),
             }
@@ -1928,8 +2953,14 @@ pub fn App.pump_backend(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
             .None => break,
         }
     }
+    // Las descargas que vencieron su deadline se tratan como timeout.
+    let expired = app.expire_real_requests()
+    for i in 0..expired.len() {
+        app.handle_media_request_timed_out(expired[i].clone())
+    }
     app.maybe_auth_probe()
     app.maybe_select_first_chat()
+    app.pump_media_downloads()
     app.pumping = false
 }
 
@@ -6180,7 +7211,8 @@ priv fn App.handle_bubble_click(
     let hit_y: f32 = 0.0
     let was_click = false
     let was_reaction_aux = false
-    let view_once_msg = wf.app.message_view.is_view_once(message)
+    let was_image = false
+    let view_once_msg = wf.app.message_view.is_view_once(message.clone())
     let next_hit: wf.app.message_view.BubbleHit = match move hit {
         .Click => {
             was_click = true
@@ -6193,7 +7225,10 @@ priv fn App.handle_bubble_click(
         },
         .Sender => wf.app.message_view.BubbleHit.Sender,
         .Quote => wf.app.message_view.BubbleHit.Quote,
-        .Image => wf.app.message_view.BubbleHit.Image,
+        .Image => {
+            was_image = true
+            wf.app.message_view.BubbleHit.Image
+        },
         .Reaction { emoji, from_me } => wf.app.message_view.BubbleHit.Reaction {
             emoji: emoji
             from_me: from_me
@@ -6211,6 +7246,38 @@ priv fn App.handle_bubble_click(
             option: option
             button_text: button_text
         },
+    }
+    // Foto sin descargar (o descarga fallida): el clic pide el archivo o
+    // reintenta en vez de abrir un visor vacio (oraculo render/message.rs).
+    if app.real_mode && was_image {
+        match message.content.clone() {
+            .Some(.Image(image)) => {
+                let key = wf.app.media_downloads.pair_key(chat_id.clone(), message_id.clone())
+                let installed = !image.local_path.is_empty() && image_file_exists(image.local_path.clone())
+                let failed = app.image_download_failures.lookup_str(key.clone()).is_some()
+                let wants_download = wf.app.helpers.image_needs_download(image.clone()) || !image.local_path.is_empty()
+                if failed || (!installed && wants_download) {
+                    if failed {
+                        let _ = app.image_download_failures.remove(key.clone())
+                        let _ = app.image_retries.remove(key.clone())
+                        let _ = app.image_retry_at_ms.remove(key.clone())
+                    }
+                    let _ = app.image_download_attempted.remove(key.clone())
+                    app.prioritize_image_download(chat_id.clone(), message_id.clone())
+                    app.pump_media_downloads()
+                    app.last_effect = if failed {
+                        "image-retry".clone()
+                    } else {
+                        "image-loading".clone()
+                    }
+                    app.sync_overlays_ui()
+                    app.mirror_overlays()
+                    app.sync_derived()
+                    return
+                }
+            },
+            _ => (),
+        }
     }
     let ctx = app.overlay_context(vw, vh)
     let action = wf.app.overlay_host.from_bubble_click(
@@ -7506,6 +8573,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
         },
         .Logout => {
             app.last_effect = "logout".clone()
+            app.reset_media_downloads()
             if app.real_mode {
                 let _ = app.real_send_request(
                     wf.protocol.RpcRequest_Request.Logout(wf.protocol.LogoutRequest {}),
