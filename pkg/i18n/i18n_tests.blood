@@ -56,9 +56,9 @@ test "load_default loads the real en, es and zh dictionaries from the package lo
         assert wf.i18n.key_count_for(c, .En) > 800
         assert wf.i18n.key_count_for(c, .Es) > 800
         assert wf.i18n.key_count_for(c, .Zh) > 800
-        assert wf.i18n.key_count_for(c, .En) == 990
-        assert wf.i18n.key_count_for(c, .Es) == 1021
-        assert wf.i18n.key_count_for(c, .Zh) == 993
+        assert wf.i18n.key_count_for(c, .En) == 1076
+        assert wf.i18n.key_count_for(c, .Es) == 1102
+        assert wf.i18n.key_count_for(c, .Zh) == 1076
 
         assert wf.i18n.locale(c) == .En
         assert c.t("Settings") == "Settings"
