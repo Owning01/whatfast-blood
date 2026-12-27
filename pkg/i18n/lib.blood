@@ -154,15 +154,20 @@ pub fn Catalog.new() -> Catalog {
 // ---------------------------------------------------------------------------
 
 /// Loads the dictionaries from the first locale folder found, searching
-/// relative to `base_dir`, the current directory and the executable:
+/// relative to `base_dir`, the current directory and the executable.
 ///
-/// - `<dir>/locales/`
-/// - `<dir>/crates/whatfast-i18n/locales/`
-/// - `<dir>/../crates/whatfast-i18n/locales/` (up to four levels)
-/// - `locales/` and `../crates/whatfast-i18n/locales/` relative to cwd
-/// - `locales/` and `../crates/whatfast-i18n/locales/` next to the exe
+/// For each root (the explicit `base_dir`, the current directory, the
+/// directory of the executable and its nearest parents) it tries:
 ///
-/// If no folder is found the catalog keeps its embedded fallback strings.
+/// - `<root>/pkg/i18n/locales/` (the dictionaries of this workspace)
+/// - `<root>/locales/` (the installed layout, next to the executable)
+/// - `<root>/` itself (when the caller points directly at a locale folder)
+///
+/// The old `crates/whatfast-i18n/locales/` tree of the Rust oracle is never
+/// searched: Blood ships its own dictionaries in `pkg/i18n/locales` and those
+/// stale JSON files would shadow them (for example the old `es` catalog has
+/// no Settings keys). If no folder is found the catalog keeps its embedded
+/// fallback strings.
 pub fn load_default(base_dir: str) -> Catalog needs { std.sys.Fs, std.sys.Process } {
     let c = Catalog.fallback()
     let dirs = locale_search_dirs(base_dir)
@@ -313,32 +318,52 @@ priv fn apply_locale_dir(mut c: Catalog, dir: str) needs { std.sys.Fs } {
     }
 }
 
+/// Adds the locale folders of one root in preference order: first the
+/// workspace dictionaries (`pkg/i18n/locales`), then the installed layout
+/// (`locales`) and finally the folder itself when it already is a locale dir.
 priv fn push_search_root(mut dirs: Vec<str>, root: str) {
     let base = root.trim()
-    if base.is_empty() {
-        dirs.push("locales")
-        dirs.push("crates/whatfast-i18n/locales")
-        dirs.push("../crates/whatfast-i18n/locales")
-        dirs.push("../../crates/whatfast-i18n/locales")
-        dirs.push("../../../crates/whatfast-i18n/locales")
-        dirs.push("../../../../crates/whatfast-i18n/locales")
-        return
-    }
-    dirs.push(base.clone())
+    dirs.push(std.path.join(base, "pkg/i18n/locales"))
     dirs.push(std.path.join(base, "locales"))
-    dirs.push(std.path.join(base, "crates/whatfast-i18n/locales"))
-    dirs.push(std.path.join(base, "../crates/whatfast-i18n/locales"))
-    dirs.push(std.path.join(base, "../../crates/whatfast-i18n/locales"))
-    dirs.push(std.path.join(base, "../../../crates/whatfast-i18n/locales"))
-    dirs.push(std.path.join(base, "../../../../crates/whatfast-i18n/locales"))
+    dirs.push(base.clone())
+}
+
+/// Adds the locale folders of a root and of its nearest parents (up to four).
+priv fn push_root_parents(mut dirs: Vec<str>, root: str) {
+    let current = root.trim().clone()
+    let depth = 0u64
+    while !current.is_empty() && depth < 5u64 {
+        push_search_root(mut dirs, current.clone())
+        let parent = std.path.parent_in(std.path.host_flavor(), current.clone()) ?? ""
+        if parent.is_empty() || parent == current {
+            return
+        }
+        current = parent
+        depth += 1u64
+    }
+}
+
+/// Adds the candidates relative to the current working directory, walking up
+/// to four parents. The Rust oracle's `crates/whatfast-i18n/locales` tree is
+/// intentionally absent: Blood must only read its own JSON dictionaries.
+priv fn push_cwd_search(mut dirs: Vec<str>) {
+    let prefixes: [str; 5] = ["", "../", "../../", "../../../", "../../../../"]
+    for prefix in prefixes {
+        dirs.push("${prefix}pkg/i18n/locales")
+        dirs.push("${prefix}locales")
+    }
+    dirs.push(".")
 }
 
 priv fn locale_search_dirs(base_dir: str) -> Vec<str> needs { std.sys.Process } {
     let dirs: Vec<str> = []
-    push_search_root(mut dirs, base_dir)
-    push_search_root(mut dirs, "")
+    let base = base_dir.trim()
+    if !base.is_empty() {
+        push_search_root(mut dirs, base)
+    }
+    push_cwd_search(mut dirs)
     if exe_parent() is .Some(exe_dir) {
-        push_search_root(mut dirs, exe_dir)
+        push_root_parents(mut dirs, exe_dir)
     }
     dirs
 }
