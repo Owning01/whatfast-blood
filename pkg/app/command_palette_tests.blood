@@ -42,6 +42,27 @@ priv fn opt_is(value: Option<str>, expected: str) -> bool {
     }
 }
 
+test "w3-f2: command palette action icons paint and agents uses the Bot glyph" {
+    let all = wf.app.command_palette.ALL
+    for i in 0..all.len() {
+        let cmd = all[i]
+        let icon = wf.app.command_palette.icon(cmd)
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 24.0, 24.0), 0u64)
+        wf.app.icons.paint(mut c, 20.0, icon, ui.Color.srgb(255u8, 255u8, 255u8, 1.0), 1.6)
+        assert c.len() > 0u64
+    }
+    assert wf.app.command_palette.icon(.ToggleAgents) == wf.app.icons.Icon.Bot
+    assert wf.app.command_palette.icon(.ToggleAgents) != wf.app.icons.Icon.Agents
+    assert wf.app.navrail.NavAction.Agents.icon() == wf.app.command_palette.icon(.ToggleAgents)
+    assert wf.app.command_palette.icon(.ToggleDoNotDisturb) == wf.app.icons.Icon.Moon
+    assert wf.app.command_palette.icon(.LockApp) == wf.app.icons.Icon.EyeOff
+    assert wf.app.command_palette.icon(.ExportActiveChat) == wf.app.icons.Icon.File
+    assert wf.app.command_palette.icon(.ToggleArchived) == wf.app.icons.Icon.FolderClosed
+    assert wf.app.command_palette.icon(.ToggleChannels) == wf.app.icons.Icon.Inbox
+    assert wf.app.command_palette.icon(.ToggleStates) == wf.app.icons.Icon.CircleCheck
+    assert wf.app.command_palette.icon(.OpenDevStats) == wf.app.icons.Icon.Inspector
+}
+
 test "command_palette: constants, commands, icons, shortcuts and effects match the oracle" {
     assert wf.app.command_palette.MODAL_WIDTH == 540.0
     assert wf.app.command_palette.MODAL_TOP == 80.0
@@ -90,15 +111,15 @@ test "command_palette: constants, commands, icons, shortcuts and effects match t
     assert wf.app.command_palette.icon_name(.ExportActiveChat) == "File"
 
     assert wf.app.command_palette.icon(.OpenSettings) == wf.app.icons.Icon.Settings
-    assert wf.app.command_palette.icon(.OpenDevStats) == wf.app.icons.Icon.Info
-    assert wf.app.command_palette.icon(.ToggleStates) == wf.app.icons.Icon.Check
-    assert wf.app.command_palette.icon(.ToggleChannels) == wf.app.icons.Icon.Channels
-    assert wf.app.command_palette.icon(.ToggleAgents) == wf.app.icons.Icon.Agents
-    assert wf.app.command_palette.icon(.ToggleArchived) == wf.app.icons.Icon.Archive
+    assert wf.app.command_palette.icon(.OpenDevStats) == wf.app.icons.Icon.Inspector
+    assert wf.app.command_palette.icon(.ToggleStates) == wf.app.icons.Icon.CircleCheck
+    assert wf.app.command_palette.icon(.ToggleChannels) == wf.app.icons.Icon.Inbox
+    assert wf.app.command_palette.icon(.ToggleAgents) == wf.app.icons.Icon.Bot
+    assert wf.app.command_palette.icon(.ToggleArchived) == wf.app.icons.Icon.FolderClosed
     assert wf.app.command_palette.icon(.FocusSearch) == wf.app.icons.Icon.Search
-    assert wf.app.command_palette.icon(.ToggleDoNotDisturb) == wf.app.icons.Icon.Mute
-    assert wf.app.command_palette.icon(.LockApp) == wf.app.icons.Icon.Lock
-    assert wf.app.command_palette.icon(.ExportActiveChat) == wf.app.icons.Icon.Document
+    assert wf.app.command_palette.icon(.ToggleDoNotDisturb) == wf.app.icons.Icon.Moon
+    assert wf.app.command_palette.icon(.LockApp) == wf.app.icons.Icon.EyeOff
+    assert wf.app.command_palette.icon(.ExportActiveChat) == wf.app.icons.Icon.File
 
     // Shortcuts: only DevStats and Lock show a badge.
     match wf.app.command_palette.shortcut(.OpenDevStats) {

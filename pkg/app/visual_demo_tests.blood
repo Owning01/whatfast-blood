@@ -58,3 +58,77 @@ test "visual_demo: seed syncs preview and autoreply and screens seed curated cha
         app.close()
     }
 }
+
+priv struct InfoMentionProbe {
+    message: wf.protocol.Message
+    ctx: wf.app.message_view.BubbleCtx
+}
+
+priv fn info_mention_probe_draw(app: InfoMentionProbe, mut v: ui.View<u8>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        wf.app.message_view.bubble(mut v, "probe", app.message.clone(), app.ctx.clone())
+    })
+}
+
+test "w3-f2: chat-info keeps the curated roster and renders the resolved mention" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = demo_app()
+        let _ = app.bootstrap()
+        wf.app.visual_demo.apply_screen(mut app, "chat-info")
+        assert app.conversation.group_participants.len() == 3u64
+        let names = ""
+        for i in 0..app.conversation.group_participants.len() {
+            names = "${names}|${app.conversation.group_participants[i].display_name.clone()}"
+        }
+        assert names.contains("Bruno Salazar")
+        assert names.contains("Elena")
+        assert names.contains("Lucía")
+        match app.store.group_info_by_chat.lookup_str("chat-0".clone()) {
+            .Some(info) => {
+                assert info.participant_count == 3u32
+                assert info.participants.len() == 3u64
+            },
+            .None => assert false,
+        }
+
+        let chat = match app.store.chat_by_id("chat-0".clone()) {
+            .Some(c) => c,
+            .None => {
+                assert false
+                wf.protocol.Chat { id: "chat-0".clone(), title: "Familia Bazán".clone(), kind: .Group }
+            },
+        }
+        let rows = wf.app.shell.conversation_rows(app, app.now_ms)
+        let row_opt: Option<wf.app.shell.ConversationRow> = Option.None
+        for i in 0..rows.len() {
+            if rows[i].message.id == "ov-5" {
+                row_opt = Option.Some(rows[i].clone())
+            }
+        }
+        assert row_opt is Option.Some(_)
+        let row = match row_opt {
+            .Some(r) => r,
+            .None => rows[0u64].clone(),
+        }
+        assert row.message.mention_texts.len() == 1u64
+        let ctx = wf.app.shell.bubble_ctx(app, chat, row, wf.app.theme.palette_for_id("whatsapp-dark"), 1.0)
+        let probe = InfoMentionProbe { message: row.message.clone(), ctx: ctx }
+        let w = ui.Scene.open<u8>(64u64, 900.0, 500.0)
+        let fake = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(probe, mut fake, ui.OutlineText {}, info_mention_probe_draw)
+        let decl = w.slab.v.decl
+        let all = ""
+        for i in 0..decl.kind.len() {
+            if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
+                let from = decl.text_at[i].to_u64()
+                let to = from + decl.text_len[i].to_u64()
+                let t = std.text.from_utf8_lossy(decl.bytes.view_range(from, to))
+                all = "${all}${t} "
+            }
+        }
+        assert all.contains("@Bruno Salazar")
+        assert !all.contains("@549381550102")
+        app.close()
+    }
+}

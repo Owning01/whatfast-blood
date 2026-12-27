@@ -198,7 +198,24 @@ priv fn prop_span_width(bytes: Vec<u8>, from: u64, to: u64, em: f32) -> f32 {
         w += prop_scale(d.0) * em
         i += d.1
     }
-    w * 1.06
+    w
+}
+
+/// Las caras seminegrita/negrita/monoespaciada de Segoe UI avanzan ~6% mas
+/// que la regular de la tabla; la regular queda exacta para que dos tramos
+/// contiguos (mencion + coma) no abran hueco.
+priv fn prop_face_factor(font: ui.Font) -> f32 {
+    let pt = font.effective_pt()
+    if font == ui.Font.sized(pt, ui.FACE_SEMIBOLD) || font == ui.Font.sized(pt, ui.FACE_BOLD) {
+        return 1.06
+    }
+    if font == ui.Font.sized(pt, ui.FACE_MEDIUM) {
+        return 1.05
+    }
+    if font == ui.Font.sized(pt, ui.FACE_MONO) {
+        return 1.08
+    }
+    1.0
 }
 
 impl ui.engine.TextSystem for PropText {
@@ -206,12 +223,12 @@ impl ui.engine.TextSystem for PropText {
         let sc = font.effective_scale()
         let from = std.num.min<u64>(at.to_u64(), bytes.len())
         let to = std.num.min<u64>(from + len.to_u64(), bytes.len())
-        let w = prop_span_width(bytes, from, to, 13.0 * sc)
+        let w = prop_span_width(bytes, from, to, 13.0 * sc * prop_face_factor(font))
         ui.engine.GlyphMetrics { w: w, h: 16.0 * sc, base: 12.0 * sc, cap: 9.0 * sc }
     }
     fn wrap(t: PropText, font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> ui.engine.GlyphMetrics {
         let sc = font.effective_scale()
-        let em = 13.0 * sc
+        let em = 13.0 * sc * prop_face_factor(font)
         let from = std.num.min<u64>(at.to_u64(), bytes.len())
         let to = std.num.min<u64>(from + len.to_u64(), bytes.len())
         let cur: f32 = 0.0
@@ -229,7 +246,7 @@ impl ui.engine.TextSystem for PropText {
                 continue
             }
             if b == 0x20u8 {
-                let sp = prop_scale(0x20u32) * em * 1.06
+                let sp = prop_scale(0x20u32) * em
                 if cur > 0.0 && cur + sp > width {
                     widest = std.f32.max(widest, cur)
                     cur = 0.0
@@ -248,7 +265,7 @@ impl ui.engine.TextSystem for PropText {
                 let bb = bytes[i]
                 if bb == 0x20u8 || bb == 0x0Au8 { break }
                 let d = prop_decode(bytes, i)
-                word_w += prop_scale(d.0) * em * 1.06
+                word_w += prop_scale(d.0) * em
                 i += d.1
             }
             if cur > 0.0 && cur + word_w > width {
@@ -261,7 +278,7 @@ impl ui.engine.TextSystem for PropText {
                 let mut_i = ws
                 while mut_i < i {
                     let d = prop_decode(bytes, mut_i)
-                    let cw = prop_scale(d.0) * em * 1.06
+                    let cw = prop_scale(d.0) * em
                     if cur > 0.0 && cur + cw > width {
                         widest = std.f32.max(widest, cur)
                         cur = 0.0

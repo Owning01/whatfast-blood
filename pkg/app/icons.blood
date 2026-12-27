@@ -76,6 +76,12 @@ pub enum Icon {
     Plane
     Bulb
     Symbols
+    Inspector
+    CircleCheck
+    Inbox
+    FolderClosed
+    EyeOff
+    File
 }
 
 priv const PI: f32 = 3.1415927
@@ -567,6 +573,47 @@ pub fn paint_at(mut c: ui.canvas.Ctx, cx: f32, cy: f32, size: f32, icon: Icon, c
             circle(mut c, cx - 0.32 * s, cy - 0.30 * s, 0.22 * s, ink)
             rounded_rect(mut c, cx + 0.12 * s, cy + 0.12 * s, cx + 0.62 * s, cy + 0.62 * s, 0.08 * s, ink)
             line(mut c, cx - 0.56 * s, cy + 0.56 * s, cx + 0.56 * s, cy - 0.56 * s, ink)
+        }
+        .Inspector => {
+            circle(mut c, cx, cy, 0.70 * s, ink)
+            circle(mut c, cx, cy - 0.30 * s, 0.06 * s, ink)
+            line(mut c, cx, cy - 0.04 * s, cx, cy + 0.40 * s, ink)
+        }
+        .CircleCheck => {
+            line(mut c, cx - 0.62 * s, cy + 0.02 * s, cx - 0.20 * s, cy + 0.44 * s, ink)
+            line(mut c, cx - 0.20 * s, cy + 0.44 * s, cx + 0.68 * s, cy - 0.48 * s, ink)
+        }
+        .Inbox => {
+            line(mut c, cx - 0.66 * s, cy - 0.18 * s, cx + 0.44 * s, cy - 0.58 * s, ink)
+            line(mut c, cx + 0.44 * s, cy - 0.58 * s, cx + 0.44 * s, cy + 0.52 * s, ink)
+            line(mut c, cx + 0.44 * s, cy + 0.52 * s, cx - 0.66 * s, cy + 0.18 * s, ink)
+            line(mut c, cx - 0.66 * s, cy - 0.18 * s, cx - 0.66 * s, cy + 0.18 * s, ink)
+            line(mut c, cx - 0.34 * s, cy + 0.26 * s, cx - 0.20 * s, cy + 0.68 * s, ink)
+            c.arc(ui.canvas.Pt.new(cx + 0.54 * s, cy - 0.04 * s), 0.24 * s, -0.7, 0.7, ink)
+        }
+        .FolderClosed => {
+            line(mut c, cx - 0.72 * s, cy - 0.46 * s, cx - 0.22 * s, cy - 0.46 * s, ink)
+            line(mut c, cx - 0.22 * s, cy - 0.46 * s, cx - 0.04 * s, cy - 0.26 * s, ink)
+            line(mut c, cx - 0.04 * s, cy - 0.26 * s, cx + 0.70 * s, cy - 0.26 * s, ink)
+            line(mut c, cx + 0.70 * s, cy - 0.26 * s, cx + 0.70 * s, cy + 0.60 * s, ink)
+            line(mut c, cx + 0.70 * s, cy + 0.60 * s, cx - 0.72 * s, cy + 0.60 * s, ink)
+            line(mut c, cx - 0.72 * s, cy + 0.60 * s, cx - 0.72 * s, cy - 0.46 * s, ink)
+            line(mut c, cx - 0.72 * s, cy + 0.18 * s, cx + 0.70 * s, cy + 0.18 * s, ink)
+        }
+        .EyeOff => {
+            c.quad_bezier(ui.canvas.Pt.new(cx - 0.76 * s, cy), ui.canvas.Pt.new(cx, cy - 0.66 * s), ui.canvas.Pt.new(cx + 0.76 * s, cy), ink)
+            c.quad_bezier(ui.canvas.Pt.new(cx - 0.76 * s, cy), ui.canvas.Pt.new(cx, cy + 0.66 * s), ui.canvas.Pt.new(cx + 0.76 * s, cy), ink)
+            circle(mut c, cx, cy, 0.24 * s, ink)
+            line(mut c, cx - 0.66 * s, cy + 0.66 * s, cx + 0.66 * s, cy - 0.66 * s, ink)
+        }
+        .File => {
+            line(mut c, cx - 0.52 * s, cy - 0.74 * s, cx + 0.16 * s, cy - 0.74 * s, ink)
+            line(mut c, cx + 0.16 * s, cy - 0.74 * s, cx + 0.56 * s, cy - 0.34 * s, ink)
+            line(mut c, cx + 0.56 * s, cy - 0.34 * s, cx + 0.56 * s, cy + 0.74 * s, ink)
+            line(mut c, cx + 0.56 * s, cy + 0.74 * s, cx - 0.52 * s, cy + 0.74 * s, ink)
+            line(mut c, cx - 0.52 * s, cy + 0.74 * s, cx - 0.52 * s, cy - 0.74 * s, ink)
+            line(mut c, cx + 0.16 * s, cy - 0.74 * s, cx + 0.16 * s, cy - 0.34 * s, ink)
+            line(mut c, cx + 0.16 * s, cy - 0.34 * s, cx + 0.56 * s, cy - 0.34 * s, ink)
         }
     }
 }

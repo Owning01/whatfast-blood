@@ -1034,6 +1034,10 @@ pub fn apply_screen(mut app: wf.app.shell.App, screen: str) needs {
         seed_overview(mut app)
         refresh_chat(mut app)
         app.apply_cli_screen("chat-info")
+        // El backend falso responde GetChatInfo con participantes genericos;
+        // se restaura el roster curado para resolver las menciones del chat
+        // (Bruno Salazar) igual que en la conversacion normal.
+        load_group_info(mut app, CHAT_ID.clone())
         app.sync_derived()
         return
     }

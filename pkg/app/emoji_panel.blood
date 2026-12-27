@@ -620,12 +620,12 @@ priv fn draw_search(
         radius: 8.0 * scale
         pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
         color: .Some(pal.fg)
-        font: ui.Font.sized(16.0 * scale, ui.FACE_REGULAR)
+        font: ui.Font.sized(13.0 * scale, ui.FACE_REGULAR)
     })
     let spec = ui.FieldSpec {
         w: .Fill
         h: .Fixed { pt: 36.0 * scale }
-        font: .Some(ui.Font.sized(16.0 * scale, ui.FACE_REGULAR))
+        font: .Some(ui.Font.sized(13.0 * scale, ui.FACE_REGULAR))
         style: input_st
     }
     v.row("emoji-search-wrap", ui.Box {

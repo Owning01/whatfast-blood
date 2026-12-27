@@ -1128,7 +1128,11 @@ test "message_view: cluster bubble tail sits beside the bubble on both sides" {
         let root = ui.Id.root().child("root").child("bt")
         let col = hit_rect_of(w, root.child("bt-b-col"))
         let tail = hit_rect_of(w, root.child("bt-b-tail"))
-        assert tail.x + tail.w <= col.x + 0.5
+        // La cola es un canvas 0x0 anclado en la esquina superior izquierda
+        // del borde de la burbuja (el triangulo se dibuja en coords locales).
+        assert (tail.x - col.x).abs() <= 0.5
+        assert (tail.y - col.y).abs() <= 0.5
+        assert tail.w == 0.0 && tail.h == 0.0
 
         let own_msg = wf.protocol.Message {
             id: "m2"
@@ -1150,7 +1154,10 @@ test "message_view: cluster bubble tail sits beside the bubble on both sides" {
         let oroot = ui.Id.root().child("root").child("bt")
         let ocol = hit_rect_of(ow, oroot.child("bt-b-col"))
         let otail = hit_rect_of(ow, oroot.child("bt-b-tail"))
-        assert otail.x >= ocol.x + ocol.w - 0.5
+        // En salientes el canvas 0x0 queda en la esquina superior derecha.
+        assert (otail.x - (ocol.x + ocol.w)).abs() <= 0.5
+        assert (otail.y - ocol.y).abs() <= 0.5
+        assert otail.w == 0.0 && otail.h == 0.0
 
         let mid_ctx = wf.app.message_view.BubbleCtx {
             pal: base.pal
@@ -1176,4 +1183,214 @@ test "w3-f1: reaction colors and bubble metrics match the oracle" {
     assert wf.app.message_view.MAX_BUBBLE_WIDTH == 536.0
     assert wf.app.message_view.BUBBLE_FONT_SIZE == 16.0
     assert wf.app.message_view.META_FONT_SIZE == 12.0
+}
+priv fn decl_node_text(decl: ui.engine.Decl, ix: u64) -> str {
+    let from = decl.text_at[ix].to_u64()
+    let to = from + decl.text_len[ix].to_u64()
+    std.text.from_utf8_lossy(decl.bytes.view_range(from, to))
+}
+
+priv fn decl_all_text(decl: ui.engine.Decl) -> (str, u64) {
+    let out = ""
+    let nodes: u64 = 0u64
+    for i in 0..decl.kind.len() {
+        if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
+            nodes += 1u64
+            let t = decl_node_text(decl, i)
+            out = "${out}${t} "
+        }
+    }
+    (out, nodes)
+}
+
+test "w3-f2: multi-run text wraps without emoji inside max width" {
+    let base = test_ctx(true)
+    let msg = wf.protocol.Message {
+        id: "w1"
+        chat_id: "g1"
+        sender_id: "s1"
+        from_me: true
+        content: .Some(.Text(wf.protocol.TextContent {
+            text: "Hola *mundo* hermoso, esto es una prueba larga con varias palabras y *negrita* al final"
+        }))
+    }
+    let ctx = wf.app.message_view.BubbleCtx {
+        pal: base.pal
+        catalog: base.catalog.clone()
+        rich_documents: false
+        max_width: 180.0
+    }
+    let app = HitApp { key: "probe".clone(), message: msg, ctx: ctx }
+    let w = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, hit_app_draw)
+    let decl = w.slab.v.decl
+    let (all, nodes) = decl_all_text(decl)
+    // Varios tramos (normal + negrita) y varias lineas envueltas.
+    assert nodes >= 4u64
+    assert all.contains("Hola")
+    assert all.contains("mundo")
+    assert all.contains("hermoso,")
+    assert all.contains("esto")
+    assert all.contains("prueba")
+    assert all.contains("larga")
+    assert all.contains("varias")
+    assert all.contains("palabras")
+    assert all.contains("negrita")
+    assert all.contains("final")
+    assert decl.images.len() == 0u64
+    let col = hit_rect_of(w, ui.Id.root().child("root").child("probe").child("probe-b-col"))
+    assert col.w <= 180.5
+    assert col.h > 40.0
+}
+
+test "w3-f2: formatted runs with bold, link and inline code wrap completely" {
+    let base = test_ctx(true)
+    let msg = wf.protocol.Message {
+        id: "w2"
+        chat_id: "g1"
+        sender_id: "s1"
+        content: .Some(.Text(wf.protocol.TextContent {
+            text: "Mira el *enlace* https://ejemplo.test/muy/largo y proba `codigo largo` ahora mismo"
+        }))
+    }
+    let ctx = wf.app.message_view.BubbleCtx {
+        pal: base.pal
+        catalog: base.catalog.clone()
+        rich_documents: false
+        max_width: 400.0
+    }
+    let app = HitApp { key: "probe".clone(), message: msg, ctx: ctx }
+    let w = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, hit_app_draw)
+    let decl = w.slab.v.decl
+    let (all, nodes) = decl_all_text(decl)
+    assert nodes >= 4u64
+    assert all.contains("Mira")
+    assert all.contains("enlace")
+    assert all.contains("https://ejemplo.test/muy/largo")
+    assert all.contains("proba")
+    assert all.contains("codigo")
+    assert all.contains("largo")
+    assert all.contains("ahora")
+    assert all.contains("mismo")
+    assert decl.images.len() == 0u64
+    // El enlace conserva el color de info.
+    let link_color = false
+    for i in 0..decl.kind.len() {
+        if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
+            let t = decl_node_text(decl, i)
+            if t.contains("https://") {
+                match decl.styles[decl.style[i].to_u64()].color {
+                    .Some(c) => if c == base.pal.info { link_color = true },
+                    .None => (),
+                }
+            }
+        }
+    }
+    assert link_color
+    let col = hit_rect_of(w, ui.Id.root().child("root").child("probe").child("probe-b-col"))
+    assert col.w <= 400.5
+}
+
+test "w3-f2: mention punctuation stays glued and uses accent color" {
+    let members: Vec<wf.protocol.ChatParticipant> = [wf.protocol.ChatParticipant {
+        participant_id: "549381550102@s.whatsapp.net"
+        display_name: "Bruno Salazar"
+        phone_number: "+54 9 381 550-102"
+    }]
+    let participants = Option<Vec<wf.protocol.ChatParticipant>>.Some(members)
+    let chats: Vec<wf.protocol.Chat> = []
+    let mention_names: Vec<str> = ["549381550102@s.whatsapp.net".clone()]
+    let signs: Vec<str> = [
+        ",".clone(),
+        ".".clone(),
+        "!".clone(),
+        "?".clone(),
+        ":".clone(),
+        ")".clone(),
+    ]
+    for i in 0..signs.len() {
+        let sign = signs[i].clone()
+        let resolved = wf.app.message_view.resolve_text_mentions(
+            "Perfecto @549381550102${sign} nos vemos",
+            participants.clone(),
+            chats.clone(),
+            mention_names.clone(),
+        )
+        assert resolved.text == "Perfecto @Bruno Salazar${sign} nos vemos"
+        let opts = wf.app.message_view.resolved_mention_options(resolved.clone())
+        let lines = wf.app.message_view.format_lines(resolved.text.clone(), opts)
+        assert lines.len() == 1u64
+        let runs = lines[0u64].runs.clone()
+        assert runs.len() == 3u64
+        assert runs[0u64].text == "Perfecto "
+        assert runs[1u64].mention
+        assert runs[1u64].text == "@Bruno Salazar"
+        assert runs[2u64].text == "${sign} nos vemos"
+        assert !runs[1u64].text.ends_with(" ")
+        assert runs[2u64].text.starts_with(sign)
+    }
+
+    // Render real: la mencion es un solo cuadro y la coma arranca pegada.
+    let base = test_ctx(true)
+    let msg = wf.protocol.Message {
+        id: "w3"
+        chat_id: "g1"
+        sender_id: "549381550102@s.whatsapp.net"
+        content: .Some(.Text(wf.protocol.TextContent {
+            text: "Perfecto @549381550102, nos vemos el domingo a las 12. ¡Llevo el postre!"
+        }))
+    }
+    let ctx = wf.app.message_view.BubbleCtx {
+        pal: base.pal
+        catalog: base.catalog.clone()
+        rich_documents: false
+        participants: participants
+        mention_names: mention_names
+        max_width: 900.0
+    }
+    let app = HitApp { key: "probe".clone(), message: msg, ctx: ctx }
+    let w = ui.Scene.open<HitMsg>(64u64, 900.0, 360.0)
+    let sh = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, hit_app_draw)
+    let decl = w.slab.v.decl
+    let mention_ix: Option<u64> = Option.None
+    let comma_ix: Option<u64> = Option.None
+    for i in 0..decl.kind.len() {
+        if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
+            let t = decl_node_text(decl, i)
+            if t == "@Bruno Salazar" {
+                match decl.styles[decl.style[i].to_u64()].color {
+                    .Some(c) => assert c == base.pal.accent,
+                    .None => assert false,
+                }
+                assert !t.contains("549381550102")
+                mention_ix = Option.Some(i)
+            }
+            if t.starts_with(",") {
+                match decl.styles[decl.style[i].to_u64()].color {
+                    .Some(c) => assert c == base.pal.bubble_in_fg,
+                    .None => assert false,
+                }
+                comma_ix = Option.Some(i)
+            }
+        }
+    }
+    match mention_ix {
+        .Some(mi) => match comma_ix {
+            .Some(ci) => {
+                let mr = w.slab.shown.presented[mi]
+                let cr = w.slab.shown.presented[ci]
+                // Sin hueco espurio: la coma empieza donde termina la mencion.
+                assert (cr.x - (mr.x + mr.w)).abs() <= 0.75
+            },
+            .None => assert false,
+        },
+        .None => assert false,
+    }
 }

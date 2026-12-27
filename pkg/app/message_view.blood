@@ -576,7 +576,7 @@ pub fn run_face(run: TextRun) -> u8 {
         return ui.FACE_MONO
     }
     if run.mention {
-        return ui.FACE_SEMIBOLD
+        return ui.FACE_REGULAR
     }
     ui.FACE_REGULAR
 }
@@ -1327,8 +1327,10 @@ pub fn bubble_aux_reply<Msg>(
     }
 }
 
-/// Dibuja la colita triangular de la burbuja en un canvas contiguo a su
-/// esquina (own = derecha, entrante = izquierda). Port de bubble_tail.
+/// Dibuja la colita triangular de la burbuja en un canvas de tamano cero
+/// apoyado en la esquina aguda (own = derecha, entrante = izquierda). El
+/// triangulo sobresale 6 px y se solapa con la burbuja, como el canvas
+/// absoluto del oraculo (top=-6, right/left=-6).
 pub fn bubble_tail_canvas<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1336,20 +1338,28 @@ pub fn bubble_tail_canvas<Msg>(
     color: ui.Color,
     from_me: bool,
 ) {
-    v.canvas_static(key, ui.Size { w: side, h: side }, |mut c| {
+    let size = if side > 0.0 && std.f32.is_finite(side) {
+        side
+    } else {
+        BUBBLE_TAIL_SIZE
+    }
+    v.canvas_static(key, ui.Size { w: 0.0, h: 0.0 }, |mut c| {
         if from_me {
+            // Borde superior derecho: el pico sobresale a la derecha y la
+            // hipotenusa baja hasta el borde de la burbuja.
             c.tri_solid(
                 ui.canvas.Pt.new(0.0, 0.0),
-                ui.canvas.Pt.new(side, 0.0),
-                ui.canvas.Pt.new(0.0, side),
+                ui.canvas.Pt.new(size, 0.0),
+                ui.canvas.Pt.new(0.0, size),
                 color,
                 0u32,
             )
         } else {
+            // Espejo en el borde superior izquierdo.
             c.tri_solid(
                 ui.canvas.Pt.new(0.0, 0.0),
-                ui.canvas.Pt.new(side, 0.0),
-                ui.canvas.Pt.new(side, side),
+                ui.canvas.Pt.new(-size, 0.0),
+                ui.canvas.Pt.new(0.0, size),
                 color,
                 0u32,
             )
@@ -2358,11 +2368,8 @@ priv fn draw_marked_line<Msg>(
 ) {
     let scale = effective_scale(ctx)
     let marker_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, fg.with_alpha(0.8)))
-    let avail = text_width(ctx)
-    if ctx.emoji.enabled {
-        let mw = v.measure_text(marker.clone(), ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR))
-        avail = avail - mw - 6.0 * scale
-    }
+    let mw = v.measure_text(marker.clone(), ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR))
+    let avail = text_width(ctx) - mw - 6.0 * scale
     v.row("${key}-mark", ui.Box {
         w: .Fill
         h: .Hug
@@ -2374,14 +2381,16 @@ priv fn draw_marked_line<Msg>(
     })
 }
 
-/// Un tramo atomico de una linea envuelta: una palabra/espacio de texto o
-/// un cluster emoji con su estilo y fuente ya resueltos.
+/// Un tramo atomico de una linea envuelta: una palabra/espacio de texto,
+/// un salto forzado o un cluster emoji con su estilo y fuente ya resueltos.
 struct WrapPiece {
     pub text: str = ""
     pub cluster: str = ""
     pub emoji: bool = false
     pub space: bool = false
+    pub newline: bool = false
     pub width: f32 = 0.0
+    pub pad_x: f32 = 0.0
     pub style: ui.StyleId = ui.StyleId.none()
     pub font: ui.Font = ui.Font.body()
     pub font_size: f32 = 13.0
@@ -2396,11 +2405,13 @@ priv fn run_font_size(run: TextRun, scale: f32) -> f32 {
     }
 }
 
-/// Dibuja runs con emojis a color y wrapping greedy por palabras (los clusters
-/// emoji son atomicos). Conserva el color/estilo de cada run y los espacios
-/// reales; las lineas miden lo que su contenido para que la burbuja siga
-/// siendo Hug.
-priv fn draw_emoji_runs<Msg>(
+/// Dibuja todos los runs con un unico layout de wrapping greedy por piezas
+/// atomicas (palabras, espacios, clusters emoji y saltos de linea). Los
+/// emojis a color solo se separan si estan habilitados y el run no es
+/// spoiler; los demas casos conservan el texto original. Cada pieza suma su
+/// relleno horizontal (codigo inline) al ancho, y las lineas miden lo que su
+/// contenido para que la burbuja siga siendo Hug.
+priv fn draw_runs<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     runs: Vec<TextRun>,
@@ -2408,6 +2419,9 @@ priv fn draw_emoji_runs<Msg>(
     fg: ui.Color,
     max_width: f32,
 ) {
+    if runs.is_empty() {
+        return
+    }
     let scale = effective_scale(ctx)
     let tokens: Vec<WrapPiece> = []
     for ri in 0..runs.len() {
@@ -2419,34 +2433,64 @@ priv fn draw_emoji_runs<Msg>(
         let size = run_font_size(run.clone(), scale)
         let font = ui.Font.sized(size, run_face(run.clone()))
         let text = run.text.clone()
+        let use_emoji = ctx.emoji.enabled && !run.spoiler
+        let pad_x = if run.inline_code { 6.0 * scale } else { 0.0 }
+        if run.inline_code {
+            // El codigo inline lleva relleno en su estilo: se mide junto con
+            // el y se conserva como una pieza para no duplicar el aire entre
+            // palabras del mismo tramo.
+            let measured = v.measure_text(text.clone(), font) + pad_x
+            tokens.push(WrapPiece {
+                text: text
+                width: measured
+                pad_x: pad_x
+                style: st
+                font: font
+                font_size: size
+            })
+            continue
+        }
         let pos: u64 = 0u64
         while pos < text.len() {
-            let c = wf.app.emoji_color.next_cluster(text, pos)
-            if c.emoji {
-                let w = wf.app.emoji_color.emoji_size(size)
+            if use_emoji {
+                let c = wf.app.emoji_color.next_cluster(text, pos)
+                if c.emoji {
+                    let w = wf.app.emoji_color.emoji_size(size)
+                    tokens.push(WrapPiece {
+                        text: c.text.clone()
+                        cluster: c.text.clone()
+                        emoji: true
+                        width: w
+                        style: st
+                        font: font
+                        font_size: size
+                    })
+                    if c.end <= pos {
+                        break
+                    }
+                    pos = c.end
+                    continue
+                }
+            }
+            let d = std.text.decode_char(text, pos)
+            if d.c == 0x0Au32 || d.c == 0x0Du32 {
                 tokens.push(WrapPiece {
-                    text: c.text.clone()
-                    cluster: c.text.clone()
-                    emoji: true
-                    width: w
+                    newline: true
+                    width: 0.0
                     style: st
                     font: font
                     font_size: size
                 })
-                if c.end <= pos {
-                    break
-                }
-                pos = c.end
+                pos += d.len
                 continue
             }
-            let d = std.text.decode_char(text, pos)
-            let is_ws = d.c == 0x20u32 || d.c == 0x09u32 || d.c == 0x0Au32 || d.c == 0x0Du32
+            let is_ws = d.c == 0x20u32 || d.c == 0x09u32
             if is_ws {
                 let start = pos
                 let p = pos + d.len
                 while p < text.len() {
                     let dd = std.text.decode_char(text, p)
-                    let ws2 = dd.c == 0x20u32 || dd.c == 0x09u32 || dd.c == 0x0Au32 || dd.c == 0x0Du32
+                    let ws2 = dd.c == 0x20u32 || dd.c == 0x09u32
                     if !ws2 {
                         break
                     }
@@ -2465,22 +2509,30 @@ priv fn draw_emoji_runs<Msg>(
                 pos = p
                 continue
             }
-            // Palabra: avanza hasta espacio o cluster emoji.
+            // Palabra: avanza hasta espacio, salto o cluster emoji.
             let start = pos
             let p = pos
             while p < text.len() {
-                let cc = wf.app.emoji_color.next_cluster(text, p)
-                if cc.emoji {
-                    break
+                if use_emoji {
+                    let cc = wf.app.emoji_color.next_cluster(text, p)
+                    if cc.emoji {
+                        break
+                    }
                 }
                 let dd = std.text.decode_char(text, p)
                 let ws2 = dd.c == 0x20u32 || dd.c == 0x09u32 || dd.c == 0x0Au32 || dd.c == 0x0Du32
                 if ws2 {
                     break
                 }
+                if dd.len == 0u64 {
+                    break
+                }
                 p += dd.len
             }
             if p <= pos {
+                if d.len == 0u64 {
+                    break
+                }
                 p = pos + d.len
             }
             let seg = text[start..p].clone()
@@ -2505,6 +2557,13 @@ priv fn draw_emoji_runs<Msg>(
     let x: f32 = 0.0
     for ti in 0..tokens.len() {
         let tok = tokens[ti].clone()
+        if tok.newline {
+            lines.push(current.clone())
+            current.clear()
+            pending.clear()
+            x = 0.0
+            continue
+        }
         if tok.space {
             pending.push(tok)
             continue
@@ -2528,12 +2587,12 @@ priv fn draw_emoji_runs<Msg>(
             pending.clear()
         }
         if tok.width > max_w + 0.01 && !tok.emoji {
-            // Palabra mas larga que la linea: se parte por clusters.
-            let text = tok.text.clone()
+            // Pieza mas larga que la linea: se parte por clusters.
+            let body = tok.text.clone()
             let pos: u64 = 0u64
-            while pos < text.len() {
-                let cc = wf.app.emoji_color.next_cluster(text, pos)
-                let cw = v.measure_text(cc.text.clone(), tok.font)
+            while pos < body.len() {
+                let cc = wf.app.emoji_color.next_cluster(body, pos)
+                let cw = v.measure_text(cc.text.clone(), tok.font) + tok.pad_x
                 if x > 0.0 && x + cw > max_w + 0.01 {
                     lines.push(current.clone())
                     current.clear()
@@ -2542,13 +2601,14 @@ priv fn draw_emoji_runs<Msg>(
                 current.push(WrapPiece {
                     text: cc.text.clone()
                     cluster: cc.text.clone()
-                    emoji: cc.emoji
-                    width: if cc.emoji { wf.app.emoji_color.emoji_size(tok.font_size) } else { cw }
+                    emoji: false
+                    width: cw
+                    pad_x: tok.pad_x
                     style: tok.style
                     font: tok.font
                     font_size: tok.font_size
                 })
-                x += if cc.emoji { wf.app.emoji_color.emoji_size(tok.font_size) } else { cw }
+                x += cw
                 if cc.end <= pos {
                     break
                 }
@@ -2562,18 +2622,56 @@ priv fn draw_emoji_runs<Msg>(
     if current.len() > 0u64 {
         lines.push(current.clone())
     }
+    if lines.is_empty() {
+        return
+    }
     let emoji = ctx.emoji.clone()
     v.col("${key}-wrap", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }, { mut v =>
         for li in 0..lines.len() {
             let line = lines[li].clone()
+            // Se fusionan las piezas contiguas del mismo estilo (palabra +
+            // espacio + palabra) en un solo cuadro de texto: el avance queda
+            // continuo y los signos pegados a una mencion no abren hueco.
+            let items: Vec<WrapPiece> = []
+            let t: u64 = 0u64
+            while t < line.len() {
+                let piece = line[t].clone()
+                if piece.emoji || piece.pad_x > 0.0 {
+                    items.push(piece)
+                    t += 1u64
+                    continue
+                }
+                let text = piece.text.clone()
+                let style = piece.style
+                let font = piece.font
+                let font_size = piece.font_size
+                let width = piece.width
+                t += 1u64
+                while t < line.len() {
+                    let nxt = line[t].clone()
+                    if nxt.emoji || nxt.pad_x > 0.0 || nxt.style != style {
+                        break
+                    }
+                    text = "${text}${nxt.text.clone()}"
+                    width += nxt.width
+                    t += 1u64
+                }
+                items.push(WrapPiece {
+                    text: text
+                    width: width
+                    style: style
+                    font: font
+                    font_size: font_size
+                })
+            }
             v.row("${key}-wl-${li}", ui.Box {
                 w: .Hug
                 h: .Hug
                 align: .Center
                 gap: 0.0
             }, { mut v =>
-                for pi in 0..line.len() {
-                    let piece = line[pi].clone()
+                for pi in 0..items.len() {
+                    let piece = items[pi].clone()
                     if piece.emoji {
                         wf.app.emoji_color.draw_emoji_cluster(
                             mut v,
@@ -2594,52 +2692,6 @@ priv fn draw_emoji_runs<Msg>(
                     }
                 }
             })
-        }
-    })
-}
-
-priv fn draw_runs<Msg>(
-    mut v: ui.View<Msg>,
-    key: str,
-    runs: Vec<TextRun>,
-    ctx: BubbleCtx,
-    fg: ui.Color,
-    max_width: f32,
-) {
-    if runs.is_empty() {
-        return
-    }
-    if ctx.emoji.enabled {
-        let wants_emoji = false
-        let blocked_spoiler = false
-        for i in 0..runs.len() {
-            let r = runs[i].clone()
-            if r.spoiler && !r.text.is_empty() {
-                blocked_spoiler = true
-            }
-            if !r.spoiler && wf.app.emoji_color.has_emoji(r.text.clone()) {
-                wants_emoji = true
-            }
-        }
-        if wants_emoji && !blocked_spoiler {
-            draw_emoji_runs(mut v, key, runs, ctx, fg, max_width)
-            return
-        }
-    }
-    if runs.len() == 1u64 {
-        let run = runs[0u64].clone()
-        let st = run_style(mut v, run.clone(), ctx, fg)
-        v.text("${key}-t", run.text.clone(), st)
-        return
-    }
-    v.row("${key}-r", ui.Box { w: .Fill, h: .Hug, justify: .Start, align: .Start, gap: 0.0 }, { mut v =>
-        for j in 0..runs.len() {
-            let run = runs[j].clone()
-            if run.text.is_empty() {
-                continue
-            }
-            let st = run_style(mut v, run.clone(), ctx, fg)
-            v.text_box("${key}-s-${j}", run.text.clone(), ui.Sizing.Hug, ui.Sizing.Hug, st)
         }
     })
 }

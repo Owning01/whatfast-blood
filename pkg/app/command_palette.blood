@@ -129,15 +129,15 @@ pub fn icon_name(command: QuickCommand) -> str {
 pub fn icon(command: QuickCommand) -> wf.app.icons.Icon {
     match command {
         .OpenSettings => wf.app.icons.Icon.Settings
-        .OpenDevStats => wf.app.icons.Icon.Info
-        .ToggleStates => wf.app.icons.Icon.Check
-        .ToggleChannels => wf.app.icons.Icon.Channels
-        .ToggleAgents => wf.app.icons.Icon.Agents
-        .ToggleArchived => wf.app.icons.Icon.Archive
+        .OpenDevStats => wf.app.icons.Icon.Inspector
+        .ToggleStates => wf.app.icons.Icon.CircleCheck
+        .ToggleChannels => wf.app.icons.Icon.Inbox
+        .ToggleAgents => wf.app.icons.Icon.Bot
+        .ToggleArchived => wf.app.icons.Icon.FolderClosed
         .FocusSearch => wf.app.icons.Icon.Search
-        .ToggleDoNotDisturb => wf.app.icons.Icon.Mute
-        .LockApp => wf.app.icons.Icon.Lock
-        .ExportActiveChat => wf.app.icons.Icon.Document
+        .ToggleDoNotDisturb => wf.app.icons.Icon.Moon
+        .LockApp => wf.app.icons.Icon.EyeOff
+        .ExportActiveChat => wf.app.icons.Icon.File
     }
 }
 
