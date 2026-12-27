@@ -724,3 +724,538 @@ test "video: player, status, seek bar, volume and viewer render in ui views" {
     )
     assert v8.node_count() == before8
 }
+
+// ---------------------------------------------------------------------------
+// Seek por fraccion real, reproducir/pausar/seek/+-/speed y decodificacion real
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum SeekDragMsg {
+    Seek { permille: u16 }
+}
+
+priv struct SeekDragApp {
+    results: Vec<u16> = []
+}
+
+priv fn seek_drag_draw(_s: SeekDragApp, mut v: ui.View<SeekDragMsg>) {
+    wf.app.video.render_video_seek_bar_fraction(
+        mut v,
+        "bar",
+        400.0,
+        0.5,
+        false,
+        1.0,
+        ui.Color.srgb(0x44u8, 0x44u8, 0x44u8, 0.5),
+        ui.Color.srgb(0x25u8, 0xd3u8, 0x66u8, 1.0),
+        true,
+        { fraction => SeekDragMsg.Seek { permille: (fraction * 1000.0).round().to_u16() } },
+    )
+}
+
+priv fn seek_drag_on(
+    mut app: SeekDragApp,
+    move msg: SeekDragMsg,
+    move cmds: ui.Cmds<SeekDragMsg>,
+) -> ui.Cmds<SeekDragMsg> {
+    match move msg {
+        .Seek { permille } => app.results.push(permille)
+    }
+    cmds
+}
+
+test "video: fraction helpers, seek, step, tick, ended, speed and volume" {
+    // seek_bar_fraction: clamp, ancho invalido y no finitos.
+    assert approx(wf.app.video.seek_bar_fraction(0.0, 400.0), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction(100.0, 400.0), 0.25)
+    assert approx(wf.app.video.seek_bar_fraction(400.0, 400.0), 1.0)
+    assert approx(wf.app.video.seek_bar_fraction(-20.0, 400.0), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction(999.0, 400.0), 1.0)
+    assert approx(wf.app.video.seek_bar_fraction(50.0, 0.0), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction(std.f32.NAN, 400.0), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction(50.0, std.f32.INFINITY), 0.0)
+    // Con inset del pulgar (13/2 = 6.5): extremos exactos y clamp.
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(6.5, 400.0, 6.5), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(200.0, 400.0, 6.5), 0.5)
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(393.5, 400.0, 6.5), 1.0)
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(0.0, 400.0, 6.5), 0.0)
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(500.0, 400.0, 6.5), 1.0)
+    assert approx(wf.app.video.seek_bar_fraction_with_inset(10.0, 10.0, 30.0), 1.0)
+    // Fraccion -> segundos y clamp de velocidad/volumen.
+    assert approx(wf.app.video.fraction_to_seconds(0.5, 20.0), 10.0)
+    assert approx(wf.app.video.fraction_to_seconds(2.0, 20.0), 20.0)
+    assert approx(wf.app.video.fraction_to_seconds(-1.0, 20.0), 0.0)
+    assert approx(wf.app.video.fraction_to_seconds(0.5, 0.0), 0.0)
+    assert approx(wf.app.video.clamp_video_speed(1.5), 1.5)
+    assert approx(wf.app.video.clamp_video_speed(9.0), 2.5)
+    assert approx(wf.app.video.clamp_video_speed(0.1), 0.5)
+    assert approx(wf.app.video.clamp_video_speed(std.f32.NAN), 1.0)
+    assert approx(wf.app.video.clamp_volume(2.0), 1.0)
+    assert approx(wf.app.video.clamp_volume(-1.0), 0.0)
+
+    // VideoPlayback default trae speed/ended/buffering.
+    let k = key()
+    let fresh = wf.app.video.VideoPlayback.default()
+    assert approx(fresh.speed, 1.0)
+    assert !fresh.ended
+    assert !fresh.buffering
+
+    // start_session real: activo, playing y buffering hasta el primer cuadro.
+    let pb = wf.app.video.start_session(k, 30.0, "C:/clip.mp4", true, false, 0.8, false)
+    assert pb.active && pb.playing
+    assert pb.buffering
+    assert !pb.ended
+    assert approx(pb.speed, 1.0)
+
+    // seek por fraccion: 25% de 30 = 7.5, sube generacion, marca buffering.
+    let before_gen = pb.seek_generation
+    let target = pb.seek_fraction(0.25, 0.0)
+    assert approx(target, 7.5)
+    assert approx(pb.position, 7.5)
+    assert pb.seek_generation == before_gen + 1u64
+    assert pb.buffering
+    // 100% marca ended y apaga playing; un seek al medio lo limpia.
+    let end_target = pb.seek_fraction(1.0, 0.0)
+    assert approx(end_target, 30.0)
+    assert pb.ended
+    assert !pb.playing
+    let back = pb.seek_fraction(0.5, 0.0)
+    assert approx(back, 15.0)
+    assert !pb.ended
+    // seek directo (VideoPlayback.seek) y +-.
+    assert approx(pb.seek(2.0, 0.0), 2.0)
+    assert approx(pb.step(5.0, 0.0), 7.0)
+    assert approx(pb.step(-5.0, 0.0), 2.0)
+    assert approx(pb.step(-99.0, 0.0), 0.0)
+    assert approx(pb.step(999.0, 0.0), 30.0)
+    assert pb.ended
+
+    // tick respeta speed y termina en duracion.
+    let tp = wf.app.video.start_session(k, 10.0, "C:/clip.mp4", true, false, 1.0, false)
+    tp.speed = 2.0
+    tp.buffering = false
+    let moved = tp.tick(1000i64)
+    assert moved
+    assert approx(tp.position, 2.0)
+    assert tp.playing
+    // Pausado no avanza.
+    tp.playing = false
+    assert !tp.tick(1000i64)
+    assert approx(tp.position, 2.0)
+    tp.playing = true
+    // 1.5x.
+    tp.set_speed(1.5)
+    assert tp.tick(2000i64)
+    assert approx(tp.position, 5.0)
+    // Pasa la duracion: clamp al final, ended y deja de sonar.
+    let finished = tp.tick(10000i64)
+    assert finished
+    assert approx(tp.position, 10.0)
+    assert tp.ended && !tp.playing && !tp.active
+
+    // Eventos actualizan buffering/ended y limpian error al llegar un cuadro.
+    let ep = wf.app.video.start_session(k, 9.0, "C:/clip.mp4", true, false, 1.0, false)
+    ep.error = Option<str>.Some("err".clone())
+    ep.apply_event(
+        wf.app.video.VideoEvent.Frame {
+            key: k.clone()
+            frame: frame_data(2u32, 2u32, 16u64)
+            position: 1.0
+            generation: 0u64
+        },
+        ui.ImageId.none(),
+        false,
+    )
+    assert !ep.buffering
+    assert ep.error is .None
+    assert approx(ep.position, 1.0)
+    ep.apply_event(wf.app.video.VideoEvent.Finished { key: k.clone() }, ui.ImageId.none(), false)
+    assert ep.ended
+    assert !ep.buffering
+    let ep2 = wf.app.video.start_session(k, 9.0, "C:/clip.mp4", true, false, 1.0, false)
+    ep2.apply_event(
+        wf.app.video.VideoEvent.Failed { key: k.clone(), message: "boom".clone() },
+        ui.ImageId.none(),
+        false,
+    )
+    assert !ep2.buffering
+    assert !ep2.ended
+    assert ep2.error is .Some(_)
+
+    // Volumen y mute en VideoPlayback.
+    let vp = wf.app.video.VideoPlayback.default()
+    vp.set_volume(0.3)
+    assert approx(vp.volume, 0.3)
+    vp.set_volume(0.0)
+    assert approx(vp.volume, 0.0)
+    vp.toggle_mute()
+    assert !vp.muted
+    assert approx(vp.volume, 0.5)
+    vp.set_volume(0.6)
+    vp.toggle_mute()
+    assert vp.muted
+    vp.set_volume(0.2)
+    assert !vp.muted
+    assert approx(vp.volume, 0.2)
+
+    // stop limpia tambien speed/ended/buffering.
+    let stopped = wf.app.video.start_session(k, 10.0, "C:/clip.mp4", true, false, 1.0, false)
+    stopped.speed = 2.0
+    stopped.ended = true
+    stopped.buffering = true
+    stopped.stop()
+    assert approx(stopped.speed, 1.0)
+    assert !stopped.ended && !stopped.buffering
+}
+
+test "video: seek bar fraction dispatches real pointer click and drag" {
+    let w = ui.Scene.open<SeekDragMsg>(64u64, 400.0, 60.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let app = SeekDragApp {}
+    let _ = w.step_with(app, mut sh, text, seek_drag_draw)
+
+    // Click en el centro (ancho 400, inset 6.5): Start -> 500 permille.
+    w.input_with(mut app, .Down { x: 200.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    assert app.results.len() == 1u64
+    assert app.results[0u64] == 500u16
+
+    // Arrastrar a la derecha: Move -> ~758 permille.
+    w.input_with(mut app, .Move { x: 300.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    assert app.results.len() == 2u64
+    assert app.results[1u64] > 750u16 && app.results[1u64] < 770u16
+
+    // Soltar: End no emite otro seek.
+    w.input_with(mut app, .Up { x: 300.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    assert app.results.len() == 2u64
+
+    // Click en el borde izquierdo: clampa a 0.
+    w.input_with(mut app, .Down { x: 0.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    w.input_with(mut app, .Up { x: 0.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    assert app.results.len() == 3u64
+    assert app.results[2u64] == 0u16
+
+    // Click cerca del borde derecho: clampa a 1.
+    w.input_with(mut app, .Down { x: 399.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    w.input_with(mut app, .Up { x: 399.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
+    assert app.results.len() == 4u64
+    assert app.results[3u64] == 1000u16
+}
+
+test "video: fraction render variants in ui views" {
+    let pal_dark = wf.app.theme.palette_for_id("whatsapp-dark")
+    let cat = wf.i18n.Catalog.fallback()
+    let att = video_attachment()
+    let pb = wf.app.video.start_session(key(), 12.0, "C:/tmp/clip.mp4", true, false, 0.75, false)
+    pb.position = 3.0
+    pb.duration = 12.0
+    pb.buffering = true
+
+    // Barra de seek con callback de fraccion.
+    let v1 = ui.View.new<TestMsg>(64u64, 400.0, 24.0)
+    wf.app.video.render_video_seek_bar_fraction(
+        mut v1,
+        "seek-frac",
+        360.0,
+        0.6,
+        true,
+        1.0,
+        ui.Color.srgb(0x44u8, 0x44u8, 0x44u8, 0.5),
+        ui.Color.srgb(0x25u8, 0xd3u8, 0x66u8, 1.0),
+        true,
+        { _fraction => TestMsg.Seek },
+    )
+    assert v1.node_count() > 2u64
+
+    // Burbuja con seek por fraccion.
+    let v2 = ui.View.new<TestMsg>(400u64, 460.0, 420.0)
+    wf.app.video.render_video_player_fraction(
+        mut v2,
+        "player-frac",
+        att.clone(),
+        pal_dark,
+        1.0,
+        cat.clone(),
+        Option<wf.app.video.VideoPlayback>.Some(pb.clone()),
+        false,
+        false,
+        Option<TestMsg>.Some(TestMsg.Play),
+        Option<TestMsg>.Some(TestMsg.Save),
+        Option<TestMsg>.Some(TestMsg.Expand),
+        { _fraction => TestMsg.Seek },
+        Option<TestMsg>.Some(TestMsg.Mute),
+    )
+    assert v2.node_count() > 16u64
+
+    // Video de estado con seek por fraccion.
+    let v3 = ui.View.new<TestMsg>(500u64, 700.0, 600.0)
+    wf.app.video.render_status_video_fraction(
+        mut v3,
+        "status-frac",
+        att.clone(),
+        pal_dark,
+        1.0,
+        cat.clone(),
+        Option<wf.app.video.VideoPlayback>.Some(pb.clone()),
+        false,
+        false,
+        600.0,
+        500.0,
+        Option<TestMsg>.Some(TestMsg.Play),
+        Option<TestMsg>.Some(TestMsg.Save),
+        Option<TestMsg>.Some(TestMsg.Expand),
+        { _fraction => TestMsg.Seek },
+        Option<TestMsg>.Some(TestMsg.Mute),
+    )
+    assert v3.node_count() > 14u64
+
+    // Visor fullscreen con seek por fraccion y estado buffering visible.
+    let v4 = ui.View.new<TestMsg>(300u64, 1000.0, 800.0)
+    wf.app.video.render_video_viewer_fraction(
+        mut v4,
+        "viewer-frac",
+        att,
+        pal_dark,
+        1.0,
+        cat,
+        pb,
+        1000.0,
+        800.0,
+        false,
+        Option<TestMsg>.Some(TestMsg.Close),
+        Option<TestMsg>.Some(TestMsg.Play),
+        Option<TestMsg>.Some(TestMsg.Play),
+        { _fraction => TestMsg.Seek },
+        Option<TestMsg>.Some(TestMsg.Back5),
+        Option<TestMsg>.Some(TestMsg.Fwd5),
+        Option<TestMsg>.Some(TestMsg.Mute),
+    )
+    assert v4.node_count() > 18u64
+}
+
+test "video: real ffmpeg decode frame, probe duration, player sync and audio extract" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-video-real")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+
+        // Argumentos puros del audio y del filtro de velocidad.
+        assert wf.app.video.video_audio_filter(1.0).is_empty()
+        assert wf.app.video.video_audio_filter(1.5).contains("atempo=1.500")
+        assert wf.app.video.video_audio_filter(2.0).contains("atempo=2.000")
+        assert wf.app.video.video_audio_filter(2.5).contains("atempo=2.000,atempo=1.250")
+        let wav_args = wf.app.video.video_audio_wav_args("C:/clip.mp4", "C:/out.wav", 1.25, 1.5)
+        assert wav_args.contains("-ss")
+        assert wav_args.contains("1.250")
+        assert wav_args.contains("atempo=1.500")
+        assert wav_args[wav_args.len() - 1u64] == "C:/out.wav"
+
+        // Archivo inexistente: decode y probe devuelven None; el player marca error.
+        match wf.app.video.decode_frame("C:/no-existe.mp4", 0.0, 64u32, 36u32) {
+            .None => (),
+            .Some(_) => assert false,
+        }
+        assert wf.app.video.probe_duration_seconds("C:/no-existe.mp4") is .None
+        let broken = wf.app.video.VideoPlayer.with_media(
+            Option<(str, str)>.Some(("c", "m")),
+            "C:/no-existe.mp4".clone(),
+            64u32,
+            36u32,
+            5.0,
+            1.0,
+            false,
+        )
+        broken.play()
+        assert !broken.refresh_frame()
+        assert broken.error is .Some(_)
+        assert !broken.buffering
+        // muted / volumen cero no lanzan audio.
+        assert !wf.app.video.play_video_audio_in(
+            "C:/no-existe.mp4".clone(),
+            0.0,
+            1.0,
+            1.0,
+            true,
+            wf.platform.path_join(dir.clone(), "cache"),
+        )
+        assert !wf.app.video.play_video_audio_in(
+            "C:/no-existe.mp4".clone(),
+            0.0,
+            1.0,
+            0.0,
+            false,
+            wf.platform.path_join(dir.clone(), "cache"),
+        )
+
+        // Rama real solo si ffmpeg esta disponible.
+        match wf.media.ffmpeg.ffmpeg() {
+            .Some(tool) => {
+                let clip = wf.platform.path_join(dir.clone(), "clip.mp4")
+                let gen: Vec<str> = []
+                gen.push("-hide_banner")
+                gen.push("-loglevel")
+                gen.push("error")
+                gen.push("-y")
+                gen.push("-f")
+                gen.push("lavfi")
+                gen.push("-i")
+                gen.push("color=c=red:s=64x48:r=10:d=1")
+                gen.push("-f")
+                gen.push("lavfi")
+                gen.push("-i")
+                gen.push("anullsrc=r=44100:cl=mono")
+                gen.push("-t")
+                gen.push("1")
+                gen.push("-c:v")
+                gen.push("mpeg4")
+                gen.push("-q:v")
+                gen.push("5")
+                gen.push("-c:a")
+                gen.push("aac")
+                gen.push("-b:a")
+                gen.push("32k")
+                gen.push(clip.clone())
+                match wf.media.ffmpeg.run_args(tool.clone(), gen, 30_000u64) {
+                    .Some(out) => assert out.code == 0i32,
+                    .None => assert false,
+                }
+                assert wf.platform.is_file(clip.clone())
+
+                // probe: ~1 s.
+                let duration = match wf.app.video.probe_duration_seconds(clip.clone()) {
+                    .Some(value) => value,
+                    .None => 0.0,
+                }
+                assert duration > 0.5 && duration < 1.5
+
+                // decode_frame: 32x24 BGRA rojo en el centro.
+                match wf.app.video.decode_frame(clip.clone(), 0.2, 32u32, 24u32) {
+                    .Some(frame) => {
+                        assert frame.width == 32u32 && frame.height == 24u32
+                        assert frame.bgra.len() == 32u64 * 24u64 * 4u64
+                        let center = (12u64 * 32u64 + 16u64) * 4u64
+                        assert frame.bgra[center + 2u64] > 180u8
+                        assert frame.bgra[center] < 60u8
+                        assert wf.app.video.render_image(frame) is .Some(_)
+                    }
+                    .None => assert false,
+                }
+
+                // VideoPlayer pull: open sondea; play/tick/speed; refresh_frame decodifica.
+                let key = ("chat-real", "m-real")
+                let player = wf.app.video.VideoPlayer.open(
+                    Option<(str, str)>.Some(key.clone()),
+                    clip.clone(),
+                    32u32,
+                    24u32,
+                    0.0,
+                    1.0,
+                    false,
+                )
+                assert player.duration > 0.5
+                assert !player.playing
+                assert approx(player.progress(), 0.0)
+                player.play()
+                assert player.playing && player.buffering
+                assert approx(player.set_speed(2.0), 2.0)
+                assert player.tick(100i64)
+                assert approx(player.position, 0.2)
+                assert player.refresh_frame()
+                assert player.frame is .Some(_)
+                assert !player.buffering
+                assert !player.frame_stale
+                // Mismo tramo de 50 ms: no vuelve a decodificar.
+                assert !player.refresh_frame()
+                // Seek por fraccion invalida el cuadro; refresh decodifica el nuevo.
+                let target = player.seek_fraction(0.5)
+                assert target > 0.3 && target < 0.7
+                assert player.buffering && player.frame_stale
+                assert player.refresh_frame()
+                // Fin de video: ended y play reinicia desde cero.
+                let end = player.seek_fraction(1.0)
+                assert approx(end, player.duration)
+                assert player.ended && !player.playing
+                player.play()
+                assert !player.ended
+                assert approx(player.position, 0.0)
+                assert player.refresh_frame()
+                // Volcar el estado al VideoPlayback visible (misma clave).
+                let vis = wf.app.video.start_session(key.clone(), 0.0, clip.clone(), true, false, 1.0, false)
+                player.apply_to(mut vis, ui.ImageId.none(), false)
+                assert vis.frame is .Some(_)
+                assert approx(vis.duration, player.duration)
+                assert approx(vis.speed, 2.0)
+                assert !vis.ended
+                // tick_video_player: avanza reloj, refresca y aplica al playback.
+                let vis2 = wf.app.video.start_session(key.clone(), 0.0, clip.clone(), true, false, 1.0, false)
+                let changed = wf.app.video.tick_video_player(
+                    mut player,
+                    mut vis2,
+                    50i64,
+                    ui.ImageId.none(),
+                    false,
+                )
+                assert changed
+                assert approx(vis2.position, 0.1)
+
+                // Audio real: ffmpeg extrae WAV PCM mono 44.1 kHz.
+                let cache = wf.platform.path_join(dir.clone(), "cache")
+                let normal_ms: u64 = 0u64
+                let normal_wav: str = ""
+                match wf.app.video.extract_video_audio(clip.clone(), 0.0, 1.0, cache.clone()) {
+                    .Some(wav) => {
+                        assert wf.platform.is_file(wav.clone())
+                        match wf.media.audio.wav_duration_ms(wav.clone()) {
+                            .Some(ms) => {
+                                assert ms > 300u64 && ms < 2000u64
+                                normal_ms = ms
+                                normal_wav = wav.clone()
+                            }
+                            .None => assert false,
+                        }
+                        let bytes = std.sys.Fs.read(wav.clone())?
+                        match wf.app.audio.decode_wav_pcm(bytes.view_of()) {
+                            .Some(parsed) => {
+                                assert parsed.1 == 44100u32
+                                assert parsed.2 == 1u16
+                                assert parsed.0.len() > 1000u64
+                            }
+                            .None => assert false,
+                        }
+                    }
+                    .None => assert false,
+                }
+                assert !normal_wav.is_empty()
+                // 2x acorta el WAV extraido.
+                match wf.app.video.extract_video_audio(clip.clone(), 0.0, 2.0, cache.clone()) {
+                    .Some(fast) => match wf.media.audio.wav_duration_ms(fast) {
+                        .Some(ms) => assert ms < normal_ms,
+                        .None => assert false,
+                    },
+                    .None => assert false,
+                }
+                // Extraccion desde 0.5 s es mas corta que desde 0.
+                match wf.app.video.extract_video_audio(clip.clone(), 0.5, 1.0, cache.clone()) {
+                    .Some(tail) => match wf.media.audio.wav_duration_ms(tail) {
+                        .Some(ms) => assert ms < normal_ms,
+                        .None => assert false,
+                    },
+                    .None => assert false,
+                }
+                // Audio silencioso real hacia WinMM (sin ruido): vuelve por PlaySound.
+                let played = wf.app.video.play_video_audio_in(
+                    clip.clone(),
+                    0.0,
+                    2.0,
+                    0.8,
+                    false,
+                    cache.clone(),
+                )
+                assert played
+                let _ = wf.app.video.stop_video_audio()
+            }
+            .None => (),
+        }
+    }
+}

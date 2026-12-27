@@ -23,7 +23,7 @@ priv fn loaded_app() -> wf.app.shell.App needs { std.sys.Fs, std.sys.Clock } {
 }
 
 test "shell: bootstrap loads fake chats and selects the first one" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = make_app()
         assert app.store.chats.is_empty()
         assert app.bootstrap()
@@ -78,7 +78,7 @@ test "shell: chat_title and chat_status fallbacks" {
 }
 
 test "shell: chat rows reflect search, selection and archive nav" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = loaded_app()
         let all_rows = wf.app.shell.chat_rows(app)
         assert !all_rows.is_empty()
@@ -144,7 +144,7 @@ test "shell: chat rows reflect search, selection and archive nav" {
 }
 
 test "shell: row preview prefixes own messages and shows unread count" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let catalog = wf.i18n.Catalog.fallback()
         let chat = wf.protocol.Chat {
             id: "chat-7"
@@ -185,7 +185,7 @@ test "shell: row preview prefixes own messages and shows unread count" {
 }
 
 test "shell: selecting a chat loads its messages and clears unread" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = loaded_app()
         let initial = match app.store.selected_chat_id.clone() {
             .Some(id) => id,
@@ -239,7 +239,7 @@ test "shell: selecting a chat loads its messages and clears unread" {
 }
 
 test "shell: message items describe the selected thread" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = loaded_app()
         let items = wf.app.shell.message_items(app)
         assert items.len() == wf.app.shell.MESSAGE_LIMIT.to_u64()
@@ -274,7 +274,7 @@ test "shell: message items describe the selected thread" {
 }
 
 test "shell: sending text appends the bubble and updates the row" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = loaded_app()
         let selected_id = match app.store.selected_chat_id.clone() {
             .Some(id) => id,
@@ -422,7 +422,7 @@ priv fn thread_app(
 }
 
 test "shell: day separators and cluster starts follow the oracle rules" {
-    provide { std.sys.Process.Test } {
+    provide { std.sys.Process.Test, wf.platform.WinPlatform } {
     let midnight = (TEST_NOW_MS / 86_400_000i64) * 86_400_000i64
     let chat_id = "g1@g.us"
     let messages: std.Vec<wf.protocol.Message> = []
@@ -476,7 +476,7 @@ test "shell: day separators and cluster starts follow the oracle rules" {
 }
 
 test "shell: bubble ctx carries group sender, quote and reactions" {
-    provide { std.sys.Process.Test } {
+    provide { std.sys.Process.Test, wf.platform.WinPlatform } {
     let chat_id = "g1@g.us"
     let chat = wf.protocol.Chat { id: chat_id.clone(), title: "Equipo", kind: .Group }
     let target = test_msg("m1", chat_id, "ana@s.whatsapp.net", "Ana", TEST_NOW_MS - 20_000i64, .Text(wf.protocol.TextContent { text: "Hola mundo" }))
@@ -2572,5 +2572,725 @@ test "shell: real backend handshake, pairing pump and cleanup" {
     std.sys.Stdio.eprintln("REAL_SHELL_BACKEND_LOG_END")
     assert log_exists
     assert std.text.contains(std.text.lower(log_text.clone()), "shut down")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline de imagenes GPU en la shell
+// ---------------------------------------------------------------------------
+
+priv fn tiny_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.with_capacity_u8(16u64)
+    for i in 0..4u64 {
+        pixels.push(r)
+        pixels.push(g)
+        pixels.push(b)
+        pixels.push(255u8)
+    }
+    let encoded: Vec<u8> = try {
+        image.png_encode(image.Image { w: 2u32, h: 2u32, pixels: move pixels })?
+    } catch {
+        _ => []
+    }
+    encoded
+}
+
+priv fn write_test_png(path: str, r: u8, g: u8, b: u8) needs { std.sys.Fs } {
+    let png = tiny_png(r, g, b)
+    assert !png.is_empty()
+    let written: bool = try {
+        std.sys.Fs.write(path.clone(), png)?
+        true
+    } catch {
+        _ => false
+    }
+    assert written
+}
+
+priv fn photo_app() -> wf.app.shell.App needs { std.sys.Fs } {
+    let app = make_app()
+    let path = "wf-test-photo.png".clone()
+    write_test_png(path.clone(), 220u8, 40u8, 30u8)
+    app.store.upsert_chat(wf.protocol.Chat {
+        id: "c-img".clone()
+        title: "Foto".clone()
+        kind: .Direct
+        avatar_path: path.clone()
+        phone_number: "+54 9 381 000-0001".clone()
+    })
+    app.store.select_chat("c-img".clone())
+    app.store.upsert_message(wf.protocol.Message {
+        id: "m-img".clone()
+        chat_id: "c-img".clone()
+        sender_id: "person-1".clone()
+        sender_name: "Ana".clone()
+        sender_phone_number: "+54 9 381 000-0001".clone()
+        sender_avatar_path: path.clone()
+        reactions: [wf.protocol.Reaction {
+            chat_id: "c-img".clone()
+            message_id: "m-img".clone()
+            sender_id: "reactor-1".clone()
+            emoji: "ok".clone()
+            sender_avatar_path: path.clone()
+        }]
+        content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+            caption: "hola".clone()
+            mime_type: "image/png".clone()
+            local_path: path.clone()
+            thumbnail_path: path.clone()
+            width: 2u32
+            height: 2u32
+            downloadable: true
+        }))
+    })
+    app.store.group_info_by_chat.insert("c-img".clone(), wf.protocol.GetChatInfoResponse {
+        participants: [wf.protocol.ChatParticipant {
+            participant_id: "member-1".clone()
+            display_name: "Ana".clone()
+            phone_number: "+54 9 381 000-0001".clone()
+        }]
+    })
+    let st = app.screens.statuses.clone()
+    st.groups = [wf.protocol.StatusGroup {
+        sender_id: "status-fallback".clone()
+        sender_name: "Ana".clone()
+        sender_phone_number: "+54 9 381 000-0001".clone()
+        messages: []
+    }]
+    app.screens.statuses = st
+    app.sync_derived()
+    app
+}
+
+test "shell: image pipeline decodes, uploads and wires chat, album and avatar maps" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
+        let app = photo_app()
+        let path = "wf-test-photo.png".clone()
+        let sh = ui.Window.open(400.0, 300.0, "wf-pipeline", .Dark, .Headless {})
+        defer sh.close()
+        let pumps: u64 = 0u64
+        while pumps < 8u64 {
+            app.pump_images(mut sh, 0u64)
+            pumps += 1u64
+            if !app.images_pending() {
+                break
+            }
+        }
+        assert app.image_decodes == 1u64
+        assert app.image_uploads == 1u64
+        assert app.image_failures == 0u64
+        assert !app.images_pending()
+        let id = match app.image_of(path.clone()) {
+            .Some(value) => value,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert !id.is_none()
+        assert app.image_ids.len() == 1u64
+        assert app.conversation.header_avatar == id
+        assert app.conversation.wallpaper_image.is_none()
+        match app.conversation.message_images.lookup_str("m-img".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match app.conversation.album_images.lookup_str(path.clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        let avatars = app.avatar_images()
+        match avatars.lookup_str("c-img".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match avatars.lookup_str("member-1".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match avatars.lookup_str("status-fallback".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match avatars.lookup_str("person-1".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match avatars.lookup_str("+54 9 381 000-0001".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match avatars.lookup_str("reactor-1".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        let images = app.screen_images()
+        match images.lookup_str("m-img".clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        match images.lookup_str(path.clone()) {
+            .Some(value) => assert value == id,
+            .None => assert false,
+        }
+        // Segundo pump: exito de cache, sin decodificar ni subir de nuevo.
+        app.pump_images(mut sh, 100u64)
+        assert app.image_decodes == 1u64 && app.image_uploads == 1u64
+        assert app.image_releases == 0u64
+        app.close()
+    }
+}
+
+test "shell: image pipeline releases evicted GPU images and re-uploads them" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
+        let app = photo_app()
+        let path = "wf-test-photo.png".clone()
+        let sh = ui.Window.open(400.0, 300.0, "wf-pipeline-evict", .Dark, .Headless {})
+        defer sh.close()
+        let pumps: u64 = 0u64
+        while pumps < 8u64 {
+            app.pump_images(mut sh, 0u64)
+            pumps += 1u64
+            if !app.images_pending() {
+                break
+            }
+        }
+        assert app.image_uploads == 1u64 && app.image_releases == 0u64
+        match app.image_of(path.clone()) {
+            .Some(value) => assert !value.is_none(),
+            .None => assert false,
+        }
+        // Presupuesto minimo: el siguiente pump recorta, libera en GPU y sube
+        // de nuevo la foto al recrear la entrada.
+        app.set_image_limits(1u64, 2u64)
+        app.pump_images(mut sh, 100u64)
+        assert app.image_releases == 1u64
+        assert app.image_uploads == 2u64
+        let second = match app.image_of(path.clone()) {
+            .Some(value) => value,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert !second.is_none()
+        match app.conversation.message_images.lookup_str("m-img".clone()) {
+            .Some(value) => assert value == second,
+            .None => assert false,
+        }
+        // Restaurar el presupuesto deja el cache estable, sin otra subida.
+        app.set_image_limits(wf.app.image_cache.MAX_BYTES, wf.app.image_cache.MAX_ENTRIES)
+        app.pump_images(mut sh, 200u64)
+        assert app.image_uploads == 2u64 && app.image_releases == 1u64
+        app.close()
+    }
+}
+
+test "shell: image pipeline skips svg and missing files do not spin pending" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
+        let app = make_app()
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c-bad".clone()
+            title: "Rota".clone()
+            avatar_path: "wf-test/vector.svg".clone()
+        })
+        app.store.select_chat("c-bad".clone())
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-missing".clone()
+            chat_id: "c-bad".clone()
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                mime_type: "image/png".clone()
+                local_path: "wf-test/missing.png".clone()
+                thumbnail_path: "wf-test/missing.png".clone()
+                width: 2u32
+                height: 2u32
+            }))
+        })
+        app.sync_derived()
+        let sh = ui.Window.open(400.0, 300.0, "wf-pipeline-bad", .Dark, .Headless {})
+        defer sh.close()
+        app.pump_images(mut sh, 0u64)
+        assert app.image_ids.is_empty()
+        assert app.image_decodes == 0u64
+        assert app.image_failures == 1u64
+        assert !app.images_pending()
+        // Dentro de la ventana de reintento no se vuelve a pedir.
+        app.pump_images(mut sh, 200u64)
+        assert app.image_failures == 1u64
+        assert !app.images_pending()
+        // Cumplido FAILED_RETRY_MS, se reintenta una vez.
+        app.pump_images(mut sh, 1000u64)
+        assert app.image_failures == 2u64
+        assert app.image_ids.is_empty() && !app.images_pending()
+        app.close()
+    }
+}
+
+priv fn assert_image_eq(images: Map<str, ui.ImageId>, key: str, expected: ui.ImageId) {
+    match images.lookup_str(key.clone()) {
+        .Some(value) => assert value == expected,
+        .None => assert false,
+    }
+}
+
+priv fn image_by_path(app: wf.app.shell.App, path: str) -> ui.ImageId {
+    match app.image_of(path.clone()) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            ui.ImageId.none()
+        },
+    }
+}
+
+test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels and overlays" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
+        let app = make_app()
+        let made_dir: bool = try {
+            std.sys.Fs.make_dir_all("wf-test".clone())?
+            true
+        } catch {
+            _ => false
+        }
+        assert made_dir
+        write_test_png("wf-test/chat.png".clone(), 1u8, 2u8, 3u8)
+        write_test_png("wf-test/msg.png".clone(), 4u8, 5u8, 6u8)
+        write_test_png("wf-test/sender.png".clone(), 7u8, 8u8, 9u8)
+        write_test_png("wf-test/reaction.png".clone(), 10u8, 11u8, 12u8)
+        write_test_png("wf-test/sticker.png".clone(), 13u8, 14u8, 15u8)
+        write_test_png("wf-test/gif.png".clone(), 16u8, 17u8, 18u8)
+        write_test_png("wf-test/wall.png".clone(), 19u8, 20u8, 21u8)
+        write_test_png("wf-test/status.png".clone(), 22u8, 23u8, 24u8)
+        write_test_png("wf-test/status-avatar.png".clone(), 25u8, 26u8, 27u8)
+        write_test_png("wf-test/post.png".clone(), 28u8, 29u8, 30u8)
+        write_test_png("wf-test/viewer.png".clone(), 31u8, 32u8, 33u8)
+        write_test_png("wf-test/gallery.png".clone(), 34u8, 35u8, 36u8)
+        write_test_png("wf-test/gallery-avatar.png".clone(), 37u8, 38u8, 39u8)
+        write_test_png("wf-test/avatar-viewer.png".clone(), 40u8, 41u8, 42u8)
+        write_test_png("wf-test/zap.png".clone(), 43u8, 44u8, 45u8)
+        write_test_png("wf-test/zap-avatar.png".clone(), 46u8, 47u8, 48u8)
+        write_test_png("wf-test/composer.png".clone(), 49u8, 50u8, 51u8)
+        write_test_png("wf-test/poster.png".clone(), 52u8, 53u8, 54u8)
+        write_test_png("wf-test/reaction-details.png".clone(), 55u8, 56u8, 57u8)
+
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c-src".clone()
+            title: "Fuentes".clone()
+            kind: .Direct
+            avatar_path: "wf-test/chat.png".clone()
+        })
+        app.store.select_chat("c-src".clone())
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-src".clone()
+            chat_id: "c-src".clone()
+            sender_id: "u1".clone()
+            sender_name: "Ana".clone()
+            sender_phone_number: "+54".clone()
+            sender_avatar_path: "wf-test/sender.png".clone()
+            reactions: [wf.protocol.Reaction {
+                chat_id: "c-src".clone()
+                message_id: "m-src".clone()
+                sender_id: "r1".clone()
+                emoji: "ok".clone()
+                sender_avatar_path: "wf-test/reaction.png".clone()
+            }]
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                mime_type: "image/png".clone()
+                local_path: "wf-test/msg.png".clone()
+                thumbnail_path: "wf-test/msg.png".clone()
+                width: 2u32
+                height: 2u32
+                downloadable: true
+            }))
+        })
+        app.conversation.sticker_packs = [wf.protocol.StickerPack {
+            id: "pack-1".clone()
+            name: "Pack".clone()
+            stickers: [wf.protocol.Sticker {
+                id: "stk-1".clone()
+                local_path: "wf-test/sticker.png".clone()
+            }]
+        }]
+        let gif_state = app.conversation.gif_state.clone()
+        gif_state.items = [wf.app.gif_tray.GifItem {
+            id: "gif-1".clone()
+            local_path: Option<str>.Some("wf-test/gif.png".clone())
+        }]
+        app.conversation.gif_state = gif_state
+
+        let settings_state = app.screens.settings.clone()
+        settings_state.settings.chat_background = wf.model.ChatBackground.Image
+        settings_state.settings.chat_wallpaper = "wf-test/wall.png".clone()
+        app.screens.settings = settings_state
+
+        let status_state = app.screens.statuses.clone()
+        status_state.groups = [wf.protocol.StatusGroup {
+            sender_id: "st-sender".clone()
+            sender_name: "Estado".clone()
+            sender_phone_number: "555".clone()
+            messages: [wf.protocol.Message {
+                id: "st-msg".clone()
+                chat_id: "status".clone()
+                sender_id: "st-sender".clone()
+                sender_avatar_path: "wf-test/status-avatar.png".clone()
+                content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                    mime_type: "image/png".clone()
+                    local_path: "wf-test/status.png".clone()
+                    thumbnail_path: "wf-test/status.png".clone()
+                    width: 2u32
+                    height: 2u32
+                    downloadable: true
+                }))
+            }]
+        }]
+        app.screens.statuses = status_state
+
+        let newsletter_state = app.screens.newsletters.clone()
+        newsletter_state.posts.insert("chan@newsletter".clone(), [wf.protocol.Message {
+            id: "post-1".clone()
+            chat_id: "chan@newsletter".clone()
+            sender_id: "chan".clone()
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                mime_type: "image/png".clone()
+                local_path: "wf-test/post.png".clone()
+                thumbnail_path: "wf-test/post.png".clone()
+                width: 2u32
+                height: 2u32
+                downloadable: true
+            }))
+        }])
+        app.screens.newsletters = newsletter_state
+
+        let overlays = app.overlays.clone()
+        overlays.viewers.avatar_viewer = Option.Some(wf.app.viewers.AvatarViewer {
+            path: "wf-test/avatar-viewer.png".clone()
+            name: "Ana".clone()
+        })
+        overlays.viewers.image_viewer = Option.Some(wf.app.viewers.ImageViewer {
+            chat_id: "c-src".clone()
+            message_id: "m-src".clone()
+            path: "wf-test/viewer.png".clone()
+            gallery: [wf.app.viewers.ViewerItem {
+                message_id: "m-src".clone()
+                path: "wf-test/gallery.png".clone()
+                sender_avatar: "wf-test/gallery-avatar.png".clone()
+            }]
+        })
+        overlays.zaps.viewer = Option.Some(wf.app.zaps.ZapViewerState {
+            items: [wf.app.zaps.ZapViewerItem {
+                path: "wf-test/zap.png".clone()
+                sender_avatar: "wf-test/zap-avatar.png".clone()
+            }]
+        })
+        overlays.zaps.composer = Option.Some(wf.app.zaps.ZapComposerState {
+            path: Option.Some("wf-test/composer.png".clone())
+            poster_path: Option.Some("wf-test/poster.png".clone())
+        })
+        overlays.reaction_details.state = Option.Some(wf.app.chat_info.ReactionDetailsState {
+            chat_id: "c-src".clone()
+            message_id: "m-src".clone()
+            emoji: "ok".clone()
+            reactions: [wf.protocol.Reaction {
+                sender_id: "rd1".clone()
+                sender_avatar_path: "wf-test/reaction-details.png".clone()
+            }]
+        })
+        app.overlays = overlays
+        app.sync_derived()
+
+        let sh = ui.Window.open(800.0, 600.0, "wf-pipeline-all", .Dark, .Headless {})
+        defer sh.close()
+        let pumps: u64 = 0u64
+        while pumps < 32u64 {
+            app.pump_images(mut sh, 0u64)
+            pumps += 1u64
+            if !app.images_pending() {
+                break
+            }
+            assert pumps < 32u64
+        }
+        assert app.image_failures == 0u64
+        assert app.image_decodes == 19u64
+        assert app.image_uploads == 19u64
+        assert !app.images_pending()
+        assert app.image_ids.len() == 19u64
+
+        let chat_id = image_by_path(app, "wf-test/chat.png".clone())
+        let msg_id = image_by_path(app, "wf-test/msg.png".clone())
+        let sender_id = image_by_path(app, "wf-test/sender.png".clone())
+        let reaction_id = image_by_path(app, "wf-test/reaction.png".clone())
+        let sticker_id = image_by_path(app, "wf-test/sticker.png".clone())
+        let gif_id = image_by_path(app, "wf-test/gif.png".clone())
+        let wall_id = image_by_path(app, "wf-test/wall.png".clone())
+        let status_id = image_by_path(app, "wf-test/status.png".clone())
+        let status_avatar_id = image_by_path(app, "wf-test/status-avatar.png".clone())
+        let post_id = image_by_path(app, "wf-test/post.png".clone())
+        let rd_id = image_by_path(app, "wf-test/reaction-details.png".clone())
+
+        assert app.conversation.header_avatar == chat_id
+        assert app.conversation.wallpaper_image == wall_id
+        assert_image_eq(app.conversation.message_images.clone(), "m-src".clone(), msg_id)
+        assert_image_eq(app.conversation.album_images.clone(), "wf-test/msg.png".clone(), msg_id)
+        assert_image_eq(app.conversation.sticker_images.clone(), "stk-1".clone(), sticker_id)
+        assert_image_eq(app.conversation.gif_images.clone(), "gif-1".clone(), gif_id)
+
+        let avatars = app.avatar_images()
+        assert_image_eq(avatars.clone(), "c-src".clone(), chat_id)
+        assert_image_eq(avatars.clone(), "u1".clone(), sender_id)
+        assert_image_eq(avatars.clone(), "+54".clone(), sender_id)
+        assert_image_eq(avatars.clone(), "r1".clone(), reaction_id)
+        assert_image_eq(avatars.clone(), "st-sender".clone(), status_avatar_id)
+        assert_image_eq(avatars.clone(), "555".clone(), status_avatar_id)
+        assert_image_eq(avatars.clone(), "rd1".clone(), rd_id)
+
+        let images = app.screen_images()
+        assert_image_eq(images.clone(), "m-src".clone(), msg_id)
+        assert_image_eq(images.clone(), "st-msg".clone(), status_id)
+        assert_image_eq(images.clone(), "post-1".clone(), post_id)
+        assert_image_eq(images.clone(), "wf-test/viewer.png".clone(), image_by_path(app, "wf-test/viewer.png".clone()))
+        assert_image_eq(images.clone(), "wf-test/gallery.png".clone(), image_by_path(app, "wf-test/gallery.png".clone()))
+
+        // La shell completa dibuja con los mapas nuevos sin romper.
+        let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v)
+        assert v.node_count() > 20u64
+        app.close()
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// W3-S1b: recuperacion, efectos nativos gateados y S2 (voz / video)
+// ---------------------------------------------------------------------------
+
+test "shell: W3-S1b starting and fatal real screens draw the recovery center" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.real_mode = true
+        app.connection_detail = "Conectando al backend".clone()
+        let v1 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v1)
+        assert v1.node_count() > 3u64
+        assert app.screens.overlays.backend_restarting == false
+
+        app.account_ready = true
+        let v2 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v2)
+        assert v2.node_count() > 3u64
+
+        app.account_ready = false
+        app.fatal_error = "Backend caido".clone()
+        let v3 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v3)
+        assert v3.node_count() > 3u64
+
+        app.fatal_error = ""
+        app.screens.overlays.backend_restarting = true
+        let v4 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v4)
+        assert v4.node_count() > 3u64
+        app.close()
+    }
+}
+
+test "shell: W3-S1b native effects stay gated and count requested actions" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        assert !app.native_shell
+
+        // Aviso de prueba: encola y vacia sin tocar Windows.
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestTestNotification })
+        assert app.last_effect == "test-notification"
+        assert app.native_notifications == 1u64
+        assert app.native_sounds == 1u64
+        assert app.pending_notices.is_empty()
+        assert app.pending_sounds.is_empty()
+        assert app.last_notification_title == app.catalog.t(wf.app.rpc_events.TEXT_WHATSFAST)
+        assert app.last_notification_body == app.catalog.t(wf.app.rpc_events.TEXT_TEST_NOTIFICATION)
+        assert app.last_native_action == "notify"
+
+        // Ventana inactiva: ademas del aviso pide flash.
+        app.window_active = false
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestTestNotification })
+        assert app.native_notifications == 2u64
+        assert app.native_flashes == 1u64
+        assert app.last_native_action == "notify+flash"
+
+        // Dialogos: ningun picker nativo se abre en pruebas.
+        app.apply(wf.app.shell.Msg.Settings { msg: wf.app.settings_panel.SettingsMsg.RequestChooseWallpaper })
+        assert app.last_effect == "choose-wallpaper-requested"
+        assert app.native_dialogs == 0u64
+
+        // Pegar sin shell nativa no consulta el portapapeles real.
+        app.apply(wf.app.shell.Msg.Paste)
+        assert app.last_effect == "paste-unavailable"
+        assert app.native_clipboards == 0u64
+
+        // Visor: SearchWeb y OpenWith pasan por native_open_url gateado.
+        let overlays = app.overlays.clone()
+        overlays.viewers.image_viewer = Option.Some(wf.app.viewers.ImageViewer {
+            path: "C:/tmp/foto.png".clone()
+            caption: "gato lindo".clone()
+        })
+        app.overlays = overlays
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Viewer { msg: wf.app.viewers.ViewerMsg.MenuSearchWeb }
+        })
+        assert app.last_effect == "search-web"
+        assert app.native_urls == 1u64
+        assert app.last_native_action == "open-url"
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Viewer { msg: wf.app.viewers.ViewerMsg.MenuOpenWith }
+        })
+        assert app.last_effect == "open-with-failed"
+        assert app.native_urls == 2u64
+        app.close()
+
+        // Copiar un mensaje: el helper cuenta el pedido pero no toca Windows.
+        let messages: Vec<wf.protocol.Message> = []
+        messages.push(test_msg("m-copy", "c-native", "ana@s.whatsapp.net", "Ana", TEST_NOW_MS, .Text(wf.protocol.TextContent { text: "copiar" })))
+        let copy_app = thread_app(wf.protocol.Chat { id: "c-native".clone(), title: "Nativo".clone() }, messages)
+        copy_app.sync_derived()
+        copy_app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-copy".clone()
+                hit: wf.app.message_view.BubbleHit.Aux { x: 24.0f32, y: 36.0f32 }
+            }
+        })
+        assert copy_app.overlays.message_menu.is_some()
+        copy_app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Menu {
+                msg: wf.app.message_actions.MessageMenuMsg.Choose {
+                    action: wf.app.message_actions.MessageAction.Copy
+                }
+            }
+        })
+        assert copy_app.last_effect == "message-copy"
+        assert copy_app.native_clipboards == 1u64
+        assert copy_app.last_native_action == "clipboard-set"
+        assert copy_app.last_toast == copy_app.catalog.t("Copied")
+        copy_app.close()
+    }
+}
+
+test "shell: W3-S1b voice note actions and overlay video controls" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.store.upsert_chat(wf.protocol.Chat { id: "c-voice".clone(), title: "Voz".clone(), kind: .Direct })
+        app.store.select_chat("c-voice".clone())
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-voice".clone()
+            chat_id: "c-voice".clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: Option.Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+                kind: "audio".clone()
+                mime_type: "audio/ogg".clone()
+                local_path: "C:/tmp/nota.ogg".clone()
+                duration_seconds: 9u32
+                voice_note: true
+            }))
+        })
+        app.sync_derived()
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoicePlay { message_id: "m-voice".clone() }
+        })
+        assert app.last_effect == "voice-play:m-voice"
+        assert app.voice.key.is_some()
+        assert !app.voice.waiting
+        assert app.voice.duration == 9.0
+        match app.voice.key.clone() {
+            .Some((chat_id, message_id)) => {
+                assert chat_id == "c-voice"
+                assert message_id == "m-voice"
+            },
+            .None => assert false,
+        }
+        assert app.conversation.voice.key.is_some()
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoicePlay { message_id: "m-voice".clone() }
+        })
+        assert app.last_effect == "voice-pause:m-voice"
+        assert app.voice.paused
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoiceSeekFraction {
+                message_id: "m-voice".clone()
+                fraction: 0.5f32
+            }
+        })
+        assert app.last_effect == "voice-seek:m-voice"
+        assert std.f32.abs(app.voice.base - 4.5f32) < 0.01f32
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoiceSpeed { message_id: "m-voice".clone() }
+        })
+        assert app.last_effect == "voice-speed:m-voice"
+        assert app.voice.speed > 1.0f32
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoiceTranscribe { message_id: "m-voice".clone() }
+        })
+        assert app.last_effect == "voice-transcribe:m-voice"
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.VoiceSave { message_id: "m-voice".clone() }
+        })
+        assert app.last_effect == "voice-saved"
+        assert app.last_export_path == "C:/tmp/nota.ogg"
+
+        // Visor fullscreen: toggle, seek por fraccion, +-5s, mute y volumen.
+        let overlays = app.overlays.clone()
+        overlays.viewers.video_fullscreen = true
+        overlays.video_attachment = Option.Some(wf.protocol.AttachmentContent {
+            kind: "video".clone()
+            mime_type: "video/mp4".clone()
+            local_path: "C:/tmp/clip.mp4".clone()
+            duration_seconds: 10u32
+        })
+        let playback = overlays.video_playback.clone()
+        playback.key = Option.Some(("c-video".clone(), "m-video".clone()))
+        playback.path = "C:/tmp/clip.mp4".clone()
+        playback.active = true
+        playback.playing = true
+        playback.duration = 10.0
+        playback.position = 2.0
+        playback.muted = false
+        playback.volume = 1.0
+        overlays.video_playback = playback
+        app.overlays = overlays
+
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoToggle })
+        assert app.last_effect == "video-pause"
+        assert !app.overlays.video_playback.playing
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoToggle })
+        assert app.last_effect == "video-resume"
+        assert app.overlays.video_playback.playing
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: 0.5f32 }
+        })
+        assert app.last_effect == "video-seek"
+        assert std.f32.abs(app.overlays.video_playback.position - 5.0f32) < 0.05f32
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoBack5 })
+        assert app.last_effect == "video-seek"
+        assert app.overlays.video_playback.position <= 0.05f32
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoMute })
+        assert app.last_effect == "video-muted"
+        assert app.overlays.video_playback.muted
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoMute })
+        assert app.last_effect == "video-unmuted"
+        assert !app.overlays.video_playback.muted
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.VideoSetVolume { volume: 0.35f32 }
+        })
+        assert std.f32.abs(app.overlays.video_playback.volume - 0.35f32) < 0.001f32
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoClose })
+        assert app.last_effect == "overlay-close:video-fullscreen"
+        assert !app.overlays.video_playback.active
+        assert !app.overlays.video_playback.playing
+        app.close()
     }
 }

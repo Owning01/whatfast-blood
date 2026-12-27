@@ -7,6 +7,13 @@ namespace wf.app.scrollbar
 // del contenedor, siempre visible. En Blood (`ui` 0.0.23) no hay widget
 // `Scrollbar` de `gpui_component`: se conserva la constante `LANE`, la
 // geometria exacta del overlay y el calculo del pulgar para dibujarlo.
+//
+// Auditoria W3-S1b (P1.3): `ui.View.scroll` (usado por sidebar y
+// conversacion) no expone handle, offset ni content_height, asi que el shell
+// no puede alimentar un pulgar fiel sin inventar medidas. El modulo deja de
+// ser huerfano como API: `overlay_spec`/`thumb_metrics`/`draw` quedan
+// cubiertos por scrollbar_tests y listos para cuando el host exponga el
+// handle; no se dibuja un pulgar falso en las listas.
 
 /// El ancho del carril de la barra.
 ///

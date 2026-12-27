@@ -790,6 +790,8 @@ test "emoji_font family constant, font_path and bundled asset" {
         assert bundled.family == "Noto Color Emoji"
         assert bundled.file == "NotoColorEmoji.ttf"
         assert bundled.bytes.len() == bytes.len()
+        assert bundled.path == wf.app.emoji_font.bundled_path()
+        assert !bundled.path.is_empty()
     }
 }
 
@@ -810,6 +812,7 @@ test "emoji_font picks the user font, then WHATFAST_EMOJI_FONT, else the bundled
         assert wf.app.emoji_font.family() == "Data Emoji"
         assert loaded.file == "emoji.ttf"
         assert loaded.bytes.len() == data_family.len()
+        assert loaded.path == data_font
         assert wf.app.emoji_font.the_font_of_the_user() is .Some(_)
 
         // WHATFAST_EMOJI_FONT wins when it points at a font.
@@ -822,6 +825,7 @@ test "emoji_font picks the user font, then WHATFAST_EMOJI_FONT, else the bundled
         let from_env = wf.app.emoji_font.load()
         assert from_env.family == "Env Emoji"
         assert from_env.file == "custom.ttf"
+        assert from_env.path == env_font
 
         // A broken data font is not a font: falls back to the bundled Google set.
         std.sys.Env.Test.unset("WHATFAST_EMOJI_FONT")
@@ -830,6 +834,8 @@ test "emoji_font picks the user font, then WHATFAST_EMOJI_FONT, else the bundled
         let fallback = wf.app.emoji_font.load()
         assert fallback.family == "Noto Color Emoji"
         assert fallback.file == "NotoColorEmoji.ttf"
+        assert fallback.path == wf.app.emoji_font.bundled_path()
+        assert !fallback.path.is_empty()
         assert !wf.app.emoji_font.bytes().is_empty()
 
         // A missing WHATFAST_EMOJI_FONT path also falls back to the data folder.
@@ -838,5 +844,91 @@ test "emoji_font picks the user font, then WHATFAST_EMOJI_FONT, else the bundled
         std.sys.Env.Test.set("WHATFAST_EMOJI_FONT", missing_env)
         let back_to_data = wf.app.emoji_font.load()
         assert back_to_data.family == "Data Emoji"
+        assert back_to_data.path == data_font
     }
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline GPU: claves de ruta, RGBA para subir y seguimiento de desalojos
+// ---------------------------------------------------------------------------
+
+test "cache path_key is a stable FNV-1a hash of the file path" {
+    assert wf.app.image_cache.path_key("") == 0xcbf29ce484222325u64
+    let a = wf.app.image_cache.path_key("C:/media/foto uno.png".clone())
+    let b = wf.app.image_cache.path_key("C:/media/foto uno.png".clone())
+    let c = wf.app.image_cache.path_key("C:/media/foto dos.png".clone())
+    assert a == b
+    assert a != c
+    assert a != 0u64
+}
+
+test "cache first_frame_rgba converts the cached BGRA frame to RGBA8" {
+    let cache = wf.app.image_cache.BoundedImageCache.new()
+    assert cache.begin_load(7u64, 0u64) is .Decode
+    let pixels = owned_bytes(b"\x01\x02\x03\x04\x05\x06\x07\x08")
+    let frames: Vec<wf.app.image_cache.Frame> = []
+    frames.push(wf.app.image_cache.Frame.new(2u32, 1u32, move pixels, 0u32))
+    let image = wf.app.image_cache.RenderImage.new(move frames)
+    assert cache.finish_load(7u64, move image)
+    let rgba = match cache.first_frame_rgba(7u64) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert rgba.width == 2u32 && rgba.height == 1u32
+    assert rgba.pixels.len() == 8u64
+    // BGRA (1,2,3,4) -> RGBA (3,2,1,4); BGRA (5,6,7,8) -> RGBA (7,6,5,8).
+    assert rgba.pixels[0u64] == 3u8 && rgba.pixels[1u64] == 2u8
+    assert rgba.pixels[2u64] == 1u8 && rgba.pixels[3u64] == 4u8
+    assert rgba.pixels[4u64] == 7u8 && rgba.pixels[5u64] == 6u8
+    assert rgba.pixels[6u64] == 5u8 && rgba.pixels[7u64] == 8u8
+    assert cache.first_frame_rgba(99u64) is .None
+}
+
+test "cache eviction records the evicted keys for GPU release" {
+    let cache = wf.app.image_cache.BoundedImageCache.new()
+    cache.set_limits(16u64, 8u64)
+    assert cache.begin_load(1u64, 0u64) is .Decode
+    assert cache.finish_load(1u64, move fake_image(2u32, 2u32))
+    assert cache.take_evicted().is_empty()
+    assert cache.begin_load(2u64, 0u64) is .Decode
+    assert cache.finish_load(2u64, move fake_image(2u32, 2u32))
+    let gone = cache.take_evicted()
+    assert gone.len() == 1u64 && gone[0u64] == 1u64
+    assert cache.take_evicted().is_empty()
+    assert !cache.contains(1u64) && cache.contains(2u64)
+}
+
+test "cache peek reports the load state without mutating counters or LRU" {
+    let cache = wf.app.image_cache.BoundedImageCache.new()
+    assert cache.peek(5u64, 0u64) is .Decode
+    assert wf.app.image_cache.stats_snapshot(cache).misses == 0u64
+    assert cache.begin_load(5u64, 0u64) is .Decode
+    assert cache.peek(5u64, 0u64) is .Loading
+    let misses = wf.app.image_cache.stats_snapshot(cache).misses
+    assert cache.finish_load(5u64, move fake_image(2u32, 2u32))
+    assert cache.peek(5u64, 10u64) is .Ready
+    let stats = wf.app.image_cache.stats_snapshot(cache)
+    assert stats.misses == misses && stats.hits == 0u64
+    cache.fail_load(6u64, 100u64)
+    assert cache.peek(6u64, 500u64) is .RetryLater
+    assert cache.peek(6u64, 1100u64) is .Decode
+}
+
+test "cache trim applies a smaller budget and reports every eviction" {
+    let cache = wf.app.image_cache.BoundedImageCache.new()
+    assert cache.begin_load(1u64, 0u64) is .Decode
+    assert cache.finish_load(1u64, move fake_image(2u32, 2u32))
+    assert cache.begin_load(2u64, 0u64) is .Decode
+    assert cache.finish_load(2u64, move fake_image(2u32, 2u32))
+    cache.set_limits(16u64, 8u64)
+    cache.trim()
+    let stats = wf.app.image_cache.stats_snapshot(cache)
+    assert stats.entries == 1u64 && stats.bytes == 16u64
+    assert cache.contains(2u64) && !cache.contains(1u64)
+    let gone = cache.take_evicted()
+    assert gone.len() == 1u64 && gone[0u64] == 1u64
+    assert cache.take_evicted().is_empty()
 }

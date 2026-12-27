@@ -5,9 +5,26 @@ namespace wf.app.audio
 // clamp_speed, el estirador temporal WSOLA (WsolaSource, puro) y los helpers
 // de transcripcion.
 //
-// Lo que depende del decodificador real (Symphonia, Ogg Opus, rodio) y del
-// hilo del dispositivo no se porta: el estado y los comandos quedan aca y el
-// host alimenta AudioEvent cuando el decodificador real los produce.
+// Reproduccion real (camino sincrono/pull, ui 0.0.23 no tiene hilo de audio):
+// - decode_audio lee WAV PCM 8/16-bit en Blood puro y para cualquier otro
+//   formato (Ogg Opus, MP3, M4A, audio de un video) invoca ffmpeg con salida
+//   PCM s16le por stdout (wf.media.ffmpeg.run_args).
+// - render_playback_samples aplica seek (from_seconds) y velocidad con WSOLA
+//   (1x copia directa; 1.5x/2x usan WsolaSource).
+// - La salida escribe un WAV PCM en data_dir/playback-cache y lo entrega a
+//   WinMM PlaySound (wf_win_play_sound) en modo asincrono. Limites: PlaySound
+//   no tiene volumen por flujo (el volumen se aplica con apply_gain antes de
+//   escribir el WAV) ni pausa reanudando a mitad de archivo; pausar detiene el
+//   WAV y reanudar vuelve a renderizar desde la posicion de la nota.
+// - VoicePlayer envuelve decodificacion + render (seek/+-/speed/volumen) +
+//   PlaySound con estado propio (play/pause/toggle/seek/seek_fraction/step/
+//   set_speed/set_volume/toggle_mute/tick) para notas de voz y audio de
+//   llamada. play_call_frames entrega cuadros PCM de llamada al mismo PlaySound.
+// - render_voice_controls_fraction agrega seek por fraccion real en la onda
+//   (ui.View.on_drag); render_voice_controls conserva el callback fijo.
+// - transcribe_voice_note busca whisper en PATH (TRANSCRIBE_BINS), corre con
+//   whisper_args y devuelve TranscriptionState (o el error de precheck).
+//
 // SPEEDS, WAVE_BARS, format_speed y wave_seek_seconds ya viven en
 // wf.app.attachments y se reutilizan desde alla; no se duplican.
 
@@ -172,6 +189,8 @@ pub enum AudioCommand {
     Pause
     /// Cambia la velocidad de la nota que suena o esta en pausa.
     Speed { speed: f32 }
+    /// Salta a otro segundo de la nota (el reproductor re-extrae desde ahi).
+    Seek { seconds: f32 }
     Stop
 }
 
@@ -280,6 +299,30 @@ pub fn VoiceState.seek(mut voice: VoiceState, seconds: f32, now_ms: u64) {
     let limit = if voice.duration > 0.0 { voice.duration } else { std.f32.MAX }
     voice.base = std.f32.clamp(seconds, 0.0, limit)
     voice.clock_ms = now_ms
+}
+
+/// Mueve el reloj a una fraccion [0,1] de la duracion de la nota.
+pub fn VoiceState.seek_fraction(mut voice: VoiceState, fraction: f32, now_ms: u64) {
+    let clamped = if std.f32.is_finite(fraction) { aclamp01(fraction) } else { 0.0 }
+    let seconds = if voice.duration > 0.0 { clamped * voice.duration } else { 0.0 }
+    voice.seek(seconds, now_ms)
+}
+
+/// Adelanta o retrocede delta_seconds desde la posicion visible.
+pub fn VoiceState.step(mut voice: VoiceState, delta_seconds: f32, now_ms: u64) {
+    let target = voice.position_at(now_ms) + delta_seconds
+    voice.seek(target, now_ms)
+}
+
+/// Alterna pausa/reanudacion y devuelve si la nota queda sonando.
+pub fn VoiceState.toggle_pause(mut voice: VoiceState, now_ms: u64) -> bool {
+    if voice.paused {
+        voice.resume(now_ms)
+        true
+    } else {
+        voice.pause(now_ms)
+        false
+    }
 }
 
 /// Congela el reloj donde se detiene el sonido.
@@ -415,6 +458,11 @@ pub fn VoiceAudio.pause(mut audio: VoiceAudio) {
 pub fn VoiceAudio.speed(mut audio: VoiceAudio, value: f32) {
     audio.current_speed = clamp_speed(value)
     audio.commands.push(AudioCommand.Speed { speed: value })
+}
+
+/// Pide al reproductor que salte a otro segundo de la nota actual.
+pub fn VoiceAudio.seek(mut audio: VoiceAudio, seconds: f32) {
+    audio.commands.push(AudioCommand.Seek { seconds: std.f32.max(seconds, 0.0) })
 }
 
 /// Suelta el sonido de la nota.
@@ -695,6 +743,398 @@ pub fn best_start(
 }
 
 // ---------------------------------------------------------------------------
+// Decodificacion y reproduccion real de audio (WAV puro / ffmpeg / WinMM)
+// ---------------------------------------------------------------------------
+
+/// La frecuencia del PCM intermedio que devuelve ffmpeg al decodificar.
+pub const DECODE_RATE: u32 = 44100u32
+
+priv fn wav_u16(bytes: [u8], at: u64) -> u16 {
+    let lo: u16 = bytes[at].to_u16()
+    let hi: u16 = bytes[at + 1u64].to_u16()
+    lo | (hi << 8u16)
+}
+
+priv fn wav_u32(bytes: [u8], at: u64) -> u32 {
+    let b0: u32 = bytes[at].to_u32()
+    let b1: u32 = bytes[at + 1u64].to_u32()
+    let b2: u32 = bytes[at + 2u64].to_u32()
+    let b3: u32 = bytes[at + 3u64].to_u32()
+    b0 | (b1 << 8u32) | (b2 << 16u32) | (b3 << 24u32)
+}
+
+priv fn wav_tag(bytes: [u8], at: u64, tag: str) -> bool {
+    if at + 4u64 > bytes.len() {
+        return false
+    }
+    for i in 0..4u64 {
+        if bytes[at + i] != std.text.byte(tag, i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Convierte una muestra PCM s16le sin signo (bits crudos) a -1..1.
+pub fn pcm_s16_to_f32(raw: u16) -> f32 {
+    if raw >= 32768u16 {
+        (raw.to_f32() - 65536.0) / 32768.0
+    } else {
+        raw.to_f32() / 32768.0
+    }
+}
+
+/// Decodifica un WAV PCM (8 o 16 bits, little endian) a muestras float -1..1.
+/// Formatos comprimidos o de 24/32 bits devuelven None (los resuelve ffmpeg).
+pub fn decode_wav_pcm(bytes: [u8]) -> Option<(Vec<f32>, u32, u16)> {
+    if bytes.len() < 44u64 || !wav_tag(bytes, 0u64, "RIFF") || !wav_tag(bytes, 8u64, "WAVE") {
+        return Option<(Vec<f32>, u32, u16)>.None
+    }
+    let format: u16 = 0u16
+    let channels: u16 = 0u16
+    let sample_rate: u32 = 0u32
+    let bits: u16 = 0u16
+    let data_offset: u64 = 0u64
+    let data_len: u64 = 0u64
+    let found_fmt = false
+    let found_data = false
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let size: u32 = wav_u32(bytes, pos + 4u64)
+        let payload: u64 = pos + 8u64
+        if wav_tag(bytes, pos, "fmt ") && size >= 16u32 && payload + 16u64 <= bytes.len() {
+            format = wav_u16(bytes, payload)
+            channels = wav_u16(bytes, payload + 2u64)
+            sample_rate = wav_u32(bytes, payload + 4u64)
+            bits = wav_u16(bytes, payload + 14u64)
+            found_fmt = true
+        } else if wav_tag(bytes, pos, "data") {
+            let available: u64 = bytes.len() - payload
+            let declared: u64 = size.to_u64()
+            data_offset = payload
+            data_len = if declared > available { available } else { declared }
+            found_data = true
+        }
+        if found_fmt && found_data {
+            break
+        }
+        let advance: u64 = size.to_u64() + (size % 2u32).to_u64()
+        let next: u64 = payload + advance
+        if next <= pos {
+            break
+        }
+        pos = next
+    }
+    if !found_fmt || !found_data || format != 1u16 || channels == 0u16 || sample_rate == 0u32 {
+        return Option<(Vec<f32>, u32, u16)>.None
+    }
+    if bits != 16u16 && bits != 8u16 {
+        return Option<(Vec<f32>, u32, u16)>.None
+    }
+    let bytes_per_sample: u64 = if bits == 16u16 { 2u64 } else { 1u64 }
+    let bytes_per_frame: u64 = channels.to_u64() * bytes_per_sample
+    if bytes_per_frame == 0u64 {
+        return Option<(Vec<f32>, u32, u16)>.None
+    }
+    let frames: u64 = data_len / bytes_per_frame
+    let samples: Vec<f32> = []
+    let frame: u64 = 0u64
+    while frame < frames {
+        let base = data_offset + frame * bytes_per_frame
+        let ch: u64 = 0u64
+        while ch < channels.to_u64() {
+            let at = base + ch * bytes_per_sample
+            if bits == 16u16 {
+                samples.push(pcm_s16_to_f32(wav_u16(bytes, at)))
+            } else {
+                samples.push((bytes[at].to_f32() - 128.0) / 128.0)
+            }
+            ch += 1u64
+        }
+        frame += 1u64
+    }
+    Option<(Vec<f32>, u32, u16)>.Some((samples, sample_rate, channels))
+}
+
+/// Codifica muestras float -1..1 como un WAV PCM 16-bit canonico.
+pub fn encode_wav_pcm(samples: [f32], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let pcm: Vec<i16> = []
+    for sample in samples {
+        let v: f32 = if std.f32.is_finite(sample) {
+            std.f32.clamp(sample, -1.0, 1.0)
+        } else {
+            0.0
+        }
+        pcm.push((v * 32767.0).round().to_i16())
+    }
+    wf.media.audio.pcm_wav_bytes(sample_rate, channels, pcm.view_of())
+}
+
+/// Bytes s16le (como los devuelve ffmpeg) a muestras float -1..1.
+pub fn pcm_from_s16le(bytes: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let i: u64 = 0u64
+    while i + 1u64 < bytes.len() {
+        let raw: u16 = bytes[i].to_u16() | (bytes[i + 1u64].to_u16() << 8u16)
+        out.push(pcm_s16_to_f32(raw))
+        i += 2u64
+    }
+    out
+}
+
+/// Argumentos de ffmpeg para decodificar cualquier archivo a PCM s16le mono
+/// 44.1 kHz por stdout (probando el decodificador real sin hilo).
+pub fn decode_args(path: str) -> Vec<str> {
+    let args: Vec<str> = []
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-i")
+    args.push(path.clone())
+    args.push("-vn")
+    args.push("-ac")
+    args.push("1")
+    args.push("-ar")
+    args.push("44100")
+    args.push("-f")
+    args.push("s16le")
+    args.push("-acodec")
+    args.push("pcm_s16le")
+    args.push("pipe:1")
+    args
+}
+
+/// Decodifica un archivo de audio a muestras float. Los WAV PCM se leen en
+/// Blood puro; el resto pasa por ffmpeg (s16le por stdout).
+pub fn decode_audio(path: str) -> Option<DecodedAudio> needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+} {
+    if wf.media.audio.extension_of(path.clone()) == "wav" {
+        let bytes: Option<Vec<u8>> = try {
+            Option.Some(std.sys.Fs.read(path.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        match bytes {
+            .Some(data) => match decode_wav_pcm(data.view_of()) {
+                .Some(parsed) => {
+                    return Option<DecodedAudio>.Some(finish(parsed.0, parsed.1, parsed.2))
+                }
+                .None => (),
+            },
+            .None => (),
+        }
+    }
+    let tool = match wf.media.ffmpeg.ffmpeg() {
+        .Some(value) => value,
+        .None => return Option<DecodedAudio>.None,
+    }
+    let out = match wf.media.ffmpeg.run_args(tool, decode_args(path), 30_000u64) {
+        .Some(value) => value,
+        .None => return Option<DecodedAudio>.None,
+    }
+    if out.code != 0i32 || out.timed_out {
+        return Option<DecodedAudio>.None
+    }
+    let samples = pcm_from_s16le(out.stdout.view_of())
+    if samples.len() == 0u64 {
+        return Option<DecodedAudio>.None
+    }
+    Option<DecodedAudio>.Some(finish(samples, DECODE_RATE, 1u16))
+}
+
+/// Los samples que se reproducen para una nota desde from_seconds a speed:
+/// 1x recorta directo; 1.5x/2x estiran con WSOLA (WsolaSource).
+pub fn render_playback_samples(
+    decoded: DecodedAudio,
+    from_seconds: f32,
+    speed: f32,
+) -> Vec<f32> {
+    let rate = std.num.max(decoded.sample_rate, 1u32)
+    let channels = std.num.max(decoded.channels, 1u16).to_u64()
+    let frames = decoded.samples.len() / channels
+    if frames == 0u64 {
+        return []
+    }
+    let from: f32 = if std.f32.is_finite(from_seconds) && from_seconds > 0.0 {
+        from_seconds
+    } else {
+        0.0
+    }
+    let start_frame = std.num.min(
+        (from.to_f64() * rate.to_f64()).round().to_u64(),
+        frames,
+    )
+    if start_frame >= frames {
+        return []
+    }
+    let start_sample = start_frame * channels
+    let out: Vec<f32> = []
+    let speed_c = clamp_speed(speed)
+    if std.f32.abs(speed_c - 1.0) < 0.01 {
+        let i = start_sample
+        while i < decoded.samples.len() {
+            out.push(decoded.samples[i])
+            i += 1u64
+        }
+        return out
+    }
+    let window = std.num.max((rate.to_f32() * WSOLA_WINDOW_SECONDS).to_u64(), 2u64)
+    if frames - start_frame < window {
+        let i = start_sample
+        while i < decoded.samples.len() {
+            out.push(decoded.samples[i])
+            i += 1u64
+        }
+        return out
+    }
+    let source = WsolaSource.new(
+        decoded.samples.clone(),
+        rate,
+        channels.to_u16(),
+        from,
+        speed_c,
+    )
+    let guard = (frames - start_frame) * 4u64 + window + 1024u64
+    while out.len() < guard {
+        match source.next_sample() {
+            .Some(sample) => out.push(sample),
+            .None => break,
+        }
+    }
+    out
+}
+
+/// Escribe muestras float como WAV PCM 16-bit en path.
+pub fn write_wav_samples(
+    path: str,
+    samples: [f32],
+    sample_rate: u32,
+    channels: u16,
+) -> bool needs { std.sys.Fs } {
+    let bytes = encode_wav_pcm(samples, sample_rate, channels)
+    try {
+        std.sys.Fs.write(path, bytes)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+/// Renderiza la nota (seek + velocidad) y la guarda como WAV en path.
+pub fn write_playback_wav(
+    decoded: DecodedAudio,
+    from_seconds: f32,
+    speed: f32,
+    path: str,
+) -> bool needs { std.sys.Fs } {
+    let rate = decoded.sample_rate
+    let channels = decoded.channels
+    let rendered = render_playback_samples(decoded, from_seconds, speed)
+    if rendered.len() == 0u64 {
+        return false
+    }
+    write_wav_samples(path, rendered.view_of(), rate, channels)
+}
+
+/// Reproduce un DecodedAudio ya en memoria desde from_seconds a speed: escribe
+/// el WAV en cache_dir y lo entrega a PlaySound asincrono.
+pub fn play_decoded_in(
+    decoded: DecodedAudio,
+    from_seconds: f32,
+    speed: f32,
+    cache_dir: str,
+) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    if !wf.media.audio.ensure_dir(cache_dir.clone()) {
+        return false
+    }
+    let path = wf.platform.path_join(cache_dir, "voice-playback.wav")
+    if !write_playback_wav(decoded, from_seconds, speed, path.clone()) {
+        return false
+    }
+    wf.media.audio.play_wav_async(path)
+}
+
+/// Igual que play_decoded_in con el cache de la app (data_dir/playback-cache).
+pub fn play_decoded(
+    decoded: DecodedAudio,
+    from_seconds: f32,
+    speed: f32,
+) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let cache = wf.platform.path_join(wf.platform.data_dir(), "playback-cache")
+    play_decoded_in(decoded, from_seconds, speed, cache)
+}
+
+/// Decodifica un archivo (nota de voz, audio de video, etc.) y lo reproduce.
+pub fn play_file(path: str, from_seconds: f32, speed: f32) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+} {
+    match decode_audio(path) {
+        .Some(decoded) => play_decoded(decoded, from_seconds, speed),
+        .None => false,
+    }
+}
+
+/// Corta el sonido que este sonando (nota, video o llamada).
+pub fn stop_playback() -> bool needs { wf.platform.WinPlatform } {
+    wf.media.audio.stop()
+}
+
+/// Reproduce cuadros PCM de una llamada (mono, sample_rate) como un WAV en
+/// playback-cache y lo entrega a PlaySound asincrono.
+pub fn play_call_frames(frames: Vec<Vec<i16>>, sample_rate: u32) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let flat: Vec<i16> = []
+    for frame in frames {
+        for sample in frame {
+            flat.push(sample)
+        }
+    }
+    if flat.len() == 0u64 {
+        return false
+    }
+    let cache = wf.platform.path_join(wf.platform.data_dir(), "playback-cache")
+    if !wf.media.audio.ensure_dir(cache.clone()) {
+        return false
+    }
+    let path = wf.platform.path_join(cache, "call-audio.wav")
+    let bytes = wf.media.audio.pcm_wav_bytes(
+        std.num.max(sample_rate, 1u32),
+        1u16,
+        flat.view_of(),
+    )
+    let written = try {
+        std.sys.Fs.write(path.clone(), bytes)?
+        true
+    } catch {
+        _ => false
+    }
+    if !written {
+        return false
+    }
+    wf.media.audio.play_wav_async(path)
+}
+
+// ---------------------------------------------------------------------------
 // Transcripcion local (transcribe_voice_note)
 // ---------------------------------------------------------------------------
 
@@ -775,6 +1215,119 @@ pub fn transcribe_outcome(file_text: Option<str>, stdout: str) -> Option<str> {
         Option<str>.Some(out)
     } else {
         Option<str>.None
+    }
+}
+
+/// El nombre del archivo sin directorio ni extension (el stem que whisper
+/// usa para <stem>.txt en el directorio de salida).
+pub fn path_file_stem(path: str) -> str {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < path.len() {
+        let b: u8 = std.text.byte(path, i)
+        if b == '/' || b == '\\' {
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    let stem_end: u64 = path.len()
+    let j: u64 = start
+    let last_dot: u64 = 0u64
+    let has_dot = false
+    while j < path.len() {
+        if std.text.byte(path, j) == '.' {
+            last_dot = j
+            has_dot = true
+        }
+        j += 1u64
+    }
+    if has_dot && last_dot > start {
+        stem_end = last_dot
+    }
+    if start >= stem_end {
+        return path.clone()
+    }
+    path[start..stem_end].clone()
+}
+
+/// Busca whisper en PATH probando TRANSCRIBE_BINS (con y sin .exe).
+pub fn find_whisper() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path_raw: str = match std.sys.Env.var("PATH") {
+        .Some(value) => value,
+        .None => "".clone(),
+    }
+    let dirs = wf.platform.split_path_list(path_raw)
+    for i in 0..dirs.len() {
+        let dir = dirs[i].trim()
+        if dir.is_empty() {
+            continue
+        }
+        for name in TRANSCRIBE_BINS {
+            let direct = wf.platform.path_join(dir, name.clone())
+            if wf.platform.is_file(direct.clone()) {
+                return Option<str>.Some(direct)
+            }
+            let with_ext = wf.platform.path_join(dir, "${name}.exe")
+            if wf.platform.is_file(with_ext.clone()) {
+                return Option<str>.Some(with_ext)
+            }
+        }
+    }
+    Option<str>.None
+}
+
+/// Transcribe una nota de voz con whisper (sincrono, pull). Devuelve
+/// TranscriptionState: Failed con ERR_AUDIO_NOT_DOWNLOADED si el archivo no
+/// esta, Failed con ERR_INSTALL_WHISPER si no hay binario en PATH.
+pub fn transcribe_voice_note(path: str, out_dir: str) -> TranscriptionState needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if !wf.platform.is_file(path.clone()) {
+        return TranscriptionState.fail(ERR_AUDIO_NOT_DOWNLOADED.clone())
+    }
+    if !wf.media.audio.ensure_dir(out_dir.clone()) {
+        return TranscriptionState.fail("The transcription folder could not be created.".clone())
+    }
+    let tool = match find_whisper() {
+        .Some(value) => value,
+        .None => return TranscriptionState.fail(ERR_INSTALL_WHISPER.clone()),
+    }
+    let out = match wf.media.ffmpeg.run_args(
+        tool,
+        whisper_args(path.clone(), out_dir.clone()),
+        120_000u64,
+    ) {
+        .Some(value) => value,
+        .None => return TranscriptionState.fail(ERR_INSTALL_WHISPER.clone()),
+    }
+    let stem = path_file_stem(path.clone())
+    let txt_path = transcript_txt_path(out_dir, stem)
+    let file_text: Option<str> = if wf.platform.is_file(txt_path.clone()) {
+        try {
+            Option<str>.Some(std.sys.Fs.read_text(txt_path)?)
+        } catch {
+            _ => Option.None
+        }
+    } else {
+        Option<str>.None
+    }
+    let stdout = std.text.from_utf8_lossy(out.stdout.view_of())
+    match transcribe_outcome(file_text, stdout) {
+        .Some(text) => TranscriptionState.succeed(text),
+        .None => {
+            let stderr = std.text.from_utf8_lossy(out.stderr.view_of()).trim().clone()
+            if !stderr.is_empty() {
+                TranscriptionState.fail(stderr)
+            } else if out.code != 0i32 || out.timed_out {
+                TranscriptionState.fail("whisper exited with an error.".clone())
+            } else {
+                TranscriptionState.fail("No speech was recognized in the voice note.".clone())
+            }
+        }
     }
 }
 
@@ -1005,4 +1558,532 @@ pub fn render_voice_controls<Msg>(
             })
         }
     })
+}
+
+/// Fraccion [0,1] del puntero sobre la onda de una nota (ancho width);
+/// clamp 0..1 y valores no finitos o anchos nulos devuelven 0.
+pub fn voice_wave_fraction(x: f32, width: f32) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(width) || width <= 0.0 {
+        return 0.0
+    }
+    aclamp01(x / width)
+}
+
+/// Igual que render_voice_controls pero la onda hace seek por fraccion real:
+/// click o arrastre sobre la onda emiten la fraccion [0,1] del puntero
+/// (ui.View.on_drag). La variante historica con on_wave fijo se conserva.
+pub fn render_voice_controls_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    state: VoiceState,
+    active: bool,
+    now_ms: u64,
+    duration_fallback: f32,
+    wave: [f32],
+    transcript: TranscriptionState,
+    move on_play: Option<Msg>,
+    move on_speed: Option<Msg>,
+    on_wave_fraction: |f32| -> Msg,
+    move on_transcribe: Option<Msg>,
+    move on_save: Option<Msg>,
+) {
+    let position = if active { state.position_at(now_ms) } else { 0.0 }
+    let duration = if active && state.duration > 0.0 {
+        state.duration
+    } else {
+        duration_fallback
+    }
+    let progress = if duration > 0.0 { aclamp01(position / duration) } else { 0.0 }
+    let playing = active && !state.paused
+    let bars = wave_bars(wave)
+    let bar_count = bars.len()
+    let played = played_bar_count(progress, bar_count)
+    let played_color = pal.fg
+    let rest_color = pal.fg.scale_alpha(0.35)
+    let chip_color = pal.fg.with_alpha(0.08)
+    let hover_color = pal.fg.with_alpha(0.10)
+    let row_st = v.style(ui.Style { border: .Some(ui.Color.clear()), border_w: 1.0 })
+    let chip_st = v.style(ui.Style {
+        bg: .Some(chip_color)
+        hover_bg: .Some(hover_color)
+        radius: 999.0
+    })
+    let chip_text = v.style(wf.app.theme.semi_style(12.0 * scale, played_color))
+    let wave_st = v.style(ui.Style { clip_children: true })
+    let played_st = v.style(ui.Style { bg: .Some(played_color), radius: 999.0 })
+    let rest_st = v.style(ui.Style { bg: .Some(rest_color), radius: 999.0 })
+    let clock_st = v.style(wf.app.theme.text_style(wf.app.attachments.DETAILS_SIZE * scale, rest_color))
+    let save_st = v.style(ui.Style {
+        hover_bg: .Some(hover_color)
+        pressed_bg: .Some(hover_color)
+        radius: 6.0 * scale
+        pad: ui.Insets.all(4.0 * scale)
+    })
+    let link_st = v.style(ui.Style {
+        hover_bg: .Some(hover_color)
+        pressed_bg: .Some(hover_color)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(6.0 * scale, 2.0 * scale)
+    })
+    let link_text = v.style(wf.app.theme.semi_style(11.5 * scale, pal.accent))
+    let text_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
+    let bad_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.danger))
+    let clock = wf.app.attachments.format_clock(if active { position } else { duration })
+    let speed_text = wf.app.attachments.format_speed(state.speed)
+    let has_footer = on_transcribe.is_some() || match transcript {
+        .Idle => false,
+        _ => true,
+    }
+
+    v.col(key, ui.Box {
+        w: .Fixed { pt: wf.app.attachments.CARD_WIDTH * scale }
+        h: .Hug
+        gap: 4.0 * scale
+    }, { mut v =>
+        v.row("main", ui.Box {
+            w: .Fixed { pt: wf.app.attachments.CARD_WIDTH * scale }
+            h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+            align: .Center
+            gap: wf.app.attachments.CARD_GAP * scale
+            style: row_st
+        }, { mut v =>
+            v.row("speed", ui.Box {
+                w: .Fixed { pt: 46.0 * scale }
+                h: .Fixed { pt: 28.0 * scale }
+                align: .Center
+                justify: .Center
+                style: chip_st
+            }, { mut v =>
+                match on_speed {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                v.text("sp", speed_text.clone(), chip_text)
+            })
+            v.row("play", ui.Box {
+                w: .Fixed { pt: 26.0 * scale }
+                h: .Fixed { pt: 26.0 * scale }
+                align: .Center
+                justify: .Center
+            }, { mut v =>
+                match on_play {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                let glyph: wf.app.icons.Icon = if playing { .Pause } else { .Play }
+                wf.app.uix.icon_view(mut v, "ic", 22.0 * scale, glyph, played_color, 1.7)
+            })
+            v.row("wave", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+                align: .Center
+                gap: 0.0
+                style: wave_st
+            }, { mut v =>
+                v.on_drag({ ev =>
+                    let local_x = ev.x - ev.rect.x
+                    let fraction = voice_wave_fraction(local_x, ev.rect.w)
+                    match ev.kind {
+                        .Start => Option.Some(on_wave_fraction(fraction)),
+                        .Move => Option.Some(on_wave_fraction(fraction)),
+                        _ => Option<Msg>.None,
+                    }
+                })
+                let i = 0u64
+                while i < bar_count {
+                    let height = bars[i]
+                    let tall = (6.0 + 24.0 * height) * scale
+                    let bar_style = if i < played { played_st } else { rest_st }
+                    v.row("vb-${i}", ui.Box {
+                        w: .Fixed { pt: 5.0 * scale }
+                        h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+                        align: .Center
+                        justify: .Center
+                    }, { mut v =>
+                        v.rect("bar", ui.Box {
+                            w: .Fixed { pt: 3.0 * scale }
+                            h: .Fixed { pt: tall }
+                            style: bar_style
+                        })
+                    })
+                    i += 1u64
+                }
+            })
+            v.text("clock", clock.clone(), clock_st)
+            v.row("save", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                justify: .Center
+                style: save_st
+            }, { mut v =>
+                match on_save {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                wf.app.uix.icon_view(
+                    mut v,
+                    "ic",
+                    wf.app.attachments.DOWNLOAD_SIZE * scale,
+                    .Download,
+                    rest_color,
+                    1.7,
+                )
+            })
+        })
+        if has_footer {
+            v.row("footer", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                gap: 6.0 * scale
+            }, { mut v =>
+                match on_transcribe {
+                    .Some(msg) => {
+                        v.row("transcribe", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            justify: .Center
+                            style: link_st
+                        }, { mut v =>
+                            v.on_click(move msg)
+                            v.text("t", catalog.t("Transcribe"), link_text)
+                        })
+                    }
+                    .None => (),
+                }
+                match transcript {
+                    .Idle => (),
+                    .Running { path: _p } => {
+                        v.text("tr", catalog.t("Transcribing…"), text_st)
+                    }
+                    .Ready { text } => {
+                        let shown = wf.app.uix.ellipsize_chars(text.clone(), 48u64)
+                        v.text("tr", shown.clone(), text_st)
+                    }
+                    .Failed { message } => {
+                        let shown = wf.app.uix.ellipsize_chars(message.clone(), 48u64)
+                        v.text("tr", shown.clone(), bad_st)
+                    }
+                }
+            })
+        }
+    })
+}
+
+
+// ---------------------------------------------------------------------------
+// Reproductor de audio sincronico/pull (VoicePlayer)
+// ---------------------------------------------------------------------------
+
+/// Volumen que restaura el boton de silencio cuando estaba en cero.
+pub const VOICE_MUTE_RESTORE: f32 = 0.5
+
+/// Aplica una ganancia [0,1] a muestras float (volumen real antes de escribir
+/// el WAV que consume WinMM, que no tiene volumen por flujo).
+pub fn apply_gain(samples: [f32], gain: f32) -> Vec<f32> {
+    let g: f32 = if std.f32.is_finite(gain) {
+        std.f32.clamp(gain, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let out: Vec<f32> = []
+    for sample in samples {
+        out.push(sample * g)
+    }
+    out
+}
+
+/// Reproductor de audio sincronico/pull para notas de voz y audio de llamada.
+/// Mantiene el archivo decodificado, la posicion, velocidad y volumen, y
+/// re-renderiza el WAV que entrega a WinMM PlaySound en play/seek/speed/volumen.
+/// Pausar detiene PlaySound (no hay pausa nativa); reanudar vuelve a renderizar
+/// desde la posicion guardada. El host avanza el reloj con tick(delta_ms).
+pub struct VoicePlayer {
+    pub path: str
+    pub decoded: Option<DecodedAudio>
+    pub playing: bool
+    pub position: f32
+    pub duration: f32
+    pub speed: f32
+    pub volume: f32
+    pub muted: bool
+    pub cache_dir: str
+    pub error: Option<str>
+}
+
+pub fn VoicePlayer.new() -> VoicePlayer {
+    VoicePlayer {
+        path: ""
+        decoded: Option<DecodedAudio>.None
+        playing: false
+        position: 0.0
+        duration: 0.0
+        speed: 1.0
+        volume: 1.0
+        muted: false
+        cache_dir: ""
+        error: Option<str>.None
+    }
+}
+
+pub fn VoicePlayer.set_cache_dir(mut player: VoicePlayer, cache_dir: str) {
+    player.cache_dir = cache_dir.clone()
+}
+
+/// Decodifica path (WAV puro o ffmpeg) y deja el reproductor listo en pausa.
+pub fn VoicePlayer.load(mut player: VoicePlayer, path: str) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Clock,
+} {
+    player.path = path.clone()
+    player.position = 0.0
+    player.playing = false
+    player.speed = 1.0
+    player.volume = 1.0
+    player.muted = false
+    player.error = Option<str>.None
+    match decode_audio(path) {
+        .Some(decoded) => {
+            player.duration = decoded.duration_seconds()
+            player.decoded = Option<DecodedAudio>.Some(decoded)
+            true
+        }
+        .None => {
+            player.duration = 0.0
+            player.decoded = Option<DecodedAudio>.None
+            player.error = Option<str>.Some("The audio could not be played.".clone())
+            false
+        }
+    }
+}
+
+pub fn VoicePlayer.progress(player: VoicePlayer) -> f32 {
+    if player.duration > 0.0 {
+        aclamp01(player.position / player.duration)
+    } else {
+        0.0
+    }
+}
+
+pub fn VoicePlayer.effective_volume(player: VoicePlayer) -> f32 {
+    if player.muted { 0.0 } else { player.volume }
+}
+
+priv fn voice_player_schedule(mut player: VoicePlayer) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    if !player.playing {
+        return false
+    }
+    let decoded = match player.decoded.clone() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let volume = player.effective_volume()
+    if volume <= 0.0 {
+        let _ = stop_playback()
+        return true
+    }
+    let rate = decoded.sample_rate
+    let channels = decoded.channels
+    let raw = render_playback_samples(decoded, player.position, player.speed)
+    if raw.len() == 0u64 {
+        return false
+    }
+    let voiced = apply_gain(raw.view_of(), volume)
+    let cache = if player.cache_dir.is_empty() {
+        wf.platform.path_join(wf.platform.data_dir(), "playback-cache")
+    } else {
+        player.cache_dir.clone()
+    }
+    if !wf.media.audio.ensure_dir(cache.clone()) {
+        return false
+    }
+    let out = wf.platform.path_join(cache, "voice-player.wav")
+    if !write_wav_samples(out.clone(), voiced.view_of(), rate, channels) {
+        return false
+    }
+    wf.media.audio.play_wav_async(out)
+}
+
+/// Arranca o reanuda desde la posicion actual; si estaba al final vuelve a 0.
+pub fn VoicePlayer.play(mut player: VoicePlayer) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    if player.decoded.is_none() {
+        player.error = Option<str>.Some("The audio could not be played.".clone())
+        return false
+    }
+    if player.duration > 0.0 && player.position >= player.duration {
+        player.position = 0.0
+    }
+    player.playing = true
+    player.error = Option<str>.None
+    if voice_player_schedule(mut player) {
+        true
+    } else {
+        player.playing = false
+        player.error = Option<str>.Some("The audio could not be played.".clone())
+        false
+    }
+}
+
+pub fn VoicePlayer.pause(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
+    if player.playing {
+        player.playing = false
+        let _ = stop_playback()
+    }
+}
+
+/// Alterna play/pausa y devuelve si queda sonando.
+pub fn VoicePlayer.toggle(mut player: VoicePlayer) -> bool needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    if player.playing {
+        player.pause()
+        false
+    } else {
+        player.play()
+    }
+}
+
+pub fn VoicePlayer.stop(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
+    player.playing = false
+    player.position = 0.0
+    let _ = stop_playback()
+}
+
+/// Mueve el reproductor a un segundo (clamp 0..duracion); si estaba sonando
+/// re-renderiza desde la nueva posicion. Al llegar al final se detiene.
+pub fn VoicePlayer.seek(mut player: VoicePlayer, seconds: f32) -> f32 needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let safe: f32 = if std.f32.is_finite(seconds) { seconds } else { 0.0 }
+    let target: f32 = if player.duration > 0.0 {
+        std.f32.clamp(safe, 0.0, player.duration)
+    } else {
+        std.f32.max(safe, 0.0)
+    }
+    player.position = target
+    if player.duration > 0.0 && target >= player.duration {
+        player.playing = false
+        let _ = stop_playback()
+    } else if player.playing {
+        let _ = voice_player_schedule(mut player)
+    }
+    target
+}
+
+/// Mueve el reproductor a una fraccion [0,1] de la duracion.
+pub fn VoicePlayer.seek_fraction(mut player: VoicePlayer, fraction: f32) -> f32 needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let clamped: f32 = if std.f32.is_finite(fraction) {
+        aclamp01(fraction)
+    } else {
+        0.0
+    }
+    let seconds = clamped * player.duration
+    player.seek(seconds)
+}
+
+/// Adelanta o retrocede delta_seconds (por ejemplo +-5 s) con clamp.
+pub fn VoicePlayer.step(mut player: VoicePlayer, delta_seconds: f32) -> f32 needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let delta: f32 = if std.f32.is_finite(delta_seconds) { delta_seconds } else { 0.0 }
+    let target = player.position + delta
+    player.seek(target)
+}
+
+/// Fija la velocidad (1x, 1.5x, 2x) y re-renderiza si esta sonando.
+pub fn VoicePlayer.set_speed(mut player: VoicePlayer, speed: f32) -> f32 needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let next = clamp_speed(speed)
+    let changed = std.f32.abs(player.speed - next) > 0.001
+    player.speed = next
+    if changed && player.playing {
+        let _ = voice_player_schedule(mut player)
+    }
+    next
+}
+
+/// Fija el volumen (0..1); subir el volumen saca el silencio.
+pub fn VoicePlayer.set_volume(mut player: VoicePlayer, volume: f32) needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let next: f32 = if std.f32.is_finite(volume) {
+        std.f32.clamp(volume, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let changed = std.f32.abs(player.volume - next) > 0.0001
+    player.volume = next
+    if next > 0.0 {
+        player.muted = false
+    }
+    if changed && player.playing {
+        let _ = voice_player_schedule(mut player)
+    }
+}
+
+/// Silencia o devuelve el sonido sin perder el volumen elegido.
+pub fn VoicePlayer.toggle_mute(mut player: VoicePlayer) needs {
+    wf.platform.WinPlatform,
+    std.sys.Env,
+    std.sys.Fs,
+} {
+    let silent = player.muted || player.volume <= 0.0
+    player.muted = !silent
+    if !player.muted && player.volume <= 0.0 {
+        player.volume = VOICE_MUTE_RESTORE
+    }
+    if player.playing {
+        let _ = voice_player_schedule(mut player)
+    }
+}
+
+/// Avanza el reloj delta_ms respetando la velocidad; al llegar a la duracion
+/// se detiene y corta el sonido.
+pub fn VoicePlayer.tick(mut player: VoicePlayer, delta_ms: i64) -> bool needs {
+    wf.platform.WinPlatform,
+} {
+    if !player.playing || delta_ms <= 0i64 {
+        return false
+    }
+    let delta_s = delta_ms.to_f32() / 1000.0 * clamp_speed(player.speed)
+    let next = player.position + delta_s
+    if player.duration > 0.0 && next >= player.duration {
+        player.position = player.duration
+        player.playing = false
+        let _ = stop_playback()
+        return true
+    }
+    player.position = next
+    true
 }

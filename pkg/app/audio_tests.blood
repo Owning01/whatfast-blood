@@ -720,3 +720,553 @@ test "audio: voice controls render in a ui view across states" {
     assert copied.len() == 2u64
     assert approx(copied[1u64], 0.9)
 }
+
+// ---------------------------------------------------------------------------
+// Reproduccion real: WAV PCM, ffmpeg, seek/velocidad, PlaySound y transcripcion
+// ---------------------------------------------------------------------------
+
+priv fn ramp_samples(count: u64) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let i = 0u64
+    while i < count {
+        let phase = (i % 64u64).to_f32() / 64.0
+        out.push((phase - 0.5) * 0.8)
+        i += 1u64
+    }
+    out
+}
+
+test "audio: decode_wav_pcm, encode_wav_pcm, seek fraction, step and AudioCommand Seek" {
+    // PCM s16 -> float.
+    assert approx(wf.app.audio.pcm_s16_to_f32(0u16), 0.0)
+    assert approx(wf.app.audio.pcm_s16_to_f32(16384u16), 0.5)
+    assert approx(wf.app.audio.pcm_s16_to_f32(32768u16), -1.0)
+    assert wf.app.audio.pcm_s16_to_f32(65535u16) < 0.0
+
+    // s16le bytes -> float.
+    let pcm_bytes: Vec<u8> = []
+    pcm_bytes.push(0u8)
+    pcm_bytes.push(0u8)
+    pcm_bytes.push(0u8)
+    pcm_bytes.push(0x40u8)
+    pcm_bytes.push(0u8)
+    pcm_bytes.push(0x80u8)
+    let samples = wf.app.audio.pcm_from_s16le(pcm_bytes.view_of())
+    assert samples.len() == 3u64
+    assert approx(samples[0u64], 0.0)
+    assert approx(samples[1u64], 0.5)
+    assert approx(samples[2u64], -1.0)
+
+    // roundtrip encode/decode WAV 16-bit mono.
+    let src: Vec<f32> = []
+    src.push(-1.0)
+    src.push(-0.5)
+    src.push(0.0)
+    src.push(0.25)
+    src.push(1.0)
+    let wav = wf.app.audio.encode_wav_pcm(src.view_of(), 8000u32, 1u16)
+    assert wav.len() == 44u64 + 10u64
+    match wf.app.audio.decode_wav_pcm(wav.view_of()) {
+        .Some(parsed) => {
+            assert parsed.1 == 8000u32
+            assert parsed.2 == 1u16
+            assert parsed.0.len() == 5u64
+            assert approx(parsed.0[0u64], -1.0)
+            assert approx(parsed.0[1u64], -0.5)
+            assert approx(parsed.0[3u64], 0.25)
+            assert approx(parsed.0[4u64], 1.0)
+        }
+        .None => assert false,
+    }
+
+    // Estereo: mismas muestras intercaladas por los dos canales.
+    let stereo_src: Vec<f32> = []
+    stereo_src.push(0.5)
+    stereo_src.push(-0.5)
+    stereo_src.push(1.0)
+    stereo_src.push(-1.0)
+    let stereo_wav = wf.app.audio.encode_wav_pcm(stereo_src.view_of(), 8000u32, 2u16)
+    match wf.app.audio.decode_wav_pcm(stereo_wav.view_of()) {
+        .Some(parsed) => {
+            assert parsed.2 == 2u16
+            assert parsed.0.len() == 4u64
+            assert approx(parsed.0[0u64], 0.5)
+            assert approx(parsed.0[1u64], -0.5)
+        }
+        .None => assert false,
+    }
+
+    // WAV invalido o truncado -> None.
+    let empty: Vec<u8> = []
+    assert wf.app.audio.decode_wav_pcm(empty.view_of()) is .None
+    let zeros = Vec.filled<u8>(44u64, 0u8)
+    assert wf.app.audio.decode_wav_pcm(zeros.view_of()) is .None
+
+    // VoiceState.seek_fraction / step / toggle_pause.
+    let k = key()
+    let voice = wf.app.audio.VoiceState.default()
+    voice.start(k, "C:/note.ogg", 0.0, 1.0, 0u64)
+    voice.apply_event(
+        wf.app.audio.AudioEvent.Started {
+            session: 1u64
+            position: 0.0
+            duration: 20.0
+            peaks: Vec.filled<f32>(32u64, 0.5)
+        },
+        0u64,
+    )
+    voice.seek_fraction(0.5, 1000u64)
+    assert approx(voice.base, 10.0)
+    assert approx(voice.position_at(1000u64), 10.0)
+    voice.step(5.0, 1000u64)
+    assert approx(voice.base, 15.0)
+    voice.step(-5.0, 1000u64)
+    assert approx(voice.base, 10.0)
+    voice.step(-99.0, 1000u64)
+    assert approx(voice.base, 0.0)
+    voice.step(999.0, 1000u64)
+    assert approx(voice.base, 20.0)
+    assert approx(voice.position_at(1000u64), 20.0)
+    voice.seek_fraction(-1.0, 1000u64)
+    assert approx(voice.base, 0.0)
+    assert !voice.toggle_pause(2000u64)
+    assert voice.paused
+    assert voice.toggle_pause(3000u64)
+    assert !voice.paused
+
+    // VoiceAudio.seek encola AudioCommand.Seek con clamp a 0.
+    let audio = wf.app.audio.VoiceAudio.new()
+    audio.seek(-2.0)
+    audio.seek(3.5)
+    assert audio.pending_commands() == 2u64
+    let cmds = audio.take_commands()
+    match cmds.try_remove(0u64) {
+        .Some(.Seek { seconds }) => assert approx(seconds, 0.0),
+        _ => assert false,
+    }
+    match cmds.try_remove(0u64) {
+        .Some(.Seek { seconds }) => assert approx(seconds, 3.5),
+        _ => assert false,
+    }
+    assert cmds.try_remove(0u64) is .None
+
+    // Stem del archivo para whisper.
+    assert wf.app.audio.path_file_stem("C:/a/b/nota.ogg") == "nota"
+    assert wf.app.audio.path_file_stem("C:/a.b/nota") == "nota"
+    assert wf.app.audio.path_file_stem("C:\\a\\b.mp3") == "b"
+    assert wf.app.audio.path_file_stem("solo") == "solo"
+}
+
+test "audio: real WAV decode, seek, speed 1x/1.5x/2x, written playback and WinMM" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-audio-real")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let rate = 8000u32
+        let total = 8000u64
+        let src = ramp_samples(total)
+        let wav_path = wf.platform.path_join(dir.clone(), "nota.wav")
+        assert wf.app.audio.write_wav_samples(wav_path.clone(), src.view_of(), rate, 1u16)
+        assert wf.platform.is_file(wav_path.clone())
+
+        // decode_audio: rama WAV pura en Blood.
+        let decoded = match wf.app.audio.decode_audio(wav_path.clone()) {
+            .Some(value) => value,
+            .None => wf.app.audio.finish(Vec.new<f32>(), rate, 1u16),
+        }
+        assert decoded.sample_rate == rate
+        assert decoded.channels == 1u16
+        assert decoded.samples.len() == total
+        assert decoded.peaks.len() == wf.app.attachments.WAVE_BARS
+        assert approx(decoded.duration_seconds(), 1.0)
+
+        // 1x desde 0: copia exacta.
+        let full = wf.app.audio.render_playback_samples(decoded.clone(), 0.0, 1.0)
+        assert full.len() == total
+        // 1x desde 0.25 s: recorta 2000 muestras.
+        let sliced = wf.app.audio.render_playback_samples(decoded.clone(), 0.25, 1.0)
+        assert sliced.len() == total - 2000u64
+        assert approx(sliced[0u64], decoded.samples[2000u64])
+        // seek mas alla del final -> vacio.
+        assert wf.app.audio.render_playback_samples(decoded.clone(), 5.0, 1.0).len() == 0u64
+        // 1.5x y 2x: WSOLA acorta la duracion.
+        let fast15 = wf.app.audio.render_playback_samples(decoded.clone(), 0.0, 1.5)
+        let fast20 = wf.app.audio.render_playback_samples(decoded.clone(), 0.0, 2.0)
+        assert fast15.len() > 4000u64 && fast15.len() < 8000u64
+        assert fast20.len() > 2500u64 && fast20.len() < fast15.len()
+        // Con seek a la mitad y 2x tambien acorta.
+        let mid2 = wf.app.audio.render_playback_samples(decoded.clone(), 0.5, 2.0)
+        assert mid2.len() > 800u64 && mid2.len() < 3000u64
+
+        // write_playback_wav: escribe WAV re-decodificable.
+        let out_wav = wf.platform.path_join(dir.clone(), "play.wav")
+        assert wf.app.audio.write_playback_wav(decoded.clone(), 0.25, 1.0, out_wav.clone())
+        match wf.app.audio.decode_audio(out_wav.clone()) {
+            .Some(re) => assert re.samples.len() == total - 2000u64,
+            .None => assert false,
+        }
+        match wf.media.audio.wav_duration_ms(out_wav.clone()) {
+            .Some(ms) => assert ms > 600u64 && ms < 900u64,
+            .None => assert false,
+        }
+        // Sin muestras (seek fuera) no escribe nada.
+        assert !wf.app.audio.write_playback_wav(
+            decoded.clone(),
+            5.0,
+            1.0,
+            wf.platform.path_join(dir.clone(), "empty.wav"),
+        )
+
+        // play_decoded_in escribe el cache WAV y lo manda a WinMM PlaySound.
+        let cache = wf.platform.path_join(dir.clone(), "cache")
+        assert wf.app.audio.play_decoded_in(decoded.clone(), 0.0, 2.0, cache.clone())
+        assert wf.platform.is_file(wf.platform.path_join(cache.clone(), "voice-playback.wav"))
+        let _ = wf.app.audio.stop_playback()
+
+        // Nota corta y en silencio (10 ms): reproduce sin ruido y se corta.
+        let silent: Vec<f32> = []
+        let i = 0u64
+        while i < 441u64 {
+            silent.push(0.0)
+            i += 1u64
+        }
+        let quiet = wf.app.audio.finish(silent, 44100u32, 1u16)
+        assert wf.app.audio.play_decoded_in(quiet, 0.0, 1.0, cache.clone())
+        let _ = wf.app.audio.stop_playback()
+
+        // play_file con un archivo inexistente devuelve false.
+        assert !wf.app.audio.play_file("C:/no-existe/nota.wav".clone(), 0.0, 1.0)
+    }
+}
+
+test "audio: ffmpeg decode of compressed audio and whisper transcription precheck" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-audio-ffmpeg")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+
+        // Argumentos puros del decoder.
+        let dargs = wf.app.audio.decode_args("C:/nota.ogg")
+        assert dargs.contains("-i")
+        assert dargs.contains("s16le")
+        assert dargs[dargs.len() - 1u64] == "pipe:1"
+
+        // Transcripcion: archivo inexistente -> error de descarga.
+        let missing = wf.app.audio.transcribe_voice_note(
+            wf.platform.path_join(dir.clone(), "no-existe.ogg"),
+            wf.platform.path_join(dir.clone(), "out"),
+        )
+        match missing {
+            .Failed { message } => assert message == wf.app.audio.ERR_AUDIO_NOT_DOWNLOADED,
+            _ => assert false,
+        }
+
+        // Nota real: sin whisper en PATH devuelve ERR_INSTALL_WHISPER; si esta,
+        // termina (Ready o Failed) y nunca queda colgada.
+        let wav = wf.platform.path_join(dir.clone(), "nota.wav")
+        let short: Vec<f32> = []
+        let i = 0u64
+        while i < 4000u64 {
+            short.push(0.0)
+            i += 1u64
+        }
+        assert wf.app.audio.write_wav_samples(wav.clone(), short.view_of(), 8000u32, 1u16)
+        // Con whisper instalado no se invoca el binario real en tests (carga
+        // modelo y puede tardar/descargar): se comprueba su deteccion y las
+        // ramas puras (precheck/args/outcome ya cubiertas arriba). Sin whisper,
+        // transcribe_voice_note devuelve ERR_INSTALL_WHISPER sin colgarse.
+        let out_dir = wf.platform.path_join(dir.clone(), "transcripts")
+        match wf.app.audio.find_whisper() {
+            .None => {
+                let state = wf.app.audio.transcribe_voice_note(wav.clone(), out_dir.clone())
+                assert !state.is_busy()
+                match state {
+                    .Failed { message } => assert message == wf.app.audio.ERR_INSTALL_WHISPER,
+                    _ => assert false,
+                }
+            }
+            .Some(bin) => assert !bin.is_empty(),
+        }
+        // Archivo inexistente devuelve el error de descarga aun con whisper.
+        let missing_again = wf.app.audio.transcribe_voice_note(
+            wf.platform.path_join(dir.clone(), "tampoco.wav"),
+            out_dir.clone(),
+        )
+        match missing_again {
+            .Failed { message } => assert message == wf.app.audio.ERR_AUDIO_NOT_DOWNLOADED,
+            _ => assert false,
+        }
+        // Path sin directorio para el stem de whisper.
+        assert wf.app.audio.path_file_stem("nota.ogg") == "nota"
+
+        // Decode real de un Ogg Vorbis con ffmpeg (s16le por stdout).
+        match wf.media.ffmpeg.ffmpeg() {
+            .Some(tool) => {
+                let ogg = wf.platform.path_join(dir.clone(), "tono.ogg")
+                let gen: Vec<str> = []
+                gen.push("-hide_banner")
+                gen.push("-loglevel")
+                gen.push("error")
+                gen.push("-y")
+                gen.push("-f")
+                gen.push("lavfi")
+                gen.push("-i")
+                gen.push("sine=frequency=440:sample_rate=44100:duration=0.3")
+                gen.push("-c:a")
+                gen.push("libvorbis")
+                gen.push("-q:a")
+                gen.push("2")
+                gen.push(ogg.clone())
+                match wf.media.ffmpeg.run_args(tool, gen, 30_000u64) {
+                    .Some(out) => assert out.code == 0i32,
+                    .None => assert false,
+                }
+                assert wf.platform.is_file(ogg.clone())
+                match wf.app.audio.decode_audio(ogg.clone()) {
+                    .Some(decoded) => {
+                        assert decoded.sample_rate == wf.app.audio.DECODE_RATE
+                        assert decoded.channels == 1u16
+                        assert decoded.samples.len() > 8000u64
+                        assert decoded.samples.len() < 20000u64
+                        let dur = decoded.duration_seconds()
+                        assert dur > 0.2 && dur < 0.4
+                        // seek + velocidad sobre lo decodificado real.
+                        let cut = wf.app.audio.render_playback_samples(decoded.clone(), 0.1, 1.0)
+                        assert cut.len() > 6000u64
+                        let fast = wf.app.audio.render_playback_samples(decoded, 0.0, 2.0)
+                        assert fast.len() > 3000u64 && fast.len() < cut.len()
+                    }
+                    .None => assert false,
+                }
+                // play_file real con la nota silenciosa (WAV): decodifica, cachea y reproduce.
+                assert wf.app.audio.play_file(wav.clone(), 0.0, 2.0)
+                let _ = wf.app.audio.stop_playback()
+            }
+            .None => (),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Onda de nota de voz con seek por fraccion real (on_drag)
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv enum VoiceDragMsg {
+    Seek { permille: u16 }
+}
+
+priv struct VoiceDragApp {
+    results: Vec<u16> = []
+}
+
+priv fn voice_drag_draw(_app: VoiceDragApp, mut v: ui.View<VoiceDragMsg>) {
+    let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+    let cat = wf.i18n.Catalog.fallback()
+    let state = wf.app.audio.VoiceState.default()
+    state.start(("chat-1", "m-1"), "C:/note.ogg", 0.0, 1.0, 0u64)
+    state.apply_event(
+        wf.app.audio.AudioEvent.Started {
+            session: 1u64
+            position: 0.0
+            duration: 10.0
+            peaks: Vec.filled<f32>(32u64, 0.5)
+        },
+        0u64,
+    )
+    let wave = Vec.filled<f32>(32u64, 0.5)
+    wf.app.audio.render_voice_controls_fraction(
+        mut v,
+        "voice",
+        pal,
+        1.0,
+        cat,
+        state,
+        true,
+        1000u64,
+        10.0,
+        wave.view_of(),
+        wf.app.audio.TranscriptionState.idle(),
+        Option<VoiceDragMsg>.Some(VoiceDragMsg.Seek { permille: 1u16 }),
+        Option<VoiceDragMsg>.None,
+        { fraction => VoiceDragMsg.Seek { permille: (fraction * 1000.0).round().to_u16() } },
+        Option<VoiceDragMsg>.None,
+        Option<VoiceDragMsg>.Some(VoiceDragMsg.Seek { permille: 2u16 }),
+    )
+}
+
+priv fn voice_drag_on(
+    mut app: VoiceDragApp,
+    move msg: VoiceDragMsg,
+    move cmds: ui.Cmds<VoiceDragMsg>,
+) -> ui.Cmds<VoiceDragMsg> {
+    match move msg {
+        .Seek { permille } => app.results.push(permille)
+    }
+    cmds
+}
+
+test "audio: voice wave fraction drag and render_voice_controls_fraction" {
+    // Helper puro: clamp y casos invalidos.
+    assert approx(wf.app.audio.voice_wave_fraction(0.0, 200.0), 0.0)
+    assert approx(wf.app.audio.voice_wave_fraction(50.0, 200.0), 0.25)
+    assert approx(wf.app.audio.voice_wave_fraction(100.0, 200.0), 0.5)
+    assert approx(wf.app.audio.voice_wave_fraction(200.0, 200.0), 1.0)
+    assert approx(wf.app.audio.voice_wave_fraction(-10.0, 200.0), 0.0)
+    assert approx(wf.app.audio.voice_wave_fraction(999.0, 200.0), 1.0)
+    assert approx(wf.app.audio.voice_wave_fraction(10.0, 0.0), 0.0)
+    assert approx(wf.app.audio.voice_wave_fraction(std.f32.NAN, 200.0), 0.0)
+    assert approx(wf.app.audio.voice_wave_fraction(10.0, std.f32.INFINITY), 0.0)
+
+    // Render completo con callback de fraccion.
+    let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+    let cat = wf.i18n.Catalog.fallback()
+    let state = wf.app.audio.VoiceState.default()
+    state.start(("chat-1", "m-1"), "C:/note.ogg", 0.0, 1.0, 0u64)
+    state.apply_event(
+        wf.app.audio.AudioEvent.Started {
+            session: 1u64
+            position: 0.0
+            duration: 10.0
+            peaks: Vec.filled<f32>(32u64, 0.5)
+        },
+        0u64,
+    )
+    let wave = Vec.filled<f32>(32u64, 0.5)
+    let v = ui.View.new<VoiceDragMsg>(200u64, 320.0, 80.0)
+    wf.app.audio.render_voice_controls_fraction(
+        mut v,
+        "voice-frac",
+        pal,
+        1.0,
+        cat,
+        state,
+        true,
+        2000u64,
+        10.0,
+        wave.view_of(),
+        wf.app.audio.TranscriptionState.idle(),
+        Option<VoiceDragMsg>.Some(VoiceDragMsg.Seek { permille: 0u16 }),
+        Option<VoiceDragMsg>.None,
+        { fraction => VoiceDragMsg.Seek { permille: (fraction * 1000.0).round().to_u16() } },
+        Option<VoiceDragMsg>.Some(VoiceDragMsg.Seek { permille: 1u16 }),
+        Option<VoiceDragMsg>.Some(VoiceDragMsg.Seek { permille: 2u16 }),
+    )
+    assert v.node_count() > 30u64
+
+    // Click y arrastre reales sobre la onda con ui.Scene.
+    let w = ui.Scene.open<VoiceDragMsg>(64u64, 320.0, 80.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Dark)
+    let text = ui.OutlineText {}
+    let app = VoiceDragApp {}
+    let _ = w.step_with(app, mut sh, text, voice_drag_draw)
+    w.input_with(mut app, .Down { x: 120.0, y: 20.0 }, voice_drag_draw, voice_drag_on)
+    assert app.results.len() == 1u64
+    let first = app.results[0u64]
+    assert first > 0u16 && first < 1000u16
+    w.input_with(mut app, .Move { x: 200.0, y: 20.0 }, voice_drag_draw, voice_drag_on)
+    assert app.results.len() == 2u64
+    assert app.results[1u64] > first
+    w.input_with(mut app, .Up { x: 200.0, y: 20.0 }, voice_drag_draw, voice_drag_on)
+    assert app.results.len() == 2u64
+}
+
+
+test "audio: VoicePlayer real play pause seek step speed volume and tick" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-voice-player")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+
+        let player = wf.app.audio.VoicePlayer.new()
+        assert approx(player.speed, 1.0)
+        assert approx(player.volume, 1.0)
+        assert !player.muted && !player.playing
+        assert player.decoded is .None
+        assert approx(player.progress(), 0.0)
+
+        // Sin audio cargado, play falla con error visible.
+        assert !player.play()
+        assert player.error is .Some(_)
+
+        // WAV silencioso de 1 s a 8000 Hz.
+        let silence: Vec<f32> = []
+        let i = 0u64
+        while i < 8000u64 {
+            silence.push(0.0)
+            i += 1u64
+        }
+        let wav = wf.platform.path_join(dir.clone(), "voz.wav")
+        assert wf.app.audio.write_wav_samples(wav.clone(), silence.view_of(), 8000u32, 1u16)
+        let cache = wf.platform.path_join(dir.clone(), "cache")
+        player.set_cache_dir(cache.clone())
+        assert player.load(wav.clone())
+        assert approx(player.duration, 1.0)
+        assert player.decoded is .Some(_)
+        assert player.error is .None
+        assert !player.playing
+
+        // Play real (PlaySound asincrono sobre silencio).
+        assert player.play()
+        assert player.playing
+        // tick avanza respetando speed 2x.
+        assert approx(player.set_speed(2.0), 2.0)
+        assert player.tick(100i64)
+        assert approx(player.position, 0.2)
+        // Volumen, mute y restore en caliente (reschedule).
+        player.set_volume(0.5)
+        assert approx(player.volume, 0.5)
+        assert approx(player.effective_volume(), 0.5)
+        player.toggle_mute()
+        assert player.muted
+        assert approx(player.effective_volume(), 0.0)
+        player.toggle_mute()
+        assert !player.muted
+        player.set_volume(0.0)
+        assert approx(player.volume, 0.0)
+        player.toggle_mute()
+        assert !player.muted
+        assert approx(player.volume, wf.app.audio.VOICE_MUTE_RESTORE)
+
+        // Pausa congela el reloj; reanudar sigue desde la posicion.
+        player.pause()
+        assert !player.playing
+        assert !player.tick(500i64)
+        assert approx(player.position, 0.2)
+        assert player.toggle()
+        assert player.playing
+        assert approx(player.seek_fraction(0.5), 0.5)
+        assert approx(player.position, 0.5)
+        assert player.playing
+        assert approx(player.step(0.2), 0.7)
+        assert approx(player.step(-0.1), 0.6)
+        assert approx(player.step(-99.0), 0.0)
+        assert approx(player.step(99.0), 1.0)
+        assert !player.playing
+        // Play desde el final reinicia en 0.
+        assert player.play()
+        assert player.playing
+        assert approx(player.position, 0.0)
+        // tick largo termina y apaga.
+        assert player.tick(1000i64)
+        assert approx(player.position, 1.0)
+        assert !player.playing
+        // seek fuera de rango / no finito.
+        assert approx(player.seek(-5.0), 0.0)
+        assert approx(player.seek(999.0), 1.0)
+        assert approx(player.seek(std.f32.NAN), 0.0)
+        // stop vuelve a cero.
+        assert player.play()
+        player.stop()
+        assert !player.playing
+        assert approx(player.position, 0.0)
+        let _ = wf.app.audio.stop_playback()
+
+        // Archivo inexistente: load false y error visible.
+        let broken = wf.app.audio.VoicePlayer.new()
+        assert !broken.load("C:/no-existe/nota.wav".clone())
+        assert broken.decoded is .None
+        assert broken.error is .Some(_)
+    }
+}

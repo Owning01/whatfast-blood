@@ -17,8 +17,20 @@ namespace wf.app.overlay_host
 // - El AttachmentBar pertenece al composer (el oraculo no lo dibuja en la raiz):
 //   el host guarda su estado y enruta sus mensajes; el shell lo pinta en la
 //   columna del composer con `draw_attachment_bar`. No se dibuja en `draw`.
-// - `render_video_viewer` entrega un Msg sin fraccion para `on_seek`; el host
-//   expone `seek_video` y trata VideoSeek como no-op (sin fraccion).
+// - El visor fullscreen usa `wf.app.video.render_video_viewer_fraction` y la
+//   barra emite `OverlayMsg.VideoSeekTo { fraction }` con la fraccion real del
+//   puntero (ui 0.0.23: on_drag; click = Start, arrastre = Start/Move). El host
+//   convierte la fraccion a segundos con la duracion real de VideoPlayback y
+//   llama a `seek_video(state, seconds)` -> VideoPlayback.seek_to(...) ->
+//   `OverlayAction.VideoSeek { seconds }` (se conserva la variante existente
+//   para no romper el match exhaustivo de shell.blood). `OverlayMsg.VideoSeek`
+//   (legacy sin fraccion) re-despacha el seek en la posicion actual;
+//   `VideoSeekSeconds` permite pedir segundos directos.
+// - Reproduccion real: `seek_video_fraction`, `step_video`, `apply_video_event`,
+//   `tick_video`, `capture_video_frame` y `tick_video_with_frame` usan
+//   wf.app.video (ffmpeg a VideoFrame + VideoPlayback) y `play_video_audio`
+//   usa el WAV extraido con ffmpeg hacia WinMM. ZapViewer y el video de estado
+//   comparten el mismo VideoPlayback/VideoPlayback.tick/seek_fraction.
 // - El album es sin estado (`wf.app.album`): su galeria vive en
 //   `ViewerState.image_viewer` y sus mensajes se enrutan por OverlayMsg.Album.
 
@@ -402,6 +414,10 @@ pub enum OverlayMsg {
     VideoToggle
     VideoToggleSmall
     VideoSeek
+    VideoSeekTo { fraction: f32 }
+    VideoSeekSeconds { seconds: f32 }
+    VideoSetVolume { volume: f32 }
+    VideoTick { delta_ms: i64 }
     VideoBack5
     VideoForward5
     VideoMute
@@ -1008,15 +1024,222 @@ pub fn open_chat_sound_menu(
     }
 }
 
-pub fn seek_video(mut state: OverlayHostState, seconds: f32) -> f32 {
-    let fallback = match state.video_attachment.clone() {
+priv fn video_fallback_duration(state: OverlayHostState) -> f32 {
+    match state.video_attachment.clone() {
         .Some(attachment) => attachment.duration_seconds.to_f32()
         .None => 0.0
     }
+}
+
+/// Mueve el video activo al segundo pedido (clamp a la duracion real o del
+/// adjunto) y devuelve el segundo aplicado. Incrementa seek_generation y marca
+/// buffering en VideoPlayback hasta que llegue el cuadro nuevo.
+pub fn seek_video(mut state: OverlayHostState, seconds: f32) -> f32 {
+    let fallback = video_fallback_duration(state)
     let playback = state.video_playback.clone()
     let target = playback.seek_to(seconds, fallback, true)
     state.video_playback = playback
     target
+}
+
+/// Mueve el video activo a una fraccion [0,1] de su duracion real (o del
+/// adjunto si el reproductor todavia no la conoce). Devuelve el segundo.
+pub fn seek_video_fraction(mut state: OverlayHostState, fraction: f32) -> f32 {
+    let fallback = video_fallback_duration(state)
+    let duration = std.f32.max(state.video_playback.duration, fallback)
+    let seconds = wf.app.video.fraction_to_seconds(fraction, duration)
+    seek_video(mut state, seconds)
+}
+
+/// Adelanta o retrocede el video activo delta_seconds (por ejemplo +-5 s).
+pub fn step_video(mut state: OverlayHostState, delta_seconds: f32) -> f32 {
+    let target = state.video_playback.position + delta_seconds
+    seek_video(mut state, target)
+}
+
+/// Fija el volumen del video activo (0..1); subir el volumen saca el silencio.
+pub fn set_video_volume(mut state: OverlayHostState, volume: f32) {
+    let playback = state.video_playback.clone()
+    playback.set_volume(volume)
+    state.video_playback = playback
+}
+
+/// Silencia o devuelve el sonido del video activo y devuelve el flag muted.
+pub fn toggle_video_mute(mut state: OverlayHostState) -> bool {
+    let playback = state.video_playback.clone()
+    playback.toggle_mute()
+    let muted = playback.muted
+    state.video_playback = playback
+    muted
+}
+
+/// Aplica un VideoEvent (Duration/Frame/Finished/Failed) al VideoPlayback del
+/// host. Devuelve true si el evento era para la sesion activa.
+pub fn apply_video_event(
+    mut state: OverlayHostState,
+    move event: wf.app.video.VideoEvent,
+    image: ui.ImageId,
+    dragging: bool,
+) -> bool {
+    let key = match event.clone() {
+        .Duration { key, duration: _d } => key,
+        .Frame { key, frame: _f, position: _p, generation: _g } => key,
+        .Finished { key } => key,
+        .Failed { key, message: _m } => key,
+    }
+    if !state.video_playback.is_for(key) {
+        return false
+    }
+    let playback = state.video_playback.clone()
+    playback.apply_event(event, image, dragging || state.video_dragging)
+    state.video_playback = playback
+    true
+}
+
+/// Avanza el reloj del VideoPlayback visible delta_ms respetando la velocidad
+/// y marca ended al llegar a la duracion.
+pub fn tick_video(mut state: OverlayHostState, delta_ms: i64) -> bool {
+    let playback = state.video_playback.clone()
+    let changed = playback.tick(delta_ms)
+    state.video_playback = playback
+    changed
+}
+
+/// Construye un VideoPlayer (camino pull real) con el estado actual del host.
+pub fn video_player_for_state(state: OverlayHostState) -> wf.app.video.VideoPlayer {
+    let playback = state.video_playback.clone()
+    let (width, height) = match state.video_attachment.clone() {
+        .Some(attachment) => wf.app.video.scaled_dimensions(attachment.width, attachment.height),
+        .None => (64u32, 64u32),
+    }
+    let path = if !playback.path.is_empty() {
+        playback.path.clone()
+    } else {
+        match state.video_attachment.clone() {
+            .Some(attachment) => attachment.local_path.clone(),
+            .None => "".clone(),
+        }
+    }
+    let player = wf.app.video.VideoPlayer.with_media(
+        playback.key.clone(),
+        path,
+        width,
+        height,
+        playback.duration,
+        playback.volume,
+        playback.muted,
+    )
+    player.position = playback.position
+    player.playing = playback.is_running()
+    player.ended = playback.ended
+    player.buffering = playback.buffering
+    player.error = playback.error.clone()
+    player.speed = playback.speed
+    player.generation = playback.seek_generation
+    player
+}
+
+/// Decodifica con ffmpeg el cuadro en la posicion actual del video activo y
+/// lo publica como VideoEvent.Frame con el ImageId dado (el host sube antes
+/// el VideoFrame al atlas). Si falla, publica Failed (error visible).
+pub fn capture_video_frame(
+    mut state: OverlayHostState,
+    image: ui.ImageId,
+    dragging: bool,
+) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let key = match state.video_playback.key.clone() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let attachment = match state.video_attachment.clone() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let path = if !state.video_playback.path.is_empty() {
+        state.video_playback.path.clone()
+    } else {
+        attachment.local_path.clone()
+    }
+    let size = wf.app.video.scaled_dimensions(attachment.width, attachment.height)
+    let mut_position = state.video_playback.position
+    if state.video_playback.duration > 0.0 && mut_position >= state.video_playback.duration {
+        mut_position = std.f32.max(state.video_playback.duration - 0.05, 0.0)
+    }
+    match wf.app.video.decode_frame(path, mut_position, size.0, size.1) {
+        .Some(frame) => {
+            let event = wf.app.video.VideoEvent.Frame {
+                key: key
+                frame: frame
+                position: state.video_playback.position
+                generation: state.video_playback.seek_generation
+            }
+            apply_video_event(mut state, event, image, dragging)
+        }
+        .None => {
+            let event = wf.app.video.VideoEvent.Failed {
+                key: key
+                message: "The video could not be played.".clone()
+            }
+            let _ = apply_video_event(mut state, event, image, dragging)
+            false
+        }
+    }
+}
+
+/// Tick completo del visor pull: avanza el reloj y decodifica el cuadro.
+pub fn tick_video_with_frame(
+    mut state: OverlayHostState,
+    delta_ms: i64,
+    image: ui.ImageId,
+    dragging: bool,
+) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let ticked = tick_video(mut state, delta_ms)
+    let decoded = capture_video_frame(mut state, image, dragging)
+    ticked || decoded
+}
+
+/// Lanza el audio del video activo desde su posicion actual con la velocidad
+/// y el mute/volumen reales (ffmpeg -> WAV -> PlaySound).
+pub fn play_video_audio_from_state(state: OverlayHostState) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let playback = state.video_playback.clone()
+    let path = if !playback.path.is_empty() {
+        playback.path.clone()
+    } else {
+        match state.video_attachment.clone() {
+            .Some(attachment) => attachment.local_path.clone(),
+            .None => "".clone(),
+        }
+    }
+    wf.app.video.play_video_audio(
+        path,
+        playback.position,
+        playback.speed,
+        playback.volume,
+        playback.muted,
+    )
+}
+
+/// Corta el audio de video que este sonando.
+pub fn stop_video_audio() -> bool needs { wf.platform.WinPlatform } {
+    wf.app.video.stop_video_audio()
 }
 
 /// Traduce un click de burbuja (wf.app.message_view.BubbleHit) a la capa que
@@ -1607,34 +1830,36 @@ pub fn update(
                 }
             }
         }
-        .VideoSeek => OverlayAction.None,
+        .VideoSeek => {
+            let seconds = seek_video(mut state, state.video_playback.position)
+            OverlayAction.VideoSeek { seconds: seconds }
+        }
+        .VideoSeekTo { fraction } => {
+            let seconds = seek_video_fraction(mut state, fraction)
+            OverlayAction.VideoSeek { seconds: seconds }
+        }
+        .VideoSeekSeconds { seconds } => {
+            let target = seek_video(mut state, seconds)
+            OverlayAction.VideoSeek { seconds: target }
+        }
+        .VideoSetVolume { volume } => {
+            set_video_volume(mut state, volume)
+            OverlayAction.None
+        }
+        .VideoTick { delta_ms } => {
+            let _ = tick_video(mut state, delta_ms)
+            OverlayAction.None
+        }
         .VideoBack5 => {
-            let fallback = match state.video_attachment.clone() {
-                .Some(attachment) => attachment.duration_seconds.to_f32()
-                .None => 0.0
-            }
-            let playback = state.video_playback.clone()
-            let target = playback.position - 5.0
-            let seconds = playback.seek_to(target, fallback, true)
-            state.video_playback = playback
+            let seconds = step_video(mut state, -5.0)
             OverlayAction.VideoSeek { seconds: seconds }
         }
         .VideoForward5 => {
-            let fallback = match state.video_attachment.clone() {
-                .Some(attachment) => attachment.duration_seconds.to_f32()
-                .None => 0.0
-            }
-            let playback = state.video_playback.clone()
-            let target = playback.position + 5.0
-            let seconds = playback.seek_to(target, fallback, true)
-            state.video_playback = playback
+            let seconds = step_video(mut state, 5.0)
             OverlayAction.VideoSeek { seconds: seconds }
         }
         .VideoMute => {
-            let playback = state.video_playback.clone()
-            playback.muted = !playback.muted
-            let muted = playback.muted
-            state.video_playback = playback
+            let muted = toggle_video_mute(mut state)
             OverlayAction.VideoMute { muted: muted }
         }
         .ChatContextPick { action, chat_id } => {
@@ -2161,7 +2386,7 @@ pub fn draw(
             .Some(value) => value
             .None => wf.protocol.AttachmentContent { kind: "video".clone() }
         }
-        wf.app.video.render_video_viewer(
+        wf.app.video.render_video_viewer_fraction(
             mut v,
             "video-fullscreen",
             attachment,
@@ -2175,7 +2400,7 @@ pub fn draw(
             Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggle),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggleSmall),
-            Option<OverlayMsg>.Some(OverlayMsg.VideoSeek),
+            { fraction => OverlayMsg.VideoSeekTo { fraction: fraction } },
             Option<OverlayMsg>.Some(OverlayMsg.VideoBack5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoForward5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoMute),

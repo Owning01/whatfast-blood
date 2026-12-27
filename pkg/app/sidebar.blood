@@ -402,7 +402,7 @@ pub fn chat_preview(preview: str, catalog: wf.i18n.Catalog) -> str {
 pub fn chat_subtitle(chat: wf.protocol.Chat, catalog: wf.i18n.Catalog) -> str {
     let number = wf.core.phone.format(chat.phone_number.clone())
     let preview = if !chat.last_message_preview.is_empty() {
-        chat_preview(chat.last_message_preview.clone(), catalog.clone())
+        chat_preview(chat.last_message_preview.clone(), catalog)
     } else if !number.is_empty() && number != chat.title {
         number
     } else {
@@ -523,11 +523,11 @@ pub fn build_row(
     catalog: wf.i18n.Catalog,
 ) -> SidebarRow {
     let is_group = chat_is_group(chat.clone())
-    let typing_opt = typing_label(store.clone(), chat.id.clone(), is_group, state.now_ms)
+    let typing_opt = typing_label(store, chat.id.clone(), is_group, state.now_ms)
     let row_typing = typing_opt.is_some()
     let preview_raw = match typing_opt {
         .Some(label) => label,
-        .None => chat_subtitle(chat.clone(), catalog.clone())
+        .None => chat_subtitle(chat.clone(), catalog)
     }
     let title = wf.app.helpers.one_line(chat.title.clone())
     let preview = wf.app.helpers.one_line(preview_raw)
@@ -535,7 +535,7 @@ pub fn build_row(
         chat.last_message_timestamp_ms,
         state.now_ms,
         state.tz_offset_min,
-        date_locale(catalog.clone()),
+        date_locale(catalog),
     )
     let selected = match store.selected_chat_id.clone() {
         .Some(id) => id == chat.id,
@@ -577,7 +577,7 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
         ""
     }
     let chats = wf.model.Store.filtered_chats(
-        store.clone(),
+        store,
         effective_query,
         model_filter,
         state.favorites.clone(),
@@ -586,7 +586,7 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
     if state.filter == SidebarFilter.Mentions {
         for i in 0..chats.len() {
             let chat = chats[i].clone()
-            if chat_has_mention(store.clone(), chat.id.clone()) {
+            if chat_has_mention(store, chat.id.clone()) {
                 ids.push(chat.id.clone())
             }
         }
@@ -629,11 +629,11 @@ pub fn visible_rows(
     store: wf.model.Store,
     catalog: wf.i18n.Catalog,
 ) -> Vec<SidebarRow> {
-    let ids = visible_chat_ids(state.clone(), store.clone())
+    let ids = visible_chat_ids(state.clone(), store)
     let rows: Vec<SidebarRow> = []
     for i in 0..ids.len() {
         match store.chat_by_id(ids[i].clone()) {
-            .Some(chat) => rows.push(build_row(state.clone(), chat, store.clone(), catalog.clone())),
+            .Some(chat) => rows.push(build_row(state.clone(), chat, store, catalog)),
             .None => ()
         }
     }
@@ -1458,7 +1458,7 @@ pub fn update(
         },
         .ListMenuMarkAllRead => {
             state.list_menu_open = false
-            if unread_chat_count(store.clone()) == 0u64 {
+            if unread_chat_count(store) == 0u64 {
                 return SidebarAction.Toast { message: catalog.t("All chats are read") }
             }
             store.mark_all_read()
@@ -1961,7 +1961,7 @@ priv fn draw_header(
             }
         }
         if state.selection is .Some(_selection) {
-            draw_selection_bar(mut v, state.clone(), pal, scale, catalog.clone())
+            draw_selection_bar(mut v, state.clone(), pal, scale, catalog)
         }
         v.field(
             "sidebar-search",
@@ -2397,7 +2397,7 @@ priv fn draw_list(
     catalog: wf.i18n.Catalog,
 ) {
     let search_active_now = search_active(state.query.clone())
-    let ids = visible_chat_ids(state.clone(), store.clone())
+    let ids = visible_chat_ids(state.clone(), store)
     let selecting = state.selection.is_some()
     if search_active_now {
         let query_len = std.text.char_count(state.query.trim())
@@ -2424,12 +2424,12 @@ priv fn draw_list(
                             i,
                             ids[i].clone(),
                             state.clone(),
-                            store.clone(),
+                            store,
                             avatars.clone(),
                             selecting,
                             pal,
                             scale,
-                            catalog.clone(),
+                            catalog,
                         )
                     }
                 }
@@ -2457,7 +2457,7 @@ priv fn draw_list(
             align: .Center
             justify: .Center
         }) { mut v =>
-            draw_empty_state(mut v, empty_label(state.filter, catalog.clone()), pal, scale)
+            draw_empty_state(mut v, empty_label(state.filter, catalog), pal, scale)
         }
     } else {
         v.scroll("chat-list-scroll", ui.Box {
@@ -2472,16 +2472,16 @@ priv fn draw_list(
                     i,
                     ids[i].clone(),
                     state.clone(),
-                    store.clone(),
+                    store,
                     avatars.clone(),
                     selecting,
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             }
             if has_more_now {
-                draw_loading_row(mut v, state.clone(), pal, scale, catalog.clone())
+                draw_loading_row(mut v, state.clone(), pal, scale, catalog)
             }
         }
     }
@@ -2530,7 +2530,7 @@ pub fn draw_archived(
     let scale = normalized_scale(state.scale)
     let title_st = v.style(wf.app.theme.bold_style(TITLE_FONT_SIZE * scale, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg_muted))
-    let ids = archived_chat_ids(store.clone())
+    let ids = archived_chat_ids(store)
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
     v.row("archived-column", ui.Box {
         w: .Fixed { pt: column_width(state.clone()) }
@@ -2555,7 +2555,7 @@ pub fn draw_archived(
                 )
             }
             if ids.is_empty() {
-                draw_empty_state(mut v, empty_label(SidebarFilter.Archived, catalog.clone()), pal, scale)
+                draw_empty_state(mut v, empty_label(SidebarFilter.Archived, catalog), pal, scale)
             } else {
                 let selecting = state.selection.is_some()
                 v.scroll("archived-chat-list", ui.Box {
@@ -2570,12 +2570,12 @@ pub fn draw_archived(
                             i,
                             ids[i].clone(),
                             state.clone(),
-                            store.clone(),
+                            store,
                             avatars.clone(),
                             selecting,
                             pal,
                             scale,
-                            catalog.clone(),
+                            catalog,
                         )
                     }
                 }
@@ -3164,8 +3164,8 @@ priv fn draw_sound_menu(
     }
     let stored = state.chat_sounds.lookup_str(chat.id.clone())
     let chosen = parse_sound_choice(stored.clone())
-    let rows = sound_choices(stored, catalog.clone())
-    let file_label = sound_file_label(chosen.clone(), catalog.clone())
+    let rows = sound_choices(stored, catalog)
+    let file_label = sound_file_label(chosen.clone(), catalog)
     let file_active = match choice_file_name(chosen) {
         .Some(_name) => true,
         .None => false
@@ -3381,11 +3381,11 @@ pub fn draw_chat_switcher(
                     highlighted,
                     selected_bg,
                     hover_bg,
-                    store.clone(),
+                    store,
                     avatars.clone(),
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             }
             wf.app.uix.divider_h(mut v, "switcher-footer-div", pal.border)
@@ -3434,7 +3434,7 @@ priv fn draw_switcher_row(
             wf.core.phone.format(chat.phone_number.clone())
         }
     } else {
-        chat_preview(chat.last_message_preview.clone(), catalog.clone())
+        chat_preview(chat.last_message_preview.clone(), catalog)
     }
     let preview = wf.app.helpers.one_line(preview_raw)
     let title_text = wf.app.uix.ellipsize_chars(wf.app.helpers.one_line(chat.title.clone()), 34u64)
@@ -3515,35 +3515,35 @@ pub fn draw(
                         style: focus_st
                     })
                 }
-                draw_header(mut v, state.clone(), pal, scale, catalog.clone())
-                draw_filters(mut v, state.clone(), pal, scale, catalog.clone())
+                draw_header(mut v, state.clone(), pal, scale, catalog)
+                draw_filters(mut v, state.clone(), pal, scale, catalog)
                 draw_list(
                     mut v,
                     state.clone(),
-                    store.clone(),
+                    store,
                     avatars.clone(),
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             }
             wf.app.uix.divider_v(mut v, "sidebar-border", border_color)
         }
         if state.filter_menu_open {
-            draw_filter_menu(mut v, state.clone(), pal, scale, catalog.clone())
+            draw_filter_menu(mut v, state.clone(), pal, scale, catalog)
         }
         if state.list_menu_open {
-            draw_list_menu(mut v, pal, scale, catalog.clone())
+            draw_list_menu(mut v, pal, scale, catalog)
         }
         match state.context_menu.clone() {
             .Some(menu) => draw_context_menu(
                 mut v,
                 menu,
                 state.clone(),
-                store.clone(),
+                store,
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             ),
             .None => ()
         }
@@ -3552,10 +3552,10 @@ pub fn draw(
                 mut v,
                 menu,
                 state.clone(),
-                store.clone(),
+                store,
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             ),
             .None => ()
         }
@@ -3564,10 +3564,10 @@ pub fn draw(
                 mut v,
                 menu,
                 state.clone(),
-                store.clone(),
+                store,
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             ),
             .None => ()
         }

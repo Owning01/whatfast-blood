@@ -5,13 +5,25 @@ namespace wf.app.video
 // crates/whatfast-ui/src/app/media_downloads.rs y de los controles de
 // crates/whatfast-ui/src/attachments.rs y src/render/viewers.rs.
 //
-// Lo que depende de Media Foundation / ffmpeg / rodio (hilo decodificador,
-// cuadros reales, salida de audio) no se porta: el estado y los comandos
-// quedan aca y el host alimenta VideoEvent cuando el decodificador real los
-// produce. Las constantes y funciones de caja que ya viven en
-// wf.app.attachments (BUBBLE_MAX_WIDTH, BUBBLE_MAX_HEIGHT, STATUS_MAX_WIDTH,
-// STATUS_MAX_HEIGHT, DEFAULT_ASPECT, is_video, video_box_size,
-// status_box_size, viewer_box_size) se reutilizan desde alla; no se duplican.
+// Reproduccion real (camino sincrono/pull, porque ui 0.0.23 no expone hilos ni
+// streaming en el dibujo):
+// - VideoPlayer mantiene el reloj y decodifica cuadros reales con ffmpeg
+//   (wf.media.video.seek_ms / decode_frame) al avanzar por tick o al hacer
+//   seek. El host sube el VideoFrame al atlas y lo publica como ImageId con
+//   VideoPlayback.apply_event / OverlayHostState.apply_video_event.
+// - El audio del video se extrae con ffmpeg a un WAV PCM (con -ss y atempo
+//   para velocidad) y se reproduce con WinMM PlaySound (wf_win_play_sound).
+//   Limites: PlaySound no tiene volumen por flujo (solo mute/volumen cero),
+//   no permite pausa a mitad de archivo (pausar detiene el WAV y reanudar lo
+//   extrae desde la posicion actual) ni mezcla dos videos a la vez.
+// - La barra de seek usa la fraccion real del puntero (ui.View.on_drag) y
+//   expone callbacks por fraccion; las funciones historicas sin fraccion se
+//   conservan para no romper llamadores existentes (render_mod, statuses).
+//
+// Las constantes y funciones de caja que ya viven en wf.app.attachments
+// (BUBBLE_MAX_WIDTH, BUBBLE_MAX_HEIGHT, STATUS_MAX_WIDTH, STATUS_MAX_HEIGHT,
+// DEFAULT_ASPECT, is_video, video_box_size, status_box_size, viewer_box_size)
+// se reutilizan desde alla; no se duplican.
 
 // ---------------------------------------------------------------------------
 // Constantes (video.rs)
@@ -31,6 +43,16 @@ pub const AUDIO_QUEUE: u64 = 64u64
 
 /// El volumen que devuelve el boton de silencio cuando estaba en cero.
 pub const MUTE_RESTORE_VOLUME: f32 = 0.5
+
+/// Cada cuanto se vuelve a decodificar un cuadro en el camino pull (50 ms).
+pub const FRAME_INTERVAL_MS: u64 = 50u64
+
+/// Frecuencia de muestreo del WAV que se entrega a WinMM PlaySound.
+pub const VIDEO_AUDIO_RATE: u32 = 44100u32
+
+/// Velocidad maxima/minima del reproductor sincronico (igual que VideoEngine).
+pub const MIN_SPEED: f32 = 0.5
+pub const MAX_SPEED: f32 = 2.5
 
 // ---------------------------------------------------------------------------
 // Helpers privados
@@ -132,6 +154,12 @@ pub struct VideoPlayback {
     pub volume: f32
     /// El sonido esta apagado sin perder el volumen elegido.
     pub muted: bool
+    /// Velocidad de reproduccion (1x por defecto, 0.5..2.5).
+    pub speed: f32
+    /// El ultimo cuadro llego al final: el proximo play reinicia.
+    pub ended: bool
+    /// El decodificador esta buscando/llenando el proximo cuadro.
+    pub buffering: bool
 }
 
 pub fn VideoPlayback.default() -> VideoPlayback {
@@ -148,6 +176,9 @@ pub fn VideoPlayback.default() -> VideoPlayback {
         error: Option<str>.None
         volume: 1.0
         muted: false
+        speed: 1.0
+        ended: false
+        buffering: false
     }
 }
 
@@ -181,6 +212,57 @@ pub fn VideoPlayback.progress(playback: VideoPlayback) -> f32 {
 /// La duracion visible: la del reproductor si ya llego, o la del adjunto.
 pub fn VideoPlayback.duration_or(playback: VideoPlayback, fallback: f32) -> f32 {
     if playback.duration > 0.0 { playback.duration } else { fallback }
+}
+
+/// La fraccion [0,1] del puntero sobre una barra de ancho width.
+/// `x` se mide desde el borde izquierdo de la barra. Valores no finitos,
+/// anchos nulos o punteros fuera de la barra se recortan al rango.
+pub fn seek_bar_fraction(x: f32, width: f32) -> f32 {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(width) || width <= 0.0 {
+        return 0.0
+    }
+    vclamp01(x / width)
+}
+
+/// Igual que seek_bar_fraction pero la barra tiene un margen (el radio del
+/// pulgar) a cada lado: el tramo util mide `width - 2*inset`.
+pub fn seek_bar_fraction_with_inset(x: f32, width: f32, inset: f32) -> f32 {
+    if !std.f32.is_finite(width) || width <= 0.0 {
+        return 0.0
+    }
+    let pad = if std.f32.is_finite(inset) && inset > 0.0 { inset } else { 0.0 }
+    let track = width - pad * 2.0
+    if track <= 0.0 {
+        return seek_bar_fraction(x, width)
+    }
+    seek_bar_fraction(x - pad, track)
+}
+
+/// El segundo correspondiente a una fraccion [0,1] de la duracion.
+pub fn fraction_to_seconds(fraction: f32, duration: f32) -> f32 {
+    if !std.f32.is_finite(duration) || duration <= 0.0 {
+        return 0.0
+    }
+    let clamped = if std.f32.is_finite(fraction) { vclamp01(fraction) } else { 0.0 }
+    std.f32.clamp(clamped * duration, 0.0, duration)
+}
+
+/// La velocidad del video recortada al rango soportado.
+pub fn clamp_video_speed(speed: f32) -> f32 {
+    if std.f32.is_finite(speed) {
+        std.f32.clamp(speed, MIN_SPEED, MAX_SPEED)
+    } else {
+        1.0
+    }
+}
+
+/// El volumen recortado a [0,1].
+pub fn clamp_volume(volume: f32) -> f32 {
+    if std.f32.is_finite(volume) {
+        std.f32.clamp(volume, 0.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 /// El segundo al que apunta un seek: de 0 a la duracion cuando se conoce.
@@ -222,12 +304,16 @@ pub fn start_session(
     playback.duration = attachment_duration
     playback.volume = saved_volume
     playback.muted = is_status || saved_muted
+    playback.speed = 1.0
+    playback.ended = false
     if available && !path.is_empty() {
         playback.path = path.clone()
         playback.active = true
         playback.playing = true
+        playback.buffering = true
     } else {
         playback.waiting = true
+        playback.buffering = false
     }
     playback
 }
@@ -252,11 +338,20 @@ pub fn VideoPlayback.apply_event(
                 return
             }
             match render_image(frame) {
-                .Some(_rendered) => playback.frame = Option<ui.ImageId>.Some(image),
+                .Some(_rendered) => {
+                    playback.frame = Option<ui.ImageId>.Some(image)
+                    playback.error = Option<str>.None
+                }
                 .None => (),
             }
+            playback.buffering = false
             if !dragging {
                 playback.position = position
+                if playback.duration > 0.0 && position >= playback.duration {
+                    playback.playing = false
+                    playback.active = false
+                    playback.ended = true
+                }
             }
         }
         .Finished { key } => {
@@ -266,6 +361,8 @@ pub fn VideoPlayback.apply_event(
                 playback.playing = false
                 playback.active = false
                 playback.position = playback.duration
+                playback.ended = true
+                playback.buffering = false
             }
         }
         .Failed { key, message: _message } => {
@@ -276,6 +373,8 @@ pub fn VideoPlayback.apply_event(
                 playback.playing = false
                 playback.active = false
                 playback.waiting = false
+                playback.ended = false
+                playback.buffering = false
             }
         }
     }
@@ -320,6 +419,9 @@ pub fn VideoPlayback.stop(mut playback: VideoPlayback) {
     playback.error = Option<str>.None
     playback.volume = 1.0
     playback.muted = false
+    playback.speed = 1.0
+    playback.ended = false
+    playback.buffering = false
 }
 
 /// Mueve la posicion del reproductor como seek_video cuando ya hay sesion.
@@ -331,11 +433,111 @@ pub fn VideoPlayback.seek_to(
 ) -> f32 {
     let duration = std.f32.max(playback.duration, fallback_duration)
     let target = clamp_seek(seconds, duration)
+    let was_ended = playback.ended
+    let at_end = duration > 0.0 && target >= duration
     playback.position = target
+    playback.ended = at_end
+    if at_end {
+        // Llegar al final con un seek termina la reproduccion, como Finished.
+        playback.playing = false
+        playback.active = false
+        playback.buffering = false
+    } else if was_ended {
+        // Volver atras desde el final reabre la sesion (queda en pausa; el
+        // boton de play reanuda con ToggleAction.Resume).
+        if playback.key.is_some() && playback.error.is_none() && !playback.waiting {
+            playback.active = true
+        }
+    }
     if dispatch_engine {
         playback.seek_generation += 1u64
+        if playback.active && playback.error.is_none() && !playback.ended {
+            playback.buffering = true
+        }
     }
     target
+}
+
+/// Alias de seek_to con despacho al motor (VideoPlayback.seek).
+pub fn VideoPlayback.seek(
+    mut playback: VideoPlayback,
+    seconds: f32,
+    fallback_duration: f32,
+) -> f32 {
+    playback.seek_to(seconds, fallback_duration, true)
+}
+
+/// Mueve el reproductor a una fraccion [0,1] de su duracion.
+pub fn VideoPlayback.seek_fraction(
+    mut playback: VideoPlayback,
+    fraction: f32,
+    fallback_duration: f32,
+) -> f32 {
+    let duration = std.f32.max(playback.duration, fallback_duration)
+    let target = fraction_to_seconds(fraction, duration)
+    playback.seek_to(target, fallback_duration, true)
+}
+
+/// Adelanta o retrocede delta_seconds (por ejemplo +-5 s) con clamp.
+pub fn VideoPlayback.step(
+    mut playback: VideoPlayback,
+    delta_seconds: f32,
+    fallback_duration: f32,
+) -> f32 {
+    playback.seek_to(playback.position + delta_seconds, fallback_duration, true)
+}
+
+/// Avanza el reloj del reproductor delta_ms respetando la velocidad. Al
+/// llegar a la duracion marca ended y suelta la sesion activa como Finished.
+pub fn VideoPlayback.tick(mut playback: VideoPlayback, delta_ms: i64) -> bool {
+    if !playback.active || !playback.playing || delta_ms <= 0i64 {
+        return false
+    }
+    let speed = clamp_video_speed(playback.speed)
+    let delta_s = delta_ms.to_f32() / 1000.0 * speed
+    let next = playback.position + delta_s
+    if playback.duration > 0.0 && next >= playback.duration {
+        playback.position = playback.duration
+        playback.playing = false
+        playback.active = false
+        playback.ended = true
+        playback.buffering = false
+        return true
+    }
+    playback.position = next
+    true
+}
+
+/// Cambia el volumen de la sesion; subir el volumen devuelve el sonido.
+pub fn VideoPlayback.set_volume(mut playback: VideoPlayback, volume: f32) {
+    playback.volume = clamp_volume(volume)
+    if playback.volume > 0.0 {
+        playback.muted = false
+    }
+}
+
+/// Silencia o devuelve el sonido sin perder el volumen elegido.
+pub fn VideoPlayback.toggle_mute(mut playback: VideoPlayback) {
+    let silent = playback.muted || playback.volume <= 0.0
+    playback.muted = !silent
+    if !playback.muted && playback.volume <= 0.0 {
+        playback.volume = MUTE_RESTORE_VOLUME
+    }
+}
+
+/// Fija la velocidad de reproduccion (0.5..2.5).
+pub fn VideoPlayback.set_speed(mut playback: VideoPlayback, speed: f32) {
+    playback.speed = clamp_video_speed(speed)
+}
+
+/// El reproductor llego al final y espera un restart.
+pub fn VideoPlayback.is_ended(playback: VideoPlayback) -> bool {
+    playback.ended
+}
+
+/// El reproductor esta esperando un cuadro nuevo.
+pub fn VideoPlayback.is_buffering(playback: VideoPlayback) -> bool {
+    playback.buffering
 }
 
 /// El intervalo del reloj del video: cada cuadro si corre, 100 ms en pausa.
@@ -436,7 +638,7 @@ pub fn VideoEngine.seek(mut engine: VideoEngine, seconds: f32, generation: u64) 
 }
 
 pub fn VideoEngine.set_speed(mut engine: VideoEngine, speed: f32) {
-    engine.commands.push(VideoCommand.Speed { value: std.f32.clamp(speed, 0.5, 2.5) })
+    engine.commands.push(VideoCommand.Speed { value: clamp_video_speed(speed) })
 }
 
 /// Los comandos encolados, en orden, y vacia la cola.
@@ -469,6 +671,574 @@ pub fn VideoEngine.try_recv(mut engine: VideoEngine) -> Option<VideoEvent> {
 /// Cuantos eventos esperan que la interfaz los recoja.
 pub fn VideoEngine.pending_events(engine: VideoEngine) -> u64 {
     engine.events.len()
+}
+
+// ---------------------------------------------------------------------------
+// Decodificacion real de video (ffmpeg, camino sincrono/pull)
+// ---------------------------------------------------------------------------
+
+/// Decodifica un cuadro real del video en la posicion dada, escalado a
+/// width x height, en el orden BGRA que pinta el atlas (VideoFrame).
+pub fn decode_frame(
+    path: str,
+    position_seconds: f32,
+    width: u32,
+    height: u32,
+) -> Option<VideoFrame> needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if path.is_empty() || width == 0u32 || height == 0u32 {
+        return Option<VideoFrame>.None
+    }
+    let seconds: f32 = if std.f32.is_finite(position_seconds) && position_seconds > 0.0 {
+        position_seconds
+    } else {
+        0.0
+    }
+    let position_ms: u64 = (seconds.to_f64() * 1000.0).round().to_u64()
+    match wf.media.video.seek_ms(path, position_ms, width, height) {
+        .Some(bytes) => Option.Some(VideoFrame {
+            width: width
+            height: height
+            bgra: bytes
+        }),
+        .None => Option<VideoFrame>.None,
+    }
+}
+
+/// Decodifica un cuadro del adjunto usando sus dimensiones escaladas
+/// (scaled_dimensions, ancho maximo MAX_WIDTH).
+pub fn decode_attachment_frame(
+    attachment: wf.protocol.AttachmentContent,
+    position_seconds: f32,
+) -> Option<VideoFrame> needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let size = scaled_dimensions(attachment.width, attachment.height)
+    decode_frame(
+        attachment.local_path.clone(),
+        position_seconds,
+        size.0,
+        size.1,
+    )
+}
+
+/// La duracion real del archivo en segundos (ffprobe / ffmpeg).
+pub fn probe_duration_seconds(path: str) -> Option<f32> needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if path.is_empty() {
+        return Option<f32>.None
+    }
+    match wf.media.video.probe_duration_ms(path) {
+        .Some(ms) => Option.Some(ms.to_f32() / 1000.0),
+        .None => Option<f32>.None,
+    }
+}
+
+/// Reproductor sincronico/pull de un archivo de video: mantiene el reloj, la
+/// velocidad, el volumen y decodifica cuadros reales con ffmpeg cuando se
+/// llama a tick o refresh_frame. El host sube el VideoFrame al atlas y lo
+/// publica en VideoPlayback (apply_to / tick_player).
+pub struct VideoPlayer {
+    pub key: Option<(str, str)>
+    pub path: str
+    pub width: u32
+    pub height: u32
+    pub duration: f32
+    pub position: f32
+    pub playing: bool
+    pub ended: bool
+    pub buffering: bool
+    pub error: Option<str>
+    pub speed: f32
+    pub volume: f32
+    pub muted: bool
+    pub frame: Option<VideoFrame>
+    pub frame_position_ms: u64
+    pub frame_stale: bool
+    pub generation: u64
+}
+
+pub fn VideoPlayer.new() -> VideoPlayer {
+    VideoPlayer {
+        key: Option<(str, str)>.None
+        path: ""
+        width: 0u32
+        height: 0u32
+        duration: 0.0
+        position: 0.0
+        playing: false
+        ended: false
+        buffering: false
+        error: Option<str>.None
+        speed: 1.0
+        volume: 1.0
+        muted: false
+        frame: Option<VideoFrame>.None
+        frame_position_ms: std.u64.MAX
+        frame_stale: true
+        generation: 0u64
+    }
+}
+
+/// Configura un VideoPlayer puro (sin tocar disco ni ffmpeg). Util para
+/// tests con cuadros inyectados o para hosts que ya sondearon la duracion.
+pub fn VideoPlayer.with_media(
+    key: Option<(str, str)>,
+    path: str,
+    width: u32,
+    height: u32,
+    duration: f32,
+    volume: f32,
+    muted: bool,
+) -> VideoPlayer {
+    let player = VideoPlayer.new()
+    player.key = key.clone()
+    player.path = path.clone()
+    player.width = width
+    player.height = height
+    player.duration = if std.f32.is_finite(duration) && duration > 0.0 { duration } else { 0.0 }
+    player.volume = clamp_volume(volume)
+    player.muted = muted
+    player
+}
+
+/// Abre un archivo sondeando la duracion real si el hint no la trae.
+pub fn VideoPlayer.open(
+    key: Option<(str, str)>,
+    path: str,
+    width: u32,
+    height: u32,
+    duration_hint: f32,
+    volume: f32,
+    muted: bool,
+) -> VideoPlayer needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let probed: f32 = match probe_duration_seconds(path.clone()) {
+        .Some(seconds) => seconds,
+        .None => 0.0,
+    }
+    let duration: f32 = std.f32.max(
+        if std.f32.is_finite(duration_hint) { duration_hint } else { 0.0 },
+        probed,
+    )
+    VideoPlayer.with_media(key, path, width, height, duration, volume, muted)
+}
+
+pub fn VideoPlayer.duration_or(player: VideoPlayer, fallback: f32) -> f32 {
+    if player.duration > 0.0 { player.duration } else { fallback }
+}
+
+pub fn VideoPlayer.progress(player: VideoPlayer) -> f32 {
+    if player.duration > 0.0 {
+        vclamp01(player.position / player.duration)
+    } else {
+        0.0
+    }
+}
+
+pub fn VideoPlayer.effective_volume(player: VideoPlayer) -> f32 {
+    if player.muted { 0.0 } else { clamp_volume(player.volume) }
+}
+
+/// Arranca o reanuda la reproduccion; si habia terminado vuelve al inicio.
+pub fn VideoPlayer.play(mut player: VideoPlayer) {
+    if player.ended {
+        player.position = 0.0
+        player.ended = false
+        player.frame_stale = true
+        player.generation += 1u64
+    }
+    player.playing = true
+    player.error = Option<str>.None
+    if player.frame_stale {
+        player.buffering = true
+    }
+}
+
+pub fn VideoPlayer.pause(mut player: VideoPlayer) {
+    player.playing = false
+}
+
+/// Alterna play/pausa y devuelve si quedo sonando.
+pub fn VideoPlayer.toggle(mut player: VideoPlayer) -> bool {
+    if player.playing {
+        player.pause()
+    } else {
+        player.play()
+    }
+    player.playing
+}
+
+pub fn VideoPlayer.stop(mut player: VideoPlayer) {
+    player.playing = false
+    player.position = 0.0
+    player.ended = false
+    player.buffering = false
+    player.error = Option<str>.None
+    player.frame = Option<VideoFrame>.None
+    player.frame_position_ms = std.u64.MAX
+    player.frame_stale = true
+    player.generation += 1u64
+}
+
+/// Mueve el reproductor a un segundo (clamp 0..duracion), invalida el cuadro
+/// actual y marca buffering hasta que refresh_frame decodifique el nuevo.
+pub fn VideoPlayer.seek(mut player: VideoPlayer, seconds: f32) -> f32 {
+    let target = clamp_seek(seconds, player.duration)
+    player.position = target
+    if player.duration > 0.0 && target >= player.duration {
+        player.ended = true
+        player.playing = false
+    } else {
+        player.ended = false
+    }
+    player.generation += 1u64
+    player.frame_stale = true
+    player.buffering = true
+    target
+}
+
+/// Mueve el reproductor a una fraccion [0,1] de su duracion.
+pub fn VideoPlayer.seek_fraction(mut player: VideoPlayer, fraction: f32) -> f32 {
+    let target = fraction_to_seconds(fraction, player.duration)
+    player.seek(target)
+}
+
+/// Adelanta o retrocede delta_seconds (por ejemplo +-5 s).
+pub fn VideoPlayer.step(mut player: VideoPlayer, delta_seconds: f32) -> f32 {
+    let target = player.position + delta_seconds
+    player.seek(target)
+}
+
+/// Fija la velocidad (0.5..2.5) y devuelve la aplicada.
+pub fn VideoPlayer.set_speed(mut player: VideoPlayer, speed: f32) -> f32 {
+    player.speed = clamp_video_speed(speed)
+    player.speed
+}
+
+/// Fija el volumen (0..1); subir el volumen saca el silencio.
+pub fn VideoPlayer.set_volume(mut player: VideoPlayer, volume: f32) {
+    player.volume = clamp_volume(volume)
+    if player.volume > 0.0 {
+        player.muted = false
+    }
+}
+
+/// Silencia o devuelve el sonido sin perder el volumen elegido.
+pub fn VideoPlayer.toggle_mute(mut player: VideoPlayer) {
+    let silent = player.muted || player.volume <= 0.0
+    player.muted = !silent
+    if !player.muted && player.volume <= 0.0 {
+        player.volume = MUTE_RESTORE_VOLUME
+    }
+}
+
+/// Avanza el reloj delta_ms respetando la velocidad. Devuelve si cambio algo.
+pub fn VideoPlayer.tick(mut player: VideoPlayer, delta_ms: i64) -> bool {
+    if !player.playing || delta_ms <= 0i64 {
+        return false
+    }
+    let speed = clamp_video_speed(player.speed)
+    let delta_s = delta_ms.to_f32() / 1000.0 * speed
+    let next = player.position + delta_s
+    if player.duration > 0.0 && next >= player.duration {
+        player.position = player.duration
+        player.playing = false
+        player.ended = true
+        player.buffering = false
+        return true
+    }
+    player.position = next
+    true
+}
+
+/// Decodifica el cuadro de la posicion actual si hace falta (primer cuadro,
+/// tras un seek o cuando cambio el tramo de FRAME_INTERVAL_MS). Devuelve si
+/// actualizo el cuadro.
+pub fn VideoPlayer.refresh_frame(mut player: VideoPlayer) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if player.path.is_empty() {
+        player.error = Option<str>.Some(
+            wf.i18n.Catalog.fallback().t("The video could not be played."),
+        )
+        player.buffering = false
+        return false
+    }
+    let mut_seconds = player.position
+    if player.duration > 0.0 && mut_seconds >= player.duration {
+        mut_seconds = std.f32.max(player.duration - 0.05, 0.0)
+    }
+    if mut_seconds < 0.0 || !std.f32.is_finite(mut_seconds) {
+        mut_seconds = 0.0
+    }
+    let raw_ms: u64 = (mut_seconds.to_f64() * 1000.0).round().to_u64()
+    let bucket: u64 = (raw_ms / FRAME_INTERVAL_MS) * FRAME_INTERVAL_MS
+    if !player.frame_stale && player.frame.is_some() && player.frame_position_ms == bucket {
+        return false
+    }
+    if !wf.platform.is_file(player.path.clone()) {
+        player.error = Option<str>.Some(
+            wf.i18n.Catalog.fallback().t("The video could not be played."),
+        )
+        player.buffering = false
+        return false
+    }
+    let width = if player.width == 0u32 { 64u32 } else { player.width }
+    let height = if player.height == 0u32 { 64u32 } else { player.height }
+    match decode_frame(player.path.clone(), bucket.to_f32() / 1000.0, width, height) {
+        .Some(frame) => {
+            player.frame = Option<VideoFrame>.Some(frame)
+            player.frame_position_ms = bucket
+            player.frame_stale = false
+            player.error = Option<str>.None
+            player.buffering = false
+            true
+        }
+        .None => {
+            player.error = Option<str>.Some(
+                wf.i18n.Catalog.fallback().t("The video could not be played."),
+            )
+            player.buffering = false
+            false
+        }
+    }
+}
+
+/// Copia el estado del VideoPlayer al VideoPlayback visible (misma clave).
+/// Si image es el ImageId que el atlas dio al ultimo VideoFrame, actualiza
+/// tambien playback.frame.
+pub fn VideoPlayer.apply_to(
+    mut player: VideoPlayer,
+    mut playback: VideoPlayback,
+    image: ui.ImageId,
+    dragging: bool,
+) {
+    let same_key = match playback.key.clone() {
+        .Some(key) => match player.key.clone() {
+            .Some(pk) => pk.0 == key.0 && pk.1 == key.1,
+            .None => true,
+        },
+        .None => false,
+    }
+    if !same_key {
+        return
+    }
+    if !player.path.is_empty() {
+        playback.path = player.path.clone()
+    }
+    if player.duration > playback.duration {
+        playback.duration = player.duration
+    }
+    if !dragging {
+        playback.position = player.position
+    }
+    let active = !player.ended && player.error.is_none() && !player.path.is_empty()
+    playback.active = active
+    playback.playing = player.playing && active
+    playback.ended = player.ended
+    playback.buffering = player.buffering
+    playback.error = player.error.clone()
+    playback.speed = player.speed
+    playback.volume = player.volume
+    playback.muted = player.muted
+    if player.generation > playback.seek_generation {
+        playback.seek_generation = player.generation
+    }
+    match player.frame.clone() {
+        .Some(frame) => match render_image(frame) {
+            .Some(_rendered) => playback.frame = Option<ui.ImageId>.Some(image),
+            .None => (),
+        },
+        .None => (),
+    }
+}
+
+/// Un tick completo del camino pull: avanza el reloj, decodifica el cuadro si
+/// cambio el tramo y lo vuelca en el VideoPlayback.
+pub fn tick_video_player(
+    mut player: VideoPlayer,
+    mut playback: VideoPlayback,
+    delta_ms: i64,
+    image: ui.ImageId,
+    dragging: bool,
+) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let ticked = player.tick(delta_ms)
+    let refreshed = player.refresh_frame()
+    player.apply_to(mut playback, image, dragging)
+    ticked || refreshed
+}
+
+// ---------------------------------------------------------------------------
+// Audio del video (ffmpeg -> WAV PCM -> WinMM PlaySound)
+// ---------------------------------------------------------------------------
+
+/// Filtro atempo de ffmpeg para la velocidad (cadena de 0.5..2.0 si hace falta).
+pub fn video_audio_filter(speed: f32) -> str {
+    let s = clamp_video_speed(speed)
+    if std.f32.abs(s - 1.0) < 0.001 {
+        return ""
+    }
+    if s <= 2.0 {
+        return "atempo=${format_trim_seconds(s.to_f64())}"
+    }
+    let rest = s / 2.0
+    "atempo=2.000,atempo=${format_trim_seconds(rest.to_f64())}"
+}
+
+/// Argumentos de ffmpeg para extraer el audio de un video desde un segundo a
+/// un WAV PCM mono 44.1 kHz (con atempo si la velocidad no es 1x).
+pub fn video_audio_wav_args(
+    source: str,
+    output: str,
+    from_seconds: f32,
+    speed: f32,
+) -> Vec<str> {
+    let start: f64 = if std.f32.is_finite(from_seconds) && from_seconds > 0.0 {
+        from_seconds.to_f64()
+    } else {
+        0.0
+    }
+    let args: Vec<str> = []
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-y")
+    args.push("-ss")
+    args.push(format_trim_seconds(start))
+    args.push("-i")
+    args.push(source.clone())
+    args.push("-vn")
+    args.push("-ac")
+    args.push("1")
+    args.push("-ar")
+    args.push("44100")
+    let filter = video_audio_filter(speed)
+    if !filter.is_empty() {
+        args.push("-filter:a")
+        args.push(filter)
+    }
+    args.push("-c:a")
+    args.push("pcm_s16le")
+    args.push(output.clone())
+    args
+}
+
+/// Extrae el audio del video a cache_dir/video-audio.wav y devuelve la ruta.
+pub fn extract_video_audio(
+    path: str,
+    from_seconds: f32,
+    speed: f32,
+    cache_dir: str,
+) -> Option<str> needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if path.is_empty() {
+        return Option<str>.None
+    }
+    if !wf.media.audio.ensure_dir(cache_dir.clone()) {
+        return Option<str>.None
+    }
+    let tool = match wf.media.ffmpeg.ffmpeg() {
+        .Some(value) => value,
+        .None => return Option<str>.None,
+    }
+    let output = wf.platform.path_join(cache_dir, "video-audio.wav")
+    let args = video_audio_wav_args(path, output.clone(), from_seconds, speed)
+    match wf.media.ffmpeg.run_args(tool, args, 30_000u64) {
+        .Some(out) => {
+            if out.code == 0i32 && !out.timed_out && wf.platform.is_file(output.clone()) {
+                Option.Some(output)
+            } else {
+                Option<str>.None
+            }
+        }
+        .None => Option<str>.None,
+    }
+}
+
+/// Igual que play_video_audio pero con cache_dir explicito (tests y
+/// llamadores que quieran aislar el WAV extraido).
+pub fn play_video_audio_in(
+    path: str,
+    from_seconds: f32,
+    speed: f32,
+    volume: f32,
+    muted: bool,
+    cache_dir: str,
+) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    if muted || clamp_volume(volume) <= 0.0 {
+        let _ = wf.media.audio.stop()
+        return false
+    }
+    match extract_video_audio(path, from_seconds, speed, cache_dir) {
+        .Some(wav) => wf.media.audio.play_wav_async(wav),
+        .None => false,
+    }
+}
+
+/// Reproduce el audio del video desde from_seconds a la velocidad dada.
+/// Silenciado o volumen cero no arranca (y corta lo que estuviera sonando).
+/// Limitacion: WinMM PlaySound no tiene volumen por flujo; solo mute.
+pub fn play_video_audio(
+    path: str,
+    from_seconds: f32,
+    speed: f32,
+    volume: f32,
+    muted: bool,
+) -> bool needs {
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Fs,
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let cache = wf.platform.path_join(wf.platform.data_dir(), "playback-cache")
+    play_video_audio_in(path, from_seconds, speed, volume, muted, cache)
+}
+
+/// Corta el sonido que haya lanzado el reproductor de video.
+pub fn stop_video_audio() -> bool needs { wf.platform.WinPlatform } {
+    wf.media.audio.stop()
 }
 
 // ---------------------------------------------------------------------------
@@ -654,6 +1424,80 @@ pub fn render_video_seek_bar<Msg>(
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
+        v.row("track", ui.Box {
+            w: .Fixed { pt: track_w }
+            h: .Fixed { pt: track_h }
+            align: .Center
+            style: track_st
+        }, { mut v =>
+            if fill_w > 0.0 {
+                v.rect("fill", ui.Box {
+                    w: .Fixed { pt: fill_w }
+                    h: .Fixed { pt: track_h }
+                    style: fill_st
+                })
+            }
+            if rest_w > 0.0 {
+                v.rect("rest", ui.Box {
+                    w: .Fixed { pt: rest_w }
+                    h: .Fixed { pt: track_h }
+                    style: rest_st
+                })
+            }
+        })
+    })
+}
+
+/// Barra de progreso con seek por fraccion real: click o arrastre sobre la
+/// barra emiten la fraccion [0,1] del puntero (ui.View.on_drag). El margen
+/// del pulgar se descuenta del ancho util para que los extremos sean 0 y 1.
+pub fn render_video_seek_bar_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    available_width: f32,
+    progress: f32,
+    dragging: bool,
+    scale: f32,
+    track_color: ui.Color,
+    fill_color: ui.Color,
+    large: bool,
+    on_seek_fraction: |f32| -> Msg,
+) {
+    let thumb_size = if large { 13.0 } else { 10.0 } * scale
+    let track_h = if dragging {
+        if large { 6.0 } else { 5.0 } * scale
+    } else if large {
+        4.0 * scale
+    } else {
+        3.5 * scale
+    }
+    let hit_h = if large { 20.0 } else { 16.0 } * scale
+    let track_w = if available_width > thumb_size { available_width - thumb_size } else { 1.0 }
+    let inset = thumb_size * 0.5
+    let p = vclamp01(progress)
+    let fill_w = track_w * p
+    let rest_w = track_w - fill_w
+    let bar_st = v.style(ui.Style {
+        pad: ui.Insets.xy(inset, 0.0)
+    })
+    let track_st = v.style(ui.Style { bg: .Some(track_color), radius: 999.0 })
+    let fill_st = v.style(ui.Style { bg: .Some(fill_color), radius: 999.0 })
+    let rest_st = v.style(ui.Style { bg: .Some(track_color), radius: 999.0 })
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Fixed { pt: hit_h }
+        align: .Center
+        style: bar_st
+    }, { mut v =>
+        v.on_drag({ ev =>
+            let local_x = ev.x - ev.rect.x
+            let fraction = seek_bar_fraction_with_inset(local_x, ev.rect.w, inset)
+            match ev.kind {
+                .Start => Option.Some(on_seek_fraction(fraction)),
+                .Move => Option.Some(on_seek_fraction(fraction)),
+                _ => Option<Msg>.None,
+            }
+        })
         v.row("track", ui.Box {
             w: .Fixed { pt: track_w }
             h: .Fixed { pt: track_h }
@@ -1417,6 +2261,676 @@ pub fn render_video_viewer<Msg>(
                             v.row("spacer", ui.Box { w: .Fill, h: .Hug }, { mut _v => () })
                             v.text("clock", "$pos_text / $dur_text", clock_st)
                             if waiting {
+                                v.text("wait", wait_text.clone(), clock_st)
+                            }
+                        })
+                    })
+                })
+            })
+        })
+        match error {
+            .Some(message) => {
+                if !message.is_empty() {
+                    let err_row_st = v.style(ui.Style {
+                        pad: ui.Insets {
+                            left: 20.0 * scale
+                            top: 0.0
+                            right: 20.0 * scale
+                            bottom: 12.0 * scale
+                        }
+                    })
+                    v.row("errorrow", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        style: err_row_st
+                    }, { mut v =>
+                        v.text("error", message.clone(), error_st)
+                    })
+                }
+            }
+            .None => (),
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Variantes con seek por fraccion real (callback |f32| -> Msg)
+// ---------------------------------------------------------------------------
+
+/// Igual que render_video_player pero la barra emite la fraccion real del
+/// puntero en lugar de un Msg fijo. Las variantes historicas sin fraccion se
+/// conservan para los llamadores existentes.
+pub fn render_video_player_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    playback: Option<VideoPlayback>,
+    downloading: bool,
+    dragging: bool,
+    move on_play: Option<Msg>,
+    move on_save: Option<Msg>,
+    move on_expand: Option<Msg>,
+    on_seek_fraction: |f32| -> Msg,
+    move on_mute: Option<Msg>,
+) {
+    let size = wf.app.attachments.video_box_size(attachment.width, attachment.height, scale)
+    render_video_player_size_fraction(
+        mut v,
+        key,
+        attachment,
+        pal,
+        scale,
+        catalog,
+        playback,
+        downloading,
+        dragging,
+        size.0,
+        size.1,
+        false,
+        on_play,
+        on_save,
+        on_expand,
+        on_seek_fraction,
+        on_mute,
+    )
+}
+
+/// Igual que render_status_video pero con seek por fraccion real.
+pub fn render_status_video_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    playback: Option<VideoPlayback>,
+    downloading: bool,
+    dragging: bool,
+    max_width: f32,
+    max_height: f32,
+    move on_play: Option<Msg>,
+    move on_save: Option<Msg>,
+    move on_expand: Option<Msg>,
+    on_seek_fraction: |f32| -> Msg,
+    move on_mute: Option<Msg>,
+) {
+    let controls = (wf.app.attachments.VIDEO_META_HEIGHT + wf.app.attachments.VIDEO_META_GAP) * scale + 2.0
+    let frame_height = std.f32.max(max_height - controls, 80.0 * scale)
+    let size = wf.app.attachments.status_box_size(
+        attachment.width,
+        attachment.height,
+        scale,
+        max_width,
+        frame_height,
+    )
+    render_video_player_size_fraction(
+        mut v,
+        key,
+        attachment,
+        pal,
+        scale,
+        catalog,
+        playback,
+        downloading,
+        dragging,
+        size.0,
+        size.1,
+        true,
+        on_play,
+        on_save,
+        on_expand,
+        on_seek_fraction,
+        on_mute,
+    )
+}
+
+priv fn render_video_player_size_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    playback: Option<VideoPlayback>,
+    downloading: bool,
+    dragging: bool,
+    width: f32,
+    height: f32,
+    on_dark: bool,
+    move on_play: Option<Msg>,
+    move on_save: Option<Msg>,
+    move on_expand: Option<Msg>,
+    on_seek_fraction: |f32| -> Msg,
+    move on_mute: Option<Msg>,
+) {
+    let has_playback = false
+    let playing = false
+    let waiting = false
+    let buffering = false
+    let position = 0.0
+    let duration = attachment.duration_seconds.to_f32()
+    let frame: Option<ui.ImageId> = Option<ui.ImageId>.None
+    let error: Option<str> = Option<str>.None
+    let volume = 1.0
+    let muted = false
+    match playback {
+        .Some(pb) => {
+            has_playback = true
+            playing = pb.is_running()
+            waiting = pb.waiting
+            buffering = pb.buffering
+            position = pb.position
+            if pb.duration > 0.0 {
+                duration = pb.duration
+            }
+            frame = pb.frame
+            volume = pb.volume
+            muted = pb.muted
+            error = pb.error.clone()
+        }
+        .None => (),
+    }
+    let is_downloading = waiting || downloading
+    let progress = if duration > 0.0 { vclamp01(position / duration) } else { 0.0 }
+    let has_frame = match frame {
+        .Some(id) => !id.is_none(),
+        .None => false,
+    }
+    let frame_id = match frame {
+        .Some(id) => id,
+        .None => ui.ImageId.none(),
+    }
+    let title = if is_downloading {
+        catalog.t("Downloading the video")
+    } else {
+        wf.app.attachments.attachment_name(attachment.clone(), catalog.clone())
+    }
+    let muted_color = if on_dark { vwhite().with_alpha(0.70) } else { pal.fg_muted }
+    let accent = if on_dark { vwhite() } else { pal.accent }
+    let hovered = if on_dark { vwhite().with_alpha(0.13) } else { pal.bg_hover }
+    let danger = if on_dark { vhex(0xff8a8au32, 1.0) } else { pal.danger }
+    let title_color = if on_dark { vwhite() } else { pal.fg }
+
+    let outer_st = v.style(ui.Style {})
+    let frame_st = v.style(ui.Style {
+        bg: .Some(vhex(0x0f0f0fu32, 1.0))
+        radius: 6.0 * scale
+        clip_children: true
+    })
+    let circle_st = v.style(ui.Style {
+        bg: .Some(vhex(0x000000u32, 0.65))
+        radius: 999.0
+    })
+    let meta_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: 0.0
+            top: wf.app.attachments.VIDEO_META_GAP * scale
+            right: 0.0
+            bottom: 0.0
+        }
+    })
+    let title_st = v.style(wf.app.theme.semi_style(wf.app.attachments.NAME_SIZE * scale, title_color))
+    let details_st = v.style(wf.app.theme.text_style(wf.app.attachments.DETAILS_SIZE * scale, muted_color))
+    let icon_btn_st = v.style(ui.Style {
+        hover_bg: .Some(hovered)
+        pressed_bg: .Some(hovered)
+        radius: 6.0 * scale
+        pad: ui.Insets.all(4.0 * scale)
+    })
+    let seek_row_st = v.style(ui.Style {
+        bg: .Some(vhex(0x000000u32, 0.4))
+        pad: ui.Insets {
+            left: 6.0 * scale
+            top: 4.0 * scale
+            right: 6.0 * scale
+            bottom: 4.0 * scale
+        }
+    })
+    let seek_track = vwhite().with_alpha(0.27)
+    let pos_text = wf.app.attachments.format_clock(position)
+    let dur_text = wf.app.attachments.format_clock(duration)
+    let shown_title = wf.app.uix.ellipsize_chars(title.clone(), 30u64)
+    let _ = buffering
+
+    v.col(key, ui.Box { w: .Fixed { pt: width }, h: .Hug, style: outer_st }, { mut v =>
+        v.stack("frame", ui.Box {
+            w: .Fixed { pt: width }
+            h: .Fixed { pt: height }
+            style: frame_st
+        }, { mut v =>
+            match on_play {
+                .Some(msg) => v.on_click(move msg),
+                .None => (),
+            }
+            if has_frame {
+                v.image("img", ui.Size { w: width, h: height }, frame_id)
+            } else {
+                v.row("empty", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                }, { mut v =>
+                    wf.app.uix.icon_view(mut v, "ic", 38.0 * scale, .Video, muted_color, 1.7)
+                })
+            }
+            v.row("playwrap", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .Center
+            }, { mut v =>
+                v.row("circle", ui.Box {
+                    w: .Fixed { pt: 54.0 * scale }
+                    h: .Fixed { pt: 54.0 * scale }
+                    align: .Center
+                    justify: .Center
+                    style: circle_st
+                }, { mut v =>
+                    let glyph: wf.app.icons.Icon = if playing { .Pause } else { .Play }
+                    wf.app.uix.icon_view(mut v, "ic", 24.0 * scale, glyph, vwhite(), 1.7)
+                })
+            })
+            v.col("bottom", ui.Box {
+                w: .Fill
+                h: .Fill
+                justify: .End
+            }, { mut v =>
+                v.row("seekrow", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    align: .Center
+                    style: seek_row_st
+                }, { mut v =>
+                    render_video_seek_bar_fraction(
+                        mut v,
+                        "seek",
+                        std.f32.max(width - 12.0 * scale, 1.0),
+                        progress,
+                        dragging,
+                        scale,
+                        seek_track,
+                        accent,
+                        false,
+                        on_seek_fraction,
+                    )
+                })
+            })
+        })
+        if has_playback {
+            render_video_volume(
+                mut v,
+                "volume",
+                scale,
+                volume,
+                muted,
+                width,
+                muted_color,
+                accent,
+                hovered,
+                on_mute,
+            )
+        }
+        v.row("meta", ui.Box {
+            w: .Fixed { pt: width }
+            h: .Fixed { pt: (wf.app.attachments.VIDEO_META_HEIGHT + wf.app.attachments.VIDEO_META_GAP) * scale }
+            align: .Center
+            gap: wf.app.attachments.CARD_GAP * scale
+            style: meta_st
+        }, { mut v =>
+            v.col("info", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, { mut v =>
+                v.text("name", shown_title.clone(), title_st)
+                v.text("time", "$pos_text / $dur_text", details_st)
+            })
+            if !attachment.local_path.is_empty() || attachment.downloadable {
+                v.row("save", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    justify: .Center
+                    style: icon_btn_st
+                }, { mut v =>
+                    match on_save {
+                        .Some(msg) => v.on_click(move msg),
+                        .None => (),
+                    }
+                    wf.app.uix.icon_view(
+                        mut v,
+                        "ic",
+                        wf.app.attachments.DOWNLOAD_SIZE * scale,
+                        .Download,
+                        muted_color,
+                        1.7,
+                    )
+                })
+            }
+            v.row("expand", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                justify: .Center
+                style: icon_btn_st
+            }, { mut v =>
+                match on_expand {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                wf.app.uix.icon_view(
+                    mut v,
+                    "ic",
+                    wf.app.attachments.DOWNLOAD_SIZE * scale,
+                    .ChevronRight,
+                    muted_color,
+                    1.7,
+                )
+            })
+        })
+        match error {
+            .Some(message) => {
+                if !message.is_empty() {
+                    let err_st = v.style(wf.app.theme.text_style(wf.app.attachments.ERROR_SIZE * scale, danger))
+                    v.text("error", message.clone(), err_st)
+                }
+            }
+            .None => (),
+        }
+    })
+}
+
+/// Igual que render_video_viewer pero la barra de seek emite la fraccion real
+/// del puntero. Es la que usa el overlay host para el visor fullscreen.
+pub fn render_video_viewer_fraction<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    playback: VideoPlayback,
+    viewport_w: f32,
+    viewport_h: f32,
+    dragging: bool,
+    move on_close: Option<Msg>,
+    move on_toggle: Option<Msg>,
+    move on_toggle_small: Option<Msg>,
+    on_seek_fraction: |f32| -> Msg,
+    move on_back5: Option<Msg>,
+    move on_forward5: Option<Msg>,
+    move on_mute: Option<Msg>,
+) {
+    if playback.key is .None {
+        return
+    }
+    let max_width = std.f32.max(viewport_w - 120.0 * scale, 320.0)
+    let max_height = std.f32.max(viewport_h - 140.0 * scale, 180.0)
+    let size = wf.app.attachments.viewer_box_size(
+        attachment.width,
+        attachment.height,
+        max_width,
+        max_height,
+    )
+    let width = size.0
+    let height = size.1
+    let playing = playback.is_running()
+    let waiting = playback.waiting
+    let silent = playback.muted || playback.volume <= 0.0
+    let level = if silent { 0.0 } else { vclamp01(playback.volume) }
+    let position = playback.position
+    let duration = std.f32.max(
+        std.f32.max(playback.duration, 0.0),
+        attachment.duration_seconds.to_f32(),
+    )
+    let progress = if duration > 0.0 { vclamp01(position / duration) } else { 0.0 }
+    let title_raw = if attachment.file_name.trim().is_empty() {
+        catalog.t("Video")
+    } else {
+        attachment.file_name.clone()
+    }
+    let title = wf.app.uix.ellipsize_chars(title_raw.clone(), 64u64)
+    let has_frame = match playback.frame {
+        .Some(id) => !id.is_none(),
+        .None => false,
+    }
+    let frame_id = match playback.frame {
+        .Some(id) => id,
+        .None => ui.ImageId.none(),
+    }
+    let error = playback.error.clone()
+    let pos_text = wf.app.attachments.format_clock(position)
+    let dur_text = wf.app.attachments.format_clock(duration)
+    let wait_text = catalog.t("Downloading the video")
+    let white = vwhite()
+    let soft = white.with_alpha(0.8)
+    let hover = white.with_alpha(0.10)
+    let pad_st = v.style(ui.Style { radius: 6.0 * scale })
+
+    let root_st = v.style(ui.Style { bg: .Some(vhex(0x0b0f10u32, 1.0)) })
+    let header_st = v.style(ui.Style {
+        pad: ui.Insets.xy(20.0 * scale, 0.0)
+    })
+    let title_st = v.style(wf.app.theme.semi_style(14.0 * scale, white))
+    let close_st = v.style(ui.Style {
+        hover_bg: .Some(vhex(0xffffffu32, 0.10))
+        pressed_bg: .Some(vhex(0xffffffu32, 0.10))
+        radius: 6.0 * scale
+        pad: ui.Insets.all(6.0 * scale)
+    })
+    let body_st = v.style(ui.Style {
+        pad: ui.Insets.xy(24.0 * scale, 0.0)
+    })
+    let frame_st = v.style(ui.Style {
+        bg: .Some(vhex(0x000000u32, 1.0))
+        radius: 10.0 * scale
+        clip_children: true
+    })
+    let circle_st = v.style(ui.Style {
+        bg: .Some(vhex(0x000000u32, 0.6))
+        radius: 999.0
+    })
+    let controls_st = v.style(ui.Style {
+        bg: .Some(vhex(0x000000u32, 0.67))
+        pad: ui.Insets {
+            left: 14.0 * scale
+            top: 8.0 * scale
+            right: 14.0 * scale
+            bottom: 10.0 * scale
+        }
+    })
+    let small_btn_st = v.style(ui.Style {
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.all(4.0 * scale)
+    })
+    let step_btn_st = v.style(ui.Style {
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(6.0 * scale, 3.0 * scale)
+    })
+    let step_st = v.style(wf.app.theme.text_style(12.0 * scale, white))
+    let clock_st = v.style(wf.app.theme.text_style(12.0 * scale, soft))
+    let error_st = v.style(wf.app.theme.text_style(13.0 * scale, vhex(0xff8a8au32, 1.0)))
+    let _ = pad_st
+
+    v.col(key, ui.Box {
+        w: .Fill
+        h: .Fill
+        style: root_st
+    }, { mut v =>
+        v.row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 64.0 * scale }
+            align: .Center
+            justify: .SpaceBetween
+            gap: 16.0 * scale
+            style: header_st
+        }, { mut v =>
+            v.text("title", title.clone(), title_st)
+            v.row("close", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                justify: .Center
+                style: close_st
+            }, { mut v =>
+                match on_close {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                wf.app.uix.icon_view(mut v, "ic", 20.0 * scale, .Close, white, 1.7)
+            })
+        })
+        v.row("body", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+            style: body_st
+        }, { mut v =>
+            v.stack("frame", ui.Box {
+                w: .Fixed { pt: width }
+                h: .Fixed { pt: height }
+                style: frame_st
+            }, { mut v =>
+                match on_toggle {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                if has_frame {
+                    v.image("img", ui.Size { w: width, h: height }, frame_id)
+                } else {
+                    v.row("empty", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        align: .Center
+                        justify: .Center
+                    }, { mut v =>
+                        wf.app.uix.icon_view(
+                            mut v,
+                            "ic",
+                            56.0 * scale,
+                            .Video,
+                            white.with_alpha(0.35),
+                            1.7,
+                        )
+                    })
+                }
+                v.row("playwrap", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Center
+                    justify: .Center
+                }, { mut v =>
+                    v.row("circle", ui.Box {
+                        w: .Fixed { pt: 68.0 * scale }
+                        h: .Fixed { pt: 68.0 * scale }
+                        align: .Center
+                        justify: .Center
+                        style: circle_st
+                    }, { mut v =>
+                        let glyph: wf.app.icons.Icon = if playing { .Pause } else { .Play }
+                        wf.app.uix.icon_view(mut v, "ic", 32.0 * scale, glyph, white, 1.7)
+                    })
+                })
+                v.col("bottom", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    justify: .End
+                }, { mut v =>
+                    v.col("controls", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        gap: 6.0 * scale
+                        style: controls_st
+                    }, { mut v =>
+                        render_video_seek_bar_fraction(
+                            mut v,
+                            "seek",
+                            std.f32.max(width - 28.0 * scale, 1.0),
+                            progress,
+                            dragging,
+                            scale,
+                            vhex(0xffffffu32, 0.22),
+                            vhex(0x25d366u32, 1.0),
+                            true,
+                            on_seek_fraction,
+                        )
+                        v.row("row", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            align: .Center
+                            gap: 6.0 * scale
+                        }, { mut v =>
+                            v.row("toggle", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                align: .Center
+                                justify: .Center
+                                style: small_btn_st
+                            }, { mut v =>
+                                match on_toggle_small {
+                                    .Some(msg) => v.on_click(move msg),
+                                    .None => (),
+                                }
+                                let glyph: wf.app.icons.Icon = if playing { .Pause } else { .Play }
+                                wf.app.uix.icon_view(mut v, "ic", 16.0 * scale, glyph, white, 1.7)
+                            })
+                            v.row("back5", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                align: .Center
+                                justify: .Center
+                                style: step_btn_st
+                            }, { mut v =>
+                                match on_back5 {
+                                    .Some(msg) => v.on_click(move msg),
+                                    .None => (),
+                                }
+                                v.text("t", "-5s", step_st)
+                            })
+                            v.row("fwd5", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                align: .Center
+                                justify: .Center
+                                style: step_btn_st
+                            }, { mut v =>
+                                match on_forward5 {
+                                    .Some(msg) => v.on_click(move msg),
+                                    .None => (),
+                                }
+                                v.text("t", "+5s", step_st)
+                            })
+                            v.row("mute", ui.Box {
+                                w: .Hug
+                                h: .Hug
+                                align: .Center
+                                justify: .Center
+                                style: small_btn_st
+                            }, { mut v =>
+                                match on_mute {
+                                    .Some(msg) => v.on_click(move msg),
+                                    .None => (),
+                                }
+                                let glyph: wf.app.icons.Icon = if silent { .Mute } else { .Volume }
+                                wf.app.uix.icon_view(mut v, "ic", 18.0 * scale, glyph, white, 1.7)
+                            })
+                            render_volume_bar(
+                                mut v,
+                                "vol",
+                                108.0 * scale,
+                                level,
+                                vwhite().with_alpha(0.25),
+                                vhex(0x25d366u32, 1.0),
+                                scale,
+                            )
+                            v.row("spacer", ui.Box { w: .Fill, h: .Hug }, { mut _v => () })
+                            v.text("clock", "$pos_text / $dur_text", clock_st)
+                            if waiting || (playback.buffering && !has_frame) {
                                 v.text("wait", wait_text.clone(), clock_st)
                             }
                         })

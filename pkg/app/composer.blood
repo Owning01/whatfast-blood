@@ -230,7 +230,7 @@ pub fn RecordingState.elapsed_ms(state: RecordingState, now_ms: i64) -> i64 {
     let elapsed = std.i64.saturating_sub(raw, state.paused_total_ms)
     let after_pause = match state.paused_at_ms {
         .Some(paused_at) => {
-            let paused_for = std.i64.saturating_sub(now_ms.clone(), paused_at)
+            let paused_for = std.i64.saturating_sub(now_ms, paused_at)
             std.i64.saturating_sub(elapsed, paused_for)
         },
         .None => elapsed,
@@ -416,6 +416,9 @@ pub struct ComposerState {
     pub poll_composer_open: bool = false
 
     // Escritura, pantalla y notas de voz.
+    /// Palabras que el corrector marco en el borrador actual (W3-S2
+    /// spellcheck.misspelled_words; en Windows el oraculo devuelve vacio).
+    pub spellcheck_missed: Vec<str> = []
     pub typing_signal: Option<str> = Option<str>.None
     pub enter_to_send: bool = true
     pub status_viewer_open: bool = false
@@ -611,7 +614,7 @@ pub fn new_client_id(mut state: ComposerState) -> str {
 pub fn find_message(store: wf.model.Store, message_id: str) -> Option<wf.protocol.Message> {
     let keys = store.messages_by_chat.keys()
     for i in 0..keys.len() {
-        match store.message_by_id(keys[i].clone(), message_id.clone()) {
+        match store.message_by_id(keys[i], message_id) {
             .Some(message) => return Option<wf.protocol.Message>.Some(message),
             .None => (),
         }
@@ -663,12 +666,12 @@ pub fn update_active_draft_text(mut state: ComposerState, text: str) {
         .Some(id) => id,
         .None => return,
     }
-    let draft = get_draft(state, chat_id.clone())
+    let draft = get_draft(state, chat_id)
     draft.text = text.clone()
     if draft.is_empty() {
-        let _ = state.chat_drafts.remove(chat_id.clone())
+        let _ = state.chat_drafts.remove(chat_id)
     } else {
-        state.chat_drafts.insert(chat_id.clone(), draft)
+        state.chat_drafts.insert(chat_id, draft)
     }
     state.drafts_dirty = true
 }
@@ -679,12 +682,12 @@ pub fn update_active_draft_reply(mut state: ComposerState, reply_to_message_id: 
         .Some(id) => id,
         .None => return,
     }
-    let draft = get_draft(state, chat_id.clone())
+    let draft = get_draft(state, chat_id)
     draft.reply_to_message_id = reply_to_message_id.clone()
     if draft.is_empty() {
-        let _ = state.chat_drafts.remove(chat_id.clone())
+        let _ = state.chat_drafts.remove(chat_id)
     } else {
-        state.chat_drafts.insert(chat_id.clone(), draft)
+        state.chat_drafts.insert(chat_id, draft)
     }
     state.drafts_dirty = true
 }
@@ -734,7 +737,7 @@ pub fn save_drafts_now(mut state: ComposerState, now_ms: i64) -> Vec<ComposerAct
 
 /// Pone un borrador fallido de vuelta si el campo del borrador esta libre.
 pub fn restore_draft(mut state: ComposerState, chat_id: str, failed_draft: ChatDraft) -> bool {
-    let can_restore = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let can_restore = match state.chat_drafts.lookup_str(chat_id) {
         .Some(existing) => existing.is_empty(),
         .None => true,
     }
@@ -841,7 +844,7 @@ pub fn apply_link_draft(mut state: ComposerState, chat_id: str, text: str) -> bo
     if text.is_empty() {
         return false
     }
-    let draft = get_draft(state, chat_id.clone())
+    let draft = get_draft(state, chat_id)
     if draft.text.is_empty() {
         draft.text = text.clone()
         state.drafts_dirty = true
@@ -877,12 +880,12 @@ priv fn strip_leading_plus(value: str) -> str {
 
 /// Pide el directorio de participantes del grupo si falta y hay conexion.
 pub fn ensure_mention_directory(mut state: ComposerState, chat_id: str) -> Vec<ComposerAction> {
-    let has_directory = match state.mention_directories.lookup_str(chat_id.clone()) {
+    let has_directory = match state.mention_directories.lookup_str(chat_id) {
         .Some(_) => true,
         .None => false,
     }
     if has_directory
-        || state.mention_directory_pending.contains(chat_id.clone())
+        || state.mention_directory_pending.contains(chat_id)
         || !store_connected(state.store) {
         return []
     }
@@ -902,7 +905,7 @@ pub fn refresh_mention_picker(mut state: ComposerState) -> Vec<ComposerAction> {
             return []
         },
     }
-    let chat = match state.store.chat_by_id(chat_id.clone()) {
+    let chat = match state.store.chat_by_id(chat_id) {
         .Some(value) => value,
         .None => {
             state.mention_picker = Option<MentionPicker>.None
@@ -920,7 +923,7 @@ pub fn refresh_mention_picker(mut state: ComposerState) -> Vec<ComposerAction> {
     let text = state.text.clone()
     let text_len = text.len()
     let cursor = if state.cursor < text_len { state.cursor } else { text_len }
-    let token_start = match wf.app.text.mention_token_start(text.clone(), cursor) {
+    let token_start = match wf.app.text.mention_token_start(text, cursor) {
         .Some(value) => value,
         .None => {
             state.mention_picker = Option<MentionPicker>.None
@@ -962,12 +965,12 @@ pub fn mention_matches(state: ComposerState) -> Vec<wf.protocol.ChatParticipant>
         .Some(value) => value,
         .None => return [],
     }
-    let participants = match state.mention_directories.lookup_str(picker.chat_id.clone()) {
+    let participants = match state.mention_directories.lookup_str(picker.chat_id) {
         .Some(value) => value.clone(),
         .None => return [],
     }
-    let query = std.text.lower(picker.query.clone())
-    let digits = strip_leading_plus(query.clone())
+    let query = std.text.lower(picker.query)
+    let digits = strip_leading_plus(query)
     let out: Vec<wf.protocol.ChatParticipant> = []
     for i in 0..participants.len() {
         if out.len() >= MAX_MENTION_ROWS {
@@ -977,9 +980,9 @@ pub fn mention_matches(state: ComposerState) -> Vec<wf.protocol.ChatParticipant>
         if participant.is_me {
             continue
         }
-        let name_matches = std.text.lower(participant.display_name.clone()).contains(query.clone())
+        let name_matches = std.text.lower(participant.display_name).contains(query)
         let phone_matches = !digits.is_empty()
-            && strip_leading_plus(participant.phone_number.clone()).contains(digits.clone())
+            && strip_leading_plus(participant.phone_number).contains(digits)
         if query.is_empty() || name_matches || phone_matches {
             out.push(participant)
         }
@@ -1002,7 +1005,7 @@ pub fn mention_popup_visible(state: ComposerState) -> bool {
     if !same_chat {
         return false
     }
-    if state.mention_directory_pending.contains(picker.chat_id.clone()) {
+    if state.mention_directory_pending.contains(picker.chat_id) {
         return true
     }
     !mention_matches(state).is_empty()
@@ -1019,12 +1022,12 @@ pub fn apply_mention(mut state: ComposerState, index: u64) -> Vec<ComposerAction
         .Some(value) => value,
         .None => return [],
     }
-    let name = wf.app.text.mention_display_name(participant.clone())
+    let name = wf.app.text.mention_display_name(participant)
     let text = state.text.clone()
     let text_len = text.len()
     let cursor = if state.cursor < text_len { state.cursor } else { text_len }
     state.mention_picker = Option<MentionPicker>.None
-    let still_same = match wf.app.text.mention_token_start(text.clone(), cursor) {
+    let still_same = match wf.app.text.mention_token_start(text, cursor) {
         .Some(start) => start == picker.token_start,
         .None => false,
     }
@@ -1034,7 +1037,7 @@ pub fn apply_mention(mut state: ComposerState, index: u64) -> Vec<ComposerAction
     let before = text[0u64..picker.token_start].clone()
     let after = text[cursor..text_len].trim_start().clone()
     let new_text = "${before}@${name} ${after}"
-    let draft = get_draft(state, picker.chat_id.clone())
+    let draft = get_draft(state, picker.chat_id)
     let known = false
     for i in 0..draft.mentions.len() {
         if draft.mentions[i].jid == participant.participant_id {
@@ -1049,7 +1052,7 @@ pub fn apply_mention(mut state: ComposerState, index: u64) -> Vec<ComposerAction
         })
         state.drafts_dirty = true
     }
-    state.chat_drafts.insert(picker.chat_id.clone(), draft)
+    state.chat_drafts.insert(picker.chat_id, draft)
     state.text = new_text.clone()
     state.cursor = new_text.len()
     let actions: Vec<ComposerAction> = []
@@ -1116,7 +1119,7 @@ pub fn set_mention_directory(
     participants: Vec<wf.protocol.ChatParticipant>,
 ) {
     state.mention_directories.insert(chat_id.clone(), participants.clone())
-    let _ = state.mention_directory_pending.remove(chat_id.clone())
+    let _ = state.mention_directory_pending.remove(chat_id)
 }
 
 /// Aplica la respuesta de GetChatInfo del directorio de menciones.
@@ -1135,7 +1138,7 @@ pub fn apply_mention_directory_response(
 
 /// El pedido del directorio fallo: se suelta el pendiente para reintentar.
 pub fn mention_directory_failed(mut state: ComposerState, chat_id: str) {
-    let _ = state.mention_directory_pending.remove(chat_id.clone())
+    let _ = state.mention_directory_pending.remove(chat_id)
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,8 +1197,8 @@ pub fn refresh_emoji_target_flags(mut state: ComposerState) {
 pub fn rebuild_emoji_results(mut state: ComposerState) {
     state.emoji_results = wf.app.emoji_panel.filter_emojis(
         state.emoji_panel.category,
-        state.emoji_panel.query.clone(),
-        state.emoji_panel.recent.clone(),
+        state.emoji_panel.query,
+        state.emoji_panel.recent,
     )
 }
 
@@ -1286,13 +1289,13 @@ pub fn close_emoji_panel(mut state: ComposerState) {
 
 /// Recuerda un emoji en la lista pura de recientes (sin tocar disco).
 pub fn remember_recent_emoji(mut state: ComposerState, emoji: str) {
-    state.emoji_panel.recent = wf.model.remember_emoji(state.emoji_panel.recent.clone(), emoji.clone())
+    state.emoji_panel.recent = wf.model.remember_emoji(state.emoji_panel.recent, emoji)
     state.emoji_panel.last_picked = emoji.clone()
 }
 
 /// Persiste el emoji en el almacen de recientes y refresca la lista visible.
 pub fn record_emoji_recent(mut state: ComposerState, emoji: str) needs { std.sys.Env, std.sys.Fs } {
-    state.emoji_panel.recent_store.remember_emoji(emoji.clone())
+    state.emoji_panel.recent_store.remember_emoji(emoji)
     state.emoji_panel.load_recents()
     state.emoji_panel.last_picked = emoji.clone()
 }
@@ -1319,7 +1322,7 @@ pub fn choose_emoji(mut state: ComposerState, emoji: str) -> Vec<ComposerAction>
 
 /// Recuerda el emoji y lo elige (flujo del click de la grilla).
 pub fn pick_emoji(mut state: ComposerState, emoji: str) -> Vec<ComposerAction> {
-    remember_recent_emoji(mut state, emoji.clone())
+    remember_recent_emoji(mut state, emoji)
     choose_emoji(mut state, emoji)
 }
 
@@ -1333,8 +1336,8 @@ pub fn insert_composer_text(mut state: ComposerState, snippet: str, now_ms: i64)
     let new_cursor = cursor + snippet.len()
     state.text = new_text.clone()
     state.cursor = new_cursor
-    update_active_draft_text(mut state, new_text.clone())
-    refresh_composer_link(mut state, new_text.clone(), now_ms)
+    update_active_draft_text(mut state, new_text)
+    refresh_composer_link(mut state, new_text, now_ms)
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.SetText { text: new_text.clone(), cursor: new_cursor })
     let mention_actions = refresh_mention_picker(mut state)
@@ -1373,7 +1376,7 @@ pub fn reactions_for_emoji(message: wf.protocol.Message, emoji: str) -> Vec<wf.p
                     kept[index] = reaction.clone()
                 }
             },
-            .None => kept.push(reaction.clone()),
+            .None => kept.push(reaction),
         }
     }
     // Orden estable por insercion, como slice::sort_by de Rust.
@@ -1382,7 +1385,7 @@ pub fn reactions_for_emoji(message: wf.protocol.Message, emoji: str) -> Vec<wf.p
     while pos < n {
         let current = kept[pos].clone()
         let j = pos
-        while j > 0u64 && reaction_precedes(current.clone(), kept[j - 1u64].clone()) {
+        while j > 0u64 && reaction_precedes(current, kept[j - 1u64].clone()) {
             kept[j] = kept[j - 1u64].clone()
             j -= 1u64
         }
@@ -1410,7 +1413,7 @@ pub fn ReactionDetails.new(
     message: wf.protocol.Message,
     emoji: str,
 ) -> Option<ReactionDetails> {
-    let reactions = reactions_for_emoji(message.clone(), emoji.clone())
+    let reactions = reactions_for_emoji(message, emoji)
     if reactions.is_empty() {
         return Option<ReactionDetails>.None
     }
@@ -1441,7 +1444,7 @@ pub fn open_reaction_details(
         .Some(value) => value,
         .None => return false,
     }
-    let details = match ReactionDetails.new(chat_id.clone(), message, emoji.clone()) {
+    let details = match ReactionDetails.new(chat_id, message, emoji) {
         .Some(value) => value,
         .None => return false,
     }
@@ -1466,14 +1469,14 @@ pub fn refresh_reaction_details(mut state: ComposerState) {
         state.reaction_details = Option<ReactionDetails>.None
         return
     }
-    let message = match find_message(state.store, details.message_id.clone()) {
+    let message = match find_message(state.store, details.message_id) {
         .Some(value) => value,
         .None => {
             state.reaction_details = Option<ReactionDetails>.None
             return
         },
     }
-    let reactions = reactions_for_emoji(message, details.emoji.clone())
+    let reactions = reactions_for_emoji(message, details.emoji)
     if reactions.is_empty() {
         state.reaction_details = Option<ReactionDetails>.None
     } else {
@@ -1509,8 +1512,8 @@ pub fn clear_reaction_intent_if_current(
     message_id: str,
     client_reaction_id: str,
 ) {
-    let key = pair_key(chat_id.clone(), message_id.clone())
-    let matches = match state.latest_reaction_intents.lookup_str(key.clone()) {
+    let key = pair_key(chat_id, message_id)
+    let matches = match state.latest_reaction_intents.lookup_str(key) {
         .Some(latest) => latest == client_reaction_id,
         .None => false,
     }
@@ -1529,11 +1532,11 @@ pub fn send_reaction_request(
     client_reaction_id: str,
     attempt: u8,
 ) -> Vec<ComposerAction> {
-    let key = pair_key(chat_id.clone(), message_id.clone())
+    let key = pair_key(chat_id, message_id)
     if attempt == 0u8 {
         state.latest_reaction_intents.insert(key, client_reaction_id.clone())
     } else {
-        if !reaction_intent_is_current(state, chat_id.clone(), message_id.clone(), client_reaction_id.clone()) {
+        if !reaction_intent_is_current(state, chat_id, message_id, client_reaction_id) {
             return []
         }
     }
@@ -1722,7 +1725,7 @@ pub fn start_edit(mut state: ComposerState, message_id: str) -> bool {
         .Some(value) => value,
         .None => return false,
     }
-    let message = match find_message(state.store, message_id.clone()) {
+    let message = match find_message(state.store, message_id) {
         .Some(value) => value,
         .None => return false,
     }
@@ -1733,12 +1736,12 @@ pub fn start_edit(mut state: ComposerState, message_id: str) -> bool {
         .Some(.Text(content)) => content.text.clone(),
         _ => return false,
     }
-    let draft = get_draft(state, chat_id.clone())
+    let draft = get_draft(state, chat_id)
     draft.text = text.clone()
     draft.reply_to_message_id = Option<str>.None
     draft.mentions.clear()
     draft.editing_message_id = Option<str>.Some(message_id.clone())
-    state.chat_drafts.insert(chat_id.clone(), draft)
+    state.chat_drafts.insert(chat_id, draft)
     state.drafts_dirty = true
     state.replying_to_message_id = Option<str>.None
     state.text = text.clone()
@@ -1765,7 +1768,7 @@ pub fn cancel_edit(mut state: ComposerState) -> Vec<ComposerAction> {
 /// Cambia de conversacion y carga su borrador. Conserva una nota que ya se
 /// esta codificando; descarta la que seguia grabando.
 pub fn switch_chat(mut state: ComposerState, chat_id: str) -> Vec<ComposerAction> {
-    if state.store.chat_by_id(chat_id.clone()).is_none() {
+    if state.store.chat_by_id(chat_id).is_none() {
         return []
     }
     let previous = state.store.selected_chat_id.clone()
@@ -1773,7 +1776,7 @@ pub fn switch_chat(mut state: ComposerState, chat_id: str) -> Vec<ComposerAction
         .Some(old) => old != chat_id,
         .None => true,
     }
-    state.store.select_chat(chat_id.clone())
+    state.store.select_chat(chat_id)
     state.emoji_target = Option<EmojiTarget>.None
     state.reaction_details = Option<ReactionDetails>.None
     state.mention_picker = Option<MentionPicker>.None
@@ -1818,7 +1821,8 @@ pub fn text_changed(
 ) -> Vec<ComposerAction> {
     state.text = text.clone()
     state.cursor = cursor
-    update_active_draft_text(mut state, text.clone())
+    state.spellcheck_missed = wf.app.spellcheck.misspelled_words(text, "es".clone())
+    update_active_draft_text(mut state, text)
     refresh_composer_link(mut state, text, now_ms)
     refresh_mention_picker(mut state)
 }
@@ -1848,7 +1852,7 @@ pub fn handle_enter(
         return []
     }
     if state.text.ends_with("\n") {
-        let trimmed = strip_submit_newline(state.text.clone())
+        let trimmed = strip_submit_newline(state.text)
         state.text = trimmed.clone()
         state.cursor = trimmed.len()
     }
@@ -1866,20 +1870,20 @@ pub fn send_text(mut state: ComposerState, catalog: wf.i18n.Catalog) -> Vec<Comp
         .Some(value) => value,
         .None => return reject(mut state, catalog.t(TEXT_CHOOSE_CONVERSATION)),
     }
-    match wf.app.text.validate_text_message(text.clone(), catalog.clone()) {
+    match wf.app.text.validate_text_message(text, catalog) {
         .Err(error) => return reject(mut state, error),
         .Ok(()) => (),
     }
     if !store_connected(state.store) {
         let reply_to_message_id = match state.private_reply.clone() {
-            .Some(reply) => Option<str>.Some(reply.message_id.clone()),
+            .Some(reply) => Option<str>.Some(reply.message_id),
             .None => state.replying_to_message_id.clone(),
         }
         let reply_to_chat_id = match state.private_reply.clone() {
             .Some(reply) => reply.group_chat_id.clone(),
             .None => "".clone(),
         }
-        let mentions = match state.chat_drafts.lookup_str(chat_id.clone()) {
+        let mentions = match state.chat_drafts.lookup_str(chat_id) {
             .Some(draft) => draft.mentions.clone(),
             .None => [],
         }
@@ -1905,7 +1909,7 @@ pub fn send_text(mut state: ComposerState, catalog: wf.i18n.Catalog) -> Vec<Comp
     clear_toast_error(mut state)
     let reply_to_message_id = state.replying_to_message_id.clone()
     let private_reply = state.private_reply.clone()
-    let editing_message_id = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let editing_message_id = match state.chat_drafts.lookup_str(chat_id) {
         .Some(draft) => draft.editing_message_id.clone(),
         .None => Option<str>.None,
     }
@@ -1933,11 +1937,11 @@ pub fn send_text(mut state: ComposerState, catalog: wf.i18n.Catalog) -> Vec<Comp
         },
         .None => (),
     }
-    let draft_mentions = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let draft_mentions = match state.chat_drafts.lookup_str(chat_id) {
         .Some(draft) => draft.mentions.clone(),
         .None => [],
     }
-    let encoded = wf.app.text.encode_mentions(text.clone(), draft_mentions.clone())
+    let encoded = wf.app.text.encode_mentions(text, draft_mentions)
     let wire_text = encoded.0.clone()
     let mentioned_jids = encoded.1.clone()
     state.mention_picker = Option<MentionPicker>.None
@@ -2018,9 +2022,9 @@ pub fn send_pending_attachments(
     let images_now = state.attachments.pending_images.images()
     for i in 0..images_now.len() {
         match wf.app.text.validate_image_message(
-            images_now[i].path.clone(),
-            caption.clone(),
-            catalog.clone(),
+            images_now[i].path,
+            caption,
+            catalog,
         ) {
             .Err(error) => return reject(mut state, error),
             .Ok(()) => (),
@@ -2104,7 +2108,7 @@ pub fn send_pending_attachments(
             chat_id: pending_chat
             draft_text: if first { draft_text.clone() } else { "".clone() }
             reply_to_message_id: item_reply
-            tray_file: Option<(str, wf.protocol.AttachmentKind)>.Some((file_path, file.kind.clone()))
+            tray_file: Option<(str, wf.protocol.AttachmentKind)>.Some((file_path, file.kind))
         }
         actions.push(ComposerAction.SendAttachment { outgoing: outgoing, pending: pending })
     }
@@ -2120,7 +2124,7 @@ pub fn return_failed_image(
     if path.is_empty() || !state.attachments.pending_images.can_add_more() {
         return []
     }
-    match state.attachments.pending_images.stage(path.clone(), catalog.clone()) {
+    match state.attachments.pending_images.stage(path, catalog) {
         .Ok(()) => {
             let message = catalog.t(TEXT_PHOTO_BACK_IN_TRAY)
             state.toast_error = Option<str>.Some(message.clone())
@@ -2142,7 +2146,7 @@ pub fn return_failed_file(
     if path.is_empty() {
         return
     }
-    let _ = state.attachments.pending_files.stage(path.clone(), kind, catalog)
+    let _ = state.attachments.pending_files.stage(path, kind, catalog)
 }
 
 /// Apaga la tarjeta del drop solo si el serial sigue siendo el vigente.
@@ -2164,7 +2168,7 @@ pub fn stage_images(
     }
     let failure: Option<str> = Option<str>.None
     for i in 0..paths.len() {
-        match state.attachments.pending_images.stage(paths[i].clone(), catalog.clone()) {
+        match state.attachments.pending_images.stage(paths[i], catalog) {
             .Err(error) => {
                 failure = Option<str>.Some(error)
                 break
@@ -2212,7 +2216,7 @@ pub fn attachment_kind_for_extension(ext: str) -> wf.protocol.AttachmentKind {
 
 priv fn is_regular_file(path: str) -> bool needs { std.sys.Fs } {
     let metadata = try {
-        std.sys.Fs.stat(path.clone())?
+        std.sys.Fs.stat(path)?
     } catch {
         _ => return false
     }
@@ -2236,13 +2240,13 @@ pub fn handle_dropped_paths(
     let landed: Vec<(str, u64)> = []
     let new_error: Option<str> = Option<str>.None
     for i in 0..paths.len() {
-        let resolved = resolve_dropped_path(paths[i].clone())
-        if !is_regular_file(resolved.clone()) {
+        let resolved = resolve_dropped_path(paths[i])
+        if !is_regular_file(resolved) {
             continue
         }
         let ext = wf.media.audio.extension_of(resolved.clone())
         if is_image_extension(ext.clone()) {
-            match state.attachments.pending_images.stage(resolved.clone(), catalog.clone()) {
+            match state.attachments.pending_images.stage(resolved.clone(), catalog) {
                 .Err(error) => {
                     state.toast_error = Option<str>.Some(error.clone())
                     new_error = Option<str>.Some(error)
@@ -2257,7 +2261,7 @@ pub fn handle_dropped_paths(
             }
         } else {
             let kind = attachment_kind_for_extension(ext.clone())
-            match state.attachments.pending_files.stage(resolved.clone(), kind, catalog.clone()) {
+            match state.attachments.pending_files.stage(resolved.clone(), kind, catalog) {
                 .Ok(()) => {
                     let draft = get_draft(state, chat_id.clone())
                     draft.pending_attachment_paths.push(resolved.clone())
@@ -2343,7 +2347,7 @@ pub fn apply_edited_picture(
     if state.store.selected_chat_id.is_none() {
         return []
     }
-    if state.attachments.pending_images.replace(source.clone(), destination.clone()) {
+    if state.attachments.pending_images.replace(source, destination) {
         return []
     }
     let one: Vec<str> = []
@@ -2399,6 +2403,10 @@ pub fn send_attachment(
 }
 
 /// Envia la nota que el microfono termino de codificar al chat donde empezo.
+/// Nota de voz capturada: el composer solo captura/envia. La reproduccion
+/// real (audio.VoicePlayer, seek por fraccion, velocidad y transcripcion
+/// whisper) vive en conversation.blood + shell.blood sobre la misma
+/// AttachmentContent; no se duplica estado de playback aca.
 pub fn send_voice_note(
     mut state: ComposerState,
     chat_id: str,
@@ -2461,15 +2469,15 @@ pub fn send_attachment_to(
         reply_to_message_id: Option<str>.None
         tray_file: Option<(str, wf.protocol.AttachmentKind)>.None
     }
-    let had_draft = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let had_draft = match state.chat_drafts.lookup_str(chat_id) {
         .Some(_) => true,
         .None => false,
     }
     if had_draft {
-        let draft = get_draft(state, chat_id.clone())
+        let draft = get_draft(state, chat_id)
         draft.reply_to_message_id = Option<str>.None
         if draft.is_empty() {
-            let _ = state.chat_drafts.remove(chat_id.clone())
+            let _ = state.chat_drafts.remove(chat_id)
         } else {
             state.chat_drafts.insert(chat_id.clone(), draft)
         }
@@ -2609,15 +2617,15 @@ pub fn send_sticker(
         reply_to_message_id: wire_reply
         reply_to_chat_id: ""
     }
-    let had_draft = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let had_draft = match state.chat_drafts.lookup_str(chat_id) {
         .Some(_) => true,
         .None => false,
     }
     if had_draft {
-        let draft = get_draft(state, chat_id.clone())
+        let draft = get_draft(state, chat_id)
         draft.reply_to_message_id = Option<str>.None
         if draft.is_empty() {
-            let _ = state.chat_drafts.remove(chat_id.clone())
+            let _ = state.chat_drafts.remove(chat_id)
         } else {
             state.chat_drafts.insert(chat_id.clone(), draft)
         }
@@ -2699,8 +2707,8 @@ pub fn request_sticker_sound(
     chat_id: str,
     message_id: str,
 ) -> Vec<ComposerAction> {
-    let key = pair_key(chat_id.clone(), message_id.clone())
-    if state.sticker_sound_wanted.contains(key.clone()) {
+    let key = pair_key(chat_id, message_id)
+    if state.sticker_sound_wanted.contains(key) {
         return []
     }
     let _ = state.sticker_sound_wanted.insert(key)
@@ -2753,7 +2761,7 @@ pub fn open_quick_ask(
         .Some(value) => value,
         .None => return []
     }
-    wf.app.quick_ask.open(mut state.quick_ask, chat_id.clone(), agents)
+    wf.app.quick_ask.open(mut state.quick_ask, chat_id, agents)
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.QuickAskOpened { chat_id: chat_id })
     actions
@@ -2787,7 +2795,7 @@ pub fn submit_quick_ask(
     } else {
         []
     }
-    wf.app.quick_ask.mark_pending(mut state.quick_ask, request.chat_id.clone())
+    wf.app.quick_ask.mark_pending(mut state.quick_ask, request.chat_id)
     let ask = wf.protocol.AgentAskRequest {
         agent_id: request.agent
         chat_id: request.chat_id
@@ -2820,7 +2828,7 @@ ${text}"
     }
     state.text = merged.clone()
     state.cursor = merged.len()
-    update_active_draft_text(mut state, merged.clone())
+    update_active_draft_text(mut state, merged)
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.SetText { text: merged.clone(), cursor: merged.len() })
     actions.push(ComposerAction.FocusComposer)
@@ -2843,7 +2851,7 @@ pub fn apply_agent_answer_for_chat(
         apply_agent_answer(mut state, text)
         return true
     }
-    let existing = match state.chat_drafts.lookup_str(chat_id.clone()) {
+    let existing = match state.chat_drafts.lookup_str(chat_id) {
         .Some(value) => Option<ChatDraft>.Some(value),
         .None => Option<ChatDraft>.None,
     }
@@ -2874,7 +2882,7 @@ pub fn receive_agent_answer(mut state: ComposerState, answer_text: str) -> Optio
     }
     let chat_id = answer.0.clone()
     let text = answer.1.clone()
-    let _ = apply_agent_answer_for_chat(mut state, chat_id.clone(), text)
+    let _ = apply_agent_answer_for_chat(mut state, chat_id, text)
     Option<str>.Some(chat_id)
 }
 
@@ -2893,7 +2901,7 @@ pub fn send_agent_draft(
             action: Option<ComposerAction>.None
         }
     }
-    match wf.app.text.validate_text_message(text.clone(), catalog.clone()) {
+    match wf.app.text.validate_text_message(text, catalog) {
         .Err(error) => {
             return AgentDraftOutcome {
                 accepted: false
@@ -2963,8 +2971,8 @@ pub fn optimistic_poll_vote(
     let options: Vec<wf.protocol.PollOption> = []
     for i in 0..poll.options.len() {
         let option = poll.options[i].clone()
-        let was_selected = vec_has_str(previous.clone(), option.name.clone())
-        let is_selected = vec_has_str(selected_options.clone(), option.name.clone())
+        let was_selected = vec_has_str(previous, option.name)
+        let is_selected = vec_has_str(selected_options, option.name)
         let vote_count = if was_selected && !is_selected {
             std.u32.saturating_sub(option.vote_count, 1u32)
         } else if !was_selected && is_selected {
@@ -2995,7 +3003,7 @@ pub fn apply_poll_vote(
     message_id: str,
     selected_options: Vec<str>,
 ) -> Option<wf.protocol.PollContent> {
-    let message = match store.message_by_id(chat_id.clone(), message_id.clone()) {
+    let message = match store.message_by_id(chat_id, message_id) {
         .Some(value) => value,
         .None => return Option<wf.protocol.PollContent>.None,
     }
@@ -3022,7 +3030,7 @@ pub fn restore_poll_content(
     message_id: str,
     content: wf.protocol.PollContent,
 ) -> bool {
-    let message = match store.message_by_id(chat_id.clone(), message_id.clone()) {
+    let message = match store.message_by_id(chat_id, message_id) {
         .Some(value) => value,
         .None => return false,
     }
@@ -3088,8 +3096,8 @@ pub fn rollback_poll_vote(
     poll_message_id: str,
     generation: u64,
 ) -> bool {
-    let key = pair_key(chat_id.clone(), poll_message_id.clone())
-    let current = match state.poll_vote_generations.lookup_str(key.clone()) {
+    let key = pair_key(chat_id, poll_message_id)
+    let current = match state.poll_vote_generations.lookup_str(key) {
         .Some(value) => value,
         .None => 0u64,
     }
@@ -3114,7 +3122,7 @@ pub fn apply_poll_vote_response(
     message: Option<wf.protocol.Message>,
 ) -> bool {
     let key = pair_key(chat_id, poll_message_id)
-    let current = match state.poll_vote_generations.lookup_str(key.clone()) {
+    let current = match state.poll_vote_generations.lookup_str(key) {
         .Some(value) => value,
         .None => 0u64,
     }
@@ -3135,7 +3143,7 @@ pub fn preserve_pending_poll_intent(
     state: ComposerState,
     message: wf.protocol.Message,
 ) -> wf.protocol.Message {
-    let key = pair_key(message.chat_id.clone(), message.id.clone())
+    let key = pair_key(message.chat_id, message.id)
     let pending = match state.pending_poll_votes.lookup_str(key) {
         .Some(value) => value,
         .None => return message.clone(),
@@ -3143,7 +3151,7 @@ pub fn preserve_pending_poll_intent(
     let output = message.clone()
     match output.content.clone() {
         .Some(.Poll(_)) => {
-            output.content = Option.Some(wf.protocol.Message_Content.Poll(pending.previous.clone()))
+            output.content = Option.Some(wf.protocol.Message_Content.Poll(pending.previous))
         },
         _ => (),
     }
@@ -3314,7 +3322,7 @@ pub fn note_target(state: Option<RecordingState>) -> Option<str> {
             if rec.discarded {
                 Option<str>.None
             } else {
-                Option<str>.Some(rec.chat_id.clone())
+                Option<str>.Some(rec.chat_id)
             }
         },
         .None => Option<str>.None,
@@ -3479,7 +3487,7 @@ pub fn tick_recording(
                 match note_target(taken) {
                     .Some(chat_id) => {
                         if duration_ms >= MIN_VOICE_MS {
-                            let sent = send_voice_note(mut state, chat_id, path.clone(), catalog.clone())
+                            let sent = send_voice_note(mut state, chat_id, path.clone(), catalog)
                             for j in 0..sent.len() {
                                 actions.push(sent[j].clone())
                             }

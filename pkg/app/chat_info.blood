@@ -681,7 +681,7 @@ pub fn detail_rows(
                 title: catalog.t("Disappearing messages")
                 value: wf.app.helpers.format_disappearing_timer(
                     info.disappearing_timer_seconds,
-                    catalog.clone(),
+                    catalog,
                 )
             })
         }
@@ -1069,7 +1069,7 @@ pub fn draw_participant_menu(
                 }
             })
             wf.app.uix.divider_h(mut v, "participant-menu-divider", pal.border)
-            let message_label = participant_menu_message_label(menu.name.clone(), catalog.clone())
+            let message_label = participant_menu_message_label(menu.name.clone(), catalog)
             draw_participant_menu_row(
                 mut v,
                 "participant-message",
@@ -1418,8 +1418,8 @@ pub fn draw(
     let scale = effective_scale(scale_in)
     let is_group = is_group_chat(chat.clone())
     let chat_id = state.chat_id.clone()
-    let title = chat_title(chat.clone(), catalog.clone())
-    let subtitle_text = subtitle(is_group, state.info.clone(), chat.clone(), catalog.clone())
+    let title = chat_title(chat.clone(), catalog)
+    let subtitle_text = subtitle(is_group, state.info.clone(), chat.clone(), catalog)
     let panel_st = v.style(ui.Style {
         bg: .Some(pal.bg_panel)
         border: .Some(pal.border)
@@ -1432,7 +1432,7 @@ pub fn draw(
         h: .Fill
         style: panel_st
     }, { mut v =>
-        draw_header(mut v, is_group, pal, scale, catalog.clone())
+        draw_header(mut v, is_group, pal, scale, catalog)
         wf.app.uix.divider_h(mut v, "chat-info-head-div", pal.border)
         v.scroll("chat-info-body", ui.Box {
             w: .Fill
@@ -1465,7 +1465,7 @@ pub fn draw(
                 })
             }
             if state.error is .Some(error) {
-                draw_error(mut v, catalog.t(error.clone()), pal, scale, catalog.clone())
+                draw_error(mut v, catalog.t(error.clone()), pal, scale, catalog)
             }
             if state.info is .Some(info) {
                 draw_info_body(
@@ -1482,7 +1482,7 @@ pub fn draw(
                     pal,
                     scale,
                     tz_offset_min,
-                    catalog.clone(),
+                    catalog,
                 )
             }
         })
@@ -1509,7 +1509,7 @@ priv fn draw_header(
         justify: .SpaceBetween
         pad: ui.Insets.xy(20.0 * scale, 0.0)
     }, { mut v =>
-        v.text("chat-info-title", panel_title(is_group, catalog.clone()), title_st)
+        v.text("chat-info-title", panel_title(is_group, catalog), title_st)
         v.row("close-chat-info", ui.Box {
             w: .Fixed { pt: 28.0 * scale }
             h: .Fixed { pt: 28.0 * scale }
@@ -1657,10 +1657,10 @@ priv fn draw_info_body(
     tz_offset_min: i32,
     catalog: wf.i18n.Catalog,
 ) {
-    draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog.clone())
-    draw_timer_card(mut v, info.clone(), pal, scale, catalog.clone())
+    draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog)
+    draw_timer_card(mut v, info.clone(), pal, scale, catalog)
     if !is_group {
-        let rows = detail_rows(info.clone(), chat.clone(), false, catalog.clone())
+        let rows = detail_rows(info.clone(), chat.clone(), false, catalog)
         for i in 0..rows.len() {
             draw_section(mut v, "chat-info-row-${i}", rows[i].clone(), pal, scale)
         }
@@ -1682,7 +1682,7 @@ priv fn draw_info_body(
                 info.clone(),
                 chats.clone(),
                 tz_offset_min,
-                catalog.clone(),
+                catalog,
             ) {
                 Option.Some(label) => {
                     let created_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
@@ -1699,14 +1699,14 @@ priv fn draw_info_body(
                     title: catalog.t("Disappearing messages")
                     value: wf.app.helpers.format_disappearing_timer(
                         info.disappearing_timer_seconds,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
                 pal,
                 scale,
             )
         }
-        let notes = group_notes(info.clone(), catalog.clone())
+        let notes = group_notes(info.clone(), catalog)
         if !notes.is_empty() {
             let note_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
             v.col("chat-info-notes", ui.Box {
@@ -1726,7 +1726,7 @@ priv fn draw_info_body(
                 avatars.clone(),
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             )
         }
     }
@@ -1845,9 +1845,9 @@ priv fn draw_media_card(
             gap: 8.0 * scale
             align: .Center
         }, { mut v =>
-            draw_media_tab(mut v, "chat-info-tab-media", "media", .Image, counts, active_tab.clone(), pal, scale, catalog.clone())
-            draw_media_tab(mut v, "chat-info-tab-docs", "docs", .Document, counts, active_tab.clone(), pal, scale, catalog.clone())
-            draw_media_tab(mut v, "chat-info-tab-links", "links", .Info, counts, active_tab.clone(), pal, scale, catalog.clone())
+            draw_media_tab(mut v, "chat-info-tab-media", "media", .Image, counts, active_tab.clone(), pal, scale, catalog)
+            draw_media_tab(mut v, "chat-info-tab-docs", "docs", .Document, counts, active_tab.clone(), pal, scale, catalog)
+            draw_media_tab(mut v, "chat-info-tab-links", "links", .Info, counts, active_tab.clone(), pal, scale, catalog)
         })
         let media_empty = state.media_items.is_empty()
         if state.media_loading && media_empty {
@@ -1909,7 +1909,7 @@ priv fn draw_media_tab(
     })
     let fg = if active { pal.accent } else { pal.fg_muted }
     let txt_st = v.style(wf.app.theme.text_style(11.0 * scale, fg))
-    let label = media_tab_label(category, counts, catalog.clone())
+    let label = media_tab_label(category, counts, catalog)
     let cat = category.clone()
     v.row(key, ui.Box {
         w: .Hug
@@ -1991,7 +1991,7 @@ priv fn draw_timer_card(
         v.text("title", catalog.t("Disappearing messages"), title_st)
         v.text(
             "value",
-            timer_row_label(info.disappearing_timer_seconds, catalog.clone()),
+            timer_row_label(info.disappearing_timer_seconds, catalog),
             value_st,
         )
     })
@@ -2023,10 +2023,10 @@ priv fn draw_members(
         )
         for index in 0..shown {
             let participant = info.participants[index].clone()
-            let display_name = participant_display_name(participant.clone(), catalog.clone())
+            let display_name = participant_display_name(participant.clone(), catalog)
             let shown_name = truncate_chars(display_name.clone(), 34u64)
             let phone_detail = participant_phone_detail(participant.clone())
-            let badge = participant_badge(participant.clone(), catalog.clone())
+            let badge = participant_badge(participant.clone(), catalog)
             let clickable = participant_clickable(participant.clone())
             let pid = participant.participant_id.clone()
             let image_id = match avatars.lookup_str(pid.clone()) {

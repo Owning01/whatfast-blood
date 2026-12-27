@@ -4213,3 +4213,21 @@ test "composer: update wires sending, links, files, stickers, quick ask, polls a
         assert misc.toast_info.is_none()
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// W3-S1b: spellcheck conectado al borrador
+// ---------------------------------------------------------------------------
+
+test "composer: text changes refresh the spellcheck buffer" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let state = wf.app.composer.ComposerState.new()
+        state.spellcheck_missed = ["viejo".clone()]
+        let _ = wf.app.composer.text_changed(mut state, "hola mundo".clone(), 10u64, 1000i64)
+        // En Windows el oraculo no tiene diccionario: devuelve vacio, pero
+        // el campo queda conectado y se refresca en cada cambio de texto.
+        assert state.spellcheck_missed.len() == 0u64
+        let _ = wf.app.composer.text_changed(mut state, "".clone(), 0u64, 2000i64)
+        assert state.spellcheck_missed.len() == 0u64
+    }
+}

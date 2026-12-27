@@ -3624,3 +3624,116 @@ test "conversation: draw overlays for edit, poll, attachments, menu and forward"
         assert v1.node_count() > v0.node_count()
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// W3-S1b / S2: acciones de nota de voz y curvas de motion
+// ---------------------------------------------------------------------------
+
+test "conversation: voice note messages resolve the attachment for playback actions" {
+    let cat = wf.i18n.Catalog.fallback()
+    let store = base_store()
+    store.upsert_chat(direct_chat("c-voice", "Ana"))
+    store.select_chat("c-voice")
+    store.upsert_message(wf.protocol.Message {
+        id: "m-voice".clone()
+        chat_id: "c-voice".clone()
+        sender_id: "ana@s.whatsapp.net".clone()
+        timestamp_ms: 1000i64
+        content: Option.Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+            kind: "audio".clone()
+            mime_type: "audio/ogg".clone()
+            local_path: "C:/tmp/nota.ogg".clone()
+            duration_seconds: 9u32
+            voice_note: true
+        }))
+    })
+    let state = wf.app.conversation.ConversationState.new()
+    let play = wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoicePlay { message_id: "m-voice".clone() },
+        store.clone(),
+        cat.clone(),
+    )
+    match play {
+        .VoicePlay { chat_id, message_id, path, duration } => {
+            assert chat_id == "c-voice"
+            assert message_id == "m-voice"
+            assert path == "C:/tmp/nota.ogg"
+            assert approx(duration, 9.0)
+        },
+        _ => assert false,
+    }
+    let seek = wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoiceSeekFraction {
+            message_id: "m-voice".clone()
+            fraction: 0.5f32
+        },
+        store.clone(),
+        cat.clone(),
+    )
+    match seek {
+        .VoiceSeekFraction { fraction, path, duration, .. } => {
+            assert approx(fraction, 0.5)
+            assert path == "C:/tmp/nota.ogg"
+            assert approx(duration, 9.0)
+        },
+        _ => assert false,
+    }
+    let expected_speed = wf.app.audio.next_speed(state.voice.speed)
+    let speed = wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoiceSpeed { message_id: "m-voice".clone() },
+        store.clone(),
+        cat.clone(),
+    )
+    match speed {
+        .VoiceSpeed { speed, .. } => assert approx(speed, expected_speed),
+        _ => assert false,
+    }
+    match wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoiceTranscribe { message_id: "m-voice".clone() },
+        store.clone(),
+        cat.clone(),
+    ) {
+        .VoiceTranscribe { path, .. } => assert path == "C:/tmp/nota.ogg",
+        _ => assert false,
+    }
+    match wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoiceSave { message_id: "m-voice".clone() },
+        store.clone(),
+        cat.clone(),
+    ) {
+        .VoiceSave { path, .. } => assert path == "C:/tmp/nota.ogg",
+        _ => assert false,
+    }
+    // Un mensaje sin adjunto de audio no produce accion.
+    let missing = wf.app.conversation.update(
+        mut state,
+        wf.app.conversation.ConversationMsg.VoicePlay { message_id: "no-existe".clone() },
+        store.clone(),
+        cat.clone(),
+    )
+    assert missing is wf.app.conversation.ConversationAction.None
+}
+
+test "conversation: motion timings and easing curves match the oracle" {
+    assert wf.app.motion.QUICK_MS == 220u64
+    assert wf.app.motion.DIALOG_MS == 320u64
+    assert wf.app.motion.PULSE_MS == 1200u64
+    assert approx(wf.app.motion.clamp01(-1.0f32), 0.0)
+    assert approx(wf.app.motion.clamp01(2.0f32), 1.0)
+    assert approx(wf.app.motion.ease_out(0.0f32), 0.0)
+    assert approx(wf.app.motion.ease_out(1.0f32), 1.0)
+    assert approx(wf.app.motion.progress_since(50u64, 0u64, 100u64), 0.5)
+    assert approx(wf.app.motion.enter_offset(0.0f32, 12.0f32), -12.0)
+    assert approx(wf.app.motion.pop_offset(1.0f32, 12.0f32), 0.0)
+    assert wf.app.motion.record_pulse_alpha(123u64, true) == 1.0
+    assert approx(wf.app.motion.record_pulse_alpha(0u64, false), wf.app.motion.record_pulse_alpha(wf.app.motion.PULSE_MS, false))
+    assert wf.app.motion.zap_pulse_alpha(123u64, true) == 1.0
+    assert wf.app.motion.record_pulse_alpha(0u64, false) <= 1.0
+    assert wf.app.motion.record_pulse_alpha(0u64, false) >= 0.45
+}

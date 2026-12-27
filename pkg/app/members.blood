@@ -323,7 +323,7 @@ pub fn draw(
         wf.app.uix.divider_h(mut v, "member-head-div", pal.border)
         if ready {
             let rows = roster_rows(list.clone())
-            draw_roster(mut v, rows, avatars, pal, scale, catalog.clone())
+            draw_roster(mut v, rows, avatars, pal, scale, catalog)
         } else {
             v.col("members-loading", ui.Box {
                 w: .Fill
@@ -382,7 +382,7 @@ priv fn draw_roster(
                         image_id,
                         pal,
                         scale,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             }
@@ -412,7 +412,7 @@ priv fn draw_participant(
         pad: ui.Insets.xy(6.0 * scale, 3.0 * scale)
     })
     let role_st = v.style(wf.app.theme.text_style(10.5 * scale, pal.accent))
-    let display_name = row_name(participant.clone(), catalog.clone())
+    let display_name = row_name(participant.clone(), catalog)
     let shown_name = wf.app.uix.ellipsize_chars(display_name.clone(), 26u64)
     let shown_phone = wf.app.uix.ellipsize_chars(phone_label(participant.clone()), 24u64)
     let clickable = row_clickable(participant.clone())

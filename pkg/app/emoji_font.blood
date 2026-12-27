@@ -47,6 +47,9 @@ pub struct EmojiFont {
     pub family: str,
     /// The name of the file of the font.
     pub file: str,
+    /// Ruta de disco del archivo cargado (el del usuario o el Noto incluido).
+    /// Se registra en el slot de fuentes del host (ui.FACE_USER + 1).
+    pub path: str = "",
 }
 
 /// The family of the emoji font that the process uses (the file of the user
@@ -66,18 +69,19 @@ pub fn family() -> str needs { std.sys.Env, std.sys.Fs } {
 /// oracle path (`NOTO_COLOR_EMOJI_FONT_PATH`), which resolves from the
 /// workspace root. A missing file leaves an empty buffer: the family names
 /// still match the fallback of the system.
-pub fn bundled_bytes() -> Vec<u8> needs { std.sys.Fs } {
+pub fn bundled_path() -> str needs { std.sys.Fs } {
     let path = wf.assets.NOTO_COLOR_EMOJI_FONT_PATH
-    if !path_exists(path.clone()) && path_exists(BUNDLED_RELATIVE_PATH.clone()) {
-        let bytes: Option<Vec<u8>> = try {
-            Option<Vec<u8>>.Some(std.sys.Fs.read(BUNDLED_RELATIVE_PATH.clone())?)
-        } catch {
-            std.sys.IoError { .. } => Option<Vec<u8>>.None,
-        }
-        if bytes is .Some(value) {
-            return value
-        }
+    if path_exists(path.clone()) {
+        return path
     }
+    if path_exists(BUNDLED_RELATIVE_PATH.clone()) {
+        return BUNDLED_RELATIVE_PATH.clone()
+    }
+    path
+}
+
+pub fn bundled_bytes() -> Vec<u8> needs { std.sys.Fs } {
+    let path = bundled_path()
     let read: Option<Vec<u8>> = try {
         Option<Vec<u8>>.Some(std.sys.Fs.read(path)?)
     } catch {
@@ -95,6 +99,7 @@ pub fn bundled_font() -> EmojiFont needs { std.sys.Fs } {
         bytes: bundled_bytes(),
         family: wf.assets.NOTO_COLOR_EMOJI_FAMILY.clone(),
         file: wf.assets.NOTO_COLOR_EMOJI_FILE.clone(),
+        path: bundled_path(),
     }
 }
 
@@ -161,6 +166,7 @@ pub fn the_font_of_the_user() -> Option<EmojiFont> needs { std.sys.Env, std.sys.
         bytes: font_bytes,
         family: family_name_value,
         file: file,
+        path: chosen.clone(),
     })
 }
 

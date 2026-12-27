@@ -34,11 +34,11 @@ priv fn parse_cli(args: Vec<str>) -> CliArgs {
             out.headless_render = args[i].clone()
         } else if a == "--width" && i + 1u64 < args.len() {
             i += 1u64
-            let parsed = try { std.num.parse_f64(args[i].clone())? } catch { _ => 1280.0 }
+            let parsed = try { std.num.parse_f64(args[i])? } catch { _ => 1280.0 }
             if parsed >= 320.0 { out.width = parsed.to_f32() }
         } else if a == "--height" && i + 1u64 < args.len() {
             i += 1u64
-            let parsed = try { std.num.parse_f64(args[i].clone())? } catch { _ => 800.0 }
+            let parsed = try { std.num.parse_f64(args[i])? } catch { _ => 800.0 }
             if parsed >= 240.0 { out.height = parsed.to_f32() }
         }
         i += 1u64
@@ -66,8 +66,9 @@ priv fn render_step(
     ui.step_finish(mut w, mut sh, text, ctx)
 }
 
-priv fn render_headless_png(app: wf.app.shell.App, out_path: str, w: f32, h: f32) -> u8 needs {
+priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h: f32) -> u8 needs {
     ui.WindowHost,
+    std.sys.Env,
     std.sys.Fs,
     wf.platform.WinPlatform,
 } {
@@ -77,6 +78,21 @@ priv fn render_headless_png(app: wf.app.shell.App, out_path: str, w: f32, h: f32
         return 2u8
     }
     let _ = sh.font(ui.FACE_USER, "Segoe UI", 2u8)
+    // Emoji de WhatsApp en FACE_USER + 1 (misma limitacion de runs por cara
+    // que en run_app: el texto por defecto usa el fallback de DirectWrite).
+    let emoji = wf.app.emoji_font.load()
+    if !emoji.path.is_empty() {
+        let _ = sh.font(ui.FACE_USER + 1u8, emoji.path, 0u8)
+    }
+    let now_ms = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
+    let pumps: u64 = 0u64
+    while pumps < 64u64 {
+        app.pump_images(mut sh, now_ms)
+        pumps += 1u64
+        if !app.images_pending() {
+            break
+        }
+    }
     let scene = ui.Scene.open<wf.app.shell.Msg>(4096u64, w, h)
     let text = ui.OutlineText { advance: 8.5 }
     // Run two frames so layout and initial measurements settle cleanly.
@@ -124,20 +140,52 @@ pub fn main() -> u8 {
         if cli.is_mcp {
             return wf.mcp.run(cli.mcp_args)
         }
+        // Restos de una actualizacion anterior (.old-*) y staging viejo; no
+        // toca la descarga que espera reinicio.
+        wf.platform.update.cleanup()
+        // Enlace whatsapp:// con el que el sistema abrio la app.
+        let startup_link = wf.platform.deeplink.url_from_args()
+        let profile = wf.model.data_dir()
+        // Una sola instancia por perfil: el lock vive en data_dir.
+        let lock = wf.app.instance.acquire(profile)
+        let plan = wf.app.main_boot.plan_second_instance(lock.is_some(), startup_link)
+        match plan.exit_code {
+            .Some(code) => {
+                match plan.queued_link {
+                    .Some(link) => wf.platform.deeplink.queue(link),
+                    .None => (),
+                }
+                let _ = wf.app.instance.show_running_instance(profile)
+                return code.to_u8()
+            },
+            .None => (),
+        }
+        let interactive = cli.headless_render.is_empty()
+        if interactive {
+            let _ = wf.platform.deeplink.register_scheme()
+        }
         let app = if cli.fake_backend {
             wf.app.shell.App.start_fake()
         } else {
             wf.app.shell.App.start()
         }
-        if !cli.screen.is_empty() {
-            app.apply_cli_screen(cli.screen.clone())
+        if app.startup_link.is_empty() {
+            match startup_link {
+                .Some(link) => app.startup_link = link,
+                .None => (),
+            }
         }
+        if !cli.screen.is_empty() {
+            app.apply_cli_screen(cli.screen)
+        }
+        let title = wf.app.profiles.window_title()
         let exit_code: u8 = if !cli.headless_render.is_empty() {
-            render_headless_png(app, cli.headless_render.clone(), cli.width, cli.height)
+            render_headless_png(mut app, cli.headless_render, cli.width, cli.height)
         } else {
-            wf.app.shell.run_app(mut app, "Whatfast", cli.width, cli.height)
+            wf.app.shell.run_app(mut app, title, cli.width, cli.height)
         }
         app.close()
+        wf.app.instance.release(profile)
         exit_code
     }
 }

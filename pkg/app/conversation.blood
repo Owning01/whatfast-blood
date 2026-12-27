@@ -299,6 +299,12 @@ pub struct ConversationState {
     pub gif_state: wf.app.gif_tray.GifTrayState = wf.app.gif_tray.GifTrayState {}
     pub gif_images: Map<str, ui.ImageId> = Map.new()
     pub album_images: Map<str, ui.ImageId> = Map.new()
+    /// Id de GPU del avatar del chat de la cabecera.
+    pub header_avatar: ui.ImageId = ui.ImageId.none()
+    /// Id de GPU de la foto/sticker de cada mensaje, por id de mensaje.
+    pub message_images: Map<str, ui.ImageId> = Map.new()
+    /// Id de GPU del fondo cuando el modo es Imagen.
+    pub wallpaper_image: ui.ImageId = ui.ImageId.none()
     pub chat_drafts: wf.app.chat_drafts.ChatDraftsState = wf.app.chat_drafts.ChatDraftsState.new()
     // Edicion de mensajes, menu de mensaje, forward, encuestas y reacciones.
     pub editing_message_id: Option<str> = Option<str>.None
@@ -313,6 +319,11 @@ pub struct ConversationState {
     pub reaction_seq: u64 = 0u64
     pub toast_error: Option<str> = Option<str>.None
     pub ui_scale: f32 = 1.0
+    /// Estado de la nota de voz activa (sincronizado por el shell con
+    /// wf.app.audio.VoiceState/VoicePlayer).
+    pub voice: wf.app.audio.VoiceState = wf.app.audio.VoiceState.default()
+    /// Transcripcion local de la nota de voz activa (whisper).
+    pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -401,6 +412,11 @@ pub enum ConversationMsg {
     CloseReactionDetails
     RefreshReactionDetails
     Bubble { message_id: str, hit: wf.app.message_view.BubbleHit }
+    VoicePlay { message_id: str }
+    VoiceSeekFraction { message_id: str, fraction: f32 }
+    VoiceSpeed { message_id: str }
+    VoiceTranscribe { message_id: str }
+    VoiceSave { message_id: str }
     Noop
 }
 
@@ -466,6 +482,11 @@ pub enum ConversationAction {
     GifSearch { seq: u64, query: str }
     SendGif { id: str, media_url: str, local_path: Option<str> }
     SelectTab { tab: wf.app.emoji_panel.ComposerTab }
+    VoicePlay { chat_id: str, message_id: str, path: str, duration: f32 }
+    VoiceSeekFraction { chat_id: str, message_id: str, fraction: f32, path: str, duration: f32 }
+    VoiceSpeed { chat_id: str, message_id: str, speed: f32 }
+    VoiceTranscribe { chat_id: str, message_id: str, path: str }
+    VoiceSave { chat_id: str, message_id: str, path: str }
 }
 
 // ---------------------------------------------------------------------------
@@ -714,7 +735,7 @@ pub fn status_message(store: wf.model.Store, message_id: str) -> Option<wf.proto
 
 /// La linea de un estado citado: su texto, o el tipo cuando es multimedia.
 pub fn status_preview(message: wf.protocol.Message, catalog: wf.i18n.Catalog) -> str {
-    let generic = wf.app.helpers.message_preview(message.clone(), catalog.clone())
+    let generic = wf.app.helpers.message_preview(message.clone(), catalog)
     if generic != catalog.t("Media message") {
         return generic
     }
@@ -766,7 +787,7 @@ pub fn reply_context(
             }
             match store.message_by_id(chat.id.clone(), message_id.clone()) {
                 Option.Some(message) => Option.Some(ReplyContext {
-                    sender: quoted_author_name(store, chat, message.clone(), catalog.clone())
+                    sender: quoted_author_name(store, chat, message.clone(), catalog)
                     preview: wf.app.helpers.message_preview(message, catalog)
                 }),
                 Option.None => Option.Some(ReplyContext {
@@ -803,7 +824,7 @@ pub fn bubble_reply_info(
             catalog.t("Your status")
         } else {
             match store.message_by_id(chat.id.clone(), message.reply_to_message_id.clone()) {
-                Option.Some(target) => quoted_author_name(store, chat, target, catalog.clone()),
+                Option.Some(target) => quoted_author_name(store, chat, target, catalog),
                 Option.None => catalog.t("Status")
             }
         }
@@ -816,11 +837,11 @@ pub fn bubble_reply_info(
     }
     if status_reply {
         let author = match status_message(store, message.reply_to_message_id.clone()) {
-            Option.Some(target) => quoted_author_name(store, chat.clone(), target, catalog.clone()),
+            Option.Some(target) => quoted_author_name(store, chat.clone(), target, catalog),
             Option.None => catalog.t("Status")
         }
         let preview = match status_message(store, message.reply_to_message_id.clone()) {
-            Option.Some(target) => status_preview(target, catalog.clone()),
+            Option.Some(target) => status_preview(target, catalog),
             Option.None => catalog.t("Status unavailable")
         }
         return BubbleReplyInfo {
@@ -832,7 +853,7 @@ pub fn bubble_reply_info(
     }
     match store.message_by_id(chat.id.clone(), message.reply_to_message_id.clone()) {
         Option.Some(target) => BubbleReplyInfo {
-            author: Option.Some(quoted_author_name(store, chat, target.clone(), catalog.clone()))
+            author: Option.Some(quoted_author_name(store, chat, target.clone(), catalog))
             preview: Option.Some(wf.app.helpers.message_preview(target, catalog))
             status_reply: false
             status_mention: false
@@ -926,7 +947,7 @@ pub fn pinned_bar_info(
     let count = pins.len()
     let target = first.message_id.clone()
     let preview = match first.message.clone() {
-        Option.Some(message) => wf.app.helpers.message_preview(message, catalog.clone()),
+        Option.Some(message) => wf.app.helpers.message_preview(message, catalog),
         Option.None => ""
     }
     let label = if count == 1u64 {
@@ -2920,7 +2941,7 @@ pub fn update(
                     .Photo => ConversationAction.ChooseImage,
                     .Poll => {
                         state.poll_composer_open = true
-                        let composer_state = wf.app.message_actions.PollComposerState.new(catalog.clone())
+                        let composer_state = wf.app.message_actions.PollComposerState.new(catalog)
                         composer_state.scale = wf.app.message_actions.normalized_ui_scale(state.ui_scale)
                         state.poll_composer = composer_state
                         state.attachment_bar.open = false
@@ -2946,7 +2967,7 @@ pub fn update(
             match store.selected_chat_id.clone() {
                 Option.Some(_) => {
                     state.poll_composer_open = true
-                    let composer_state = wf.app.message_actions.PollComposerState.new(catalog.clone())
+                    let composer_state = wf.app.message_actions.PollComposerState.new(catalog)
                     composer_state.scale = wf.app.message_actions.normalized_ui_scale(state.ui_scale)
                     state.poll_composer = composer_state
                     state.attachment_bar.open = false
@@ -3296,7 +3317,91 @@ pub fn update(
                 }
             }
         }
+        .VoicePlay { message_id } => {
+            match voice_action_target(store, message_id.clone()) {
+                Option.Some((chat_id, path, duration)) => ConversationAction.VoicePlay {
+                    chat_id: chat_id
+                    message_id: message_id
+                    path: path
+                    duration: duration
+                },
+                Option.None => ConversationAction.None,
+            }
+        },
+        .VoiceSeekFraction { message_id, fraction } => {
+            match voice_action_target(store, message_id.clone()) {
+                Option.Some((chat_id, path, duration)) => ConversationAction.VoiceSeekFraction {
+                    chat_id: chat_id
+                    message_id: message_id
+                    fraction: fraction
+                    path: path
+                    duration: duration
+                },
+                Option.None => ConversationAction.None,
+            }
+        },
+        .VoiceSpeed { message_id } => {
+            match voice_action_target(store, message_id.clone()) {
+                Option.Some((chat_id, _path, _duration)) => ConversationAction.VoiceSpeed {
+                    chat_id: chat_id
+                    message_id: message_id
+                    speed: wf.app.audio.next_speed(state.voice.speed)
+                },
+                Option.None => ConversationAction.None,
+            }
+        },
+        .VoiceTranscribe { message_id } => {
+            match voice_action_target(store, message_id.clone()) {
+                Option.Some((chat_id, path, _duration)) => ConversationAction.VoiceTranscribe {
+                    chat_id: chat_id
+                    message_id: message_id
+                    path: path
+                },
+                Option.None => ConversationAction.None,
+            }
+        },
+        .VoiceSave { message_id } => {
+            match voice_action_target(store, message_id.clone()) {
+                Option.Some((chat_id, path, _duration)) => ConversationAction.VoiceSave {
+                    chat_id: chat_id
+                    message_id: message_id
+                    path: path
+                },
+                Option.None => ConversationAction.None,
+            }
+        },
         .Noop => ConversationAction.None,
+    }
+}
+
+/// Ubica el adjunto de audio de un mensaje del chat seleccionado para las
+/// acciones de la nota de voz (chat, ruta local y duracion).
+priv fn voice_action_target(
+    store: wf.model.Store,
+    message_id: str,
+) -> Option<(str, str, f32)> {
+    let chat_id = match store.selected_chat_id.clone() {
+        Option.Some(id) => id,
+        Option.None => return Option<(str, str, f32)>.None,
+    }
+    let message = match store.message_by_id(chat_id.clone(), message_id.clone()) {
+        Option.Some(value) => value,
+        Option.None => return Option<(str, str, f32)>.None,
+    }
+    match message.content.clone() {
+        Option.Some(.Attachment(attachment)) => {
+            let playable = attachment.voice_note || attachment.kind == "audio" || attachment.mime_type.starts_with("audio/")
+            if playable {
+                Option<(str, str, f32)>.Some((
+                    chat_id,
+                    attachment.local_path.clone(),
+                    attachment.duration_seconds.to_f32(),
+                ))
+            } else {
+                Option<(str, str, f32)>.None
+            }
+        }
+        _ => Option<(str, str, f32)>.None,
     }
 }
 
@@ -3507,7 +3612,7 @@ pub fn draw_header(
         _ => false
     }
     let typing = wf.app.sidebar.typing_label(
-        store.clone(),
+        store,
         chat.id.clone(),
         is_group,
         state.now_ms,
@@ -3518,10 +3623,10 @@ pub fn draw_header(
     }
     let identity_line = header_identity_line(
         state.clone(),
-        store.clone(),
+        store,
         chat.clone(),
         typing,
-        catalog.clone(),
+        catalog,
     )
     let subtitle_color = if header_typing {
         if pal.is_dark {
@@ -3577,7 +3682,7 @@ pub fn draw_header(
                 mut v,
                 "header-avatar",
                 chat.title.clone(),
-                ui.ImageId.none(),
+                state.header_avatar,
                 HEADER_AVATAR_SIZE * scale,
                 pal,
             )
@@ -3867,7 +3972,7 @@ pub fn draw_banners(
     if state.offline_outbox_len > 0u64 {
         let bar_st = v.style(ui.Style { bg: .Some(pal.accent.with_alpha(0.14)) })
         let txt_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg))
-        let label = offline_outbox_label(state.offline_outbox_len, catalog.clone())
+        let label = offline_outbox_label(state.offline_outbox_len, catalog)
         v.row("offline-outbox-banner", ui.Box {
             w: .Fill
             h: .Hug
@@ -3894,7 +3999,7 @@ pub fn draw_banners(
             pad: ui.Insets.xy(16.0 * scale, 8.0 * scale)
             style: bar_st
         }, { mut v =>
-            v.text("label", offline_banner_text(catalog.clone()), txt_st)
+            v.text("label", offline_banner_text(catalog), txt_st)
         })
     }
 }
@@ -3963,7 +4068,7 @@ pub fn draw_footer(
                             Option.Some(flash.clone()),
                             pal,
                             scale,
-                            catalog.clone(),
+                            catalog,
                         )
                     },
                 )
@@ -3979,7 +4084,7 @@ pub fn draw_footer(
                     state.chat_drafts.clone(),
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             },
         )
@@ -3994,7 +4099,7 @@ pub fn draw_footer(
                         pal,
                         scale,
                         viewport_h,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             )
@@ -4011,7 +4116,7 @@ pub fn draw_footer(
                         state.sticker_images.clone(),
                         pal,
                         scale,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             )
@@ -4027,13 +4132,13 @@ pub fn draw_footer(
                         state.gif_images.clone(),
                         pal,
                         scale,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             )
         }
         if mention_picker_visible(state.clone(), chat.id.clone()) {
-            draw_mention_picker(mut v, state.clone(), pal, scale, catalog.clone())
+            draw_mention_picker(mut v, state.clone(), pal, scale, catalog)
         }
         if state.attachment_bar.open {
             v.row("attachment-bar-wrap", ui.Box {
@@ -4049,7 +4154,7 @@ pub fn draw_footer(
                             mut child,
                             state.attachment_bar.clone(),
                             pal,
-                            catalog.clone(),
+                            catalog,
                         )
                     },
                 )
@@ -4070,48 +4175,48 @@ pub fn draw_footer(
                             mut child,
                             state.poll_composer.clone(),
                             pal,
-                            catalog.clone(),
+                            catalog,
                         )
                     },
                 )
             })
         }
-        draw_quick_templates(mut v, state.clone(), pal, scale, catalog.clone())
+        draw_quick_templates(mut v, state.clone(), pal, scale, catalog)
         draw_typing_line(
             mut v,
             state.clone(),
-            store.clone(),
+            store,
             chat.clone(),
             pal,
             scale,
-            catalog.clone(),
+            catalog,
         )
         draw_reply_bar(
             mut v,
             state.clone(),
-            store.clone(),
+            store,
             chat.clone(),
             pal,
             scale,
-            catalog.clone(),
+            catalog,
         )
         wf.app.uix.divider_h(mut v, "footer-divider", pal.border)
         if state.composer_link.visible() {
-            draw_composer_link(mut v, state.clone(), pal, scale, catalog.clone())
+            draw_composer_link(mut v, state.clone(), pal, scale, catalog)
         }
         match state.recording.clone() {
             Option.Some(rec) => {
-                draw_recording_pill(mut v, rec, pal, scale, catalog.clone())
+                draw_recording_pill(mut v, rec, pal, scale, catalog)
             }
             Option.None => {
                 draw_composer_pill(
                     mut v,
                     state.clone(),
-                    store.clone(),
+                    store,
                     chat.clone(),
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             }
         }
@@ -4315,7 +4420,7 @@ pub fn draw_composer_pill(
                 connected,
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             )
         })
     })
@@ -4465,7 +4570,7 @@ pub fn draw_recording_pill(
                     v.text("rec-timer", timer.clone(), timer_st)
                     v.text(
                         "rec-sending",
-                        recording_sending_label(catalog.clone()),
+                        recording_sending_label(catalog),
                         sending_st,
                     )
                 })
@@ -4491,10 +4596,17 @@ pub fn draw_recording_pill(
                     align: .Center
                 }, { mut v =>
                     let dot_bg = if rec.paused { pal.fg_muted } else { pal.danger }
+                    // Pulso real del punto rojo con las curvas de wf.app.motion.
+                    let pulse_ms = (rec.elapsed_seconds * 1000.0).to_u64()
+                    let dot_opacity = wf.app.motion.record_pulse_alpha(pulse_ms, false)
                     v.row("rec-dot", ui.Box {
                         w: .Fixed { pt: RECORDING_DOT_SIZE * scale }
                         h: .Fixed { pt: RECORDING_DOT_SIZE * scale }
-                        style: v.style(ui.Style { bg: .Some(dot_bg), radius: 4.0 * scale })
+                        style: v.style(ui.Style {
+                            bg: .Some(dot_bg)
+                            radius: 4.0 * scale
+                            opacity: if rec.paused { 1.0 } else { dot_opacity }
+                        })
                     }, { mut _v => () })
                     v.text("rec-timer", timer.clone(), timer_st)
                 })
@@ -4697,7 +4809,7 @@ pub fn draw_quick_templates(
     let items = match quick_templates_for_text(
         state.settings.clone(),
         state.text.clone(),
-        catalog.clone(),
+        catalog,
     ) {
         Option.Some(list) => list,
         Option.None => return
@@ -4766,7 +4878,7 @@ pub fn draw_typing_line(
         _ => false
     }
     let line = match wf.app.sidebar.typing_label(
-        store.clone(),
+        store,
         chat.id.clone(),
         is_group,
         state.now_ms,
@@ -4880,17 +4992,17 @@ pub fn draw_reply_bar(
             draw_edit_bar(
                 mut v,
                 message_id,
-                store.clone(),
+                store,
                 chat.clone(),
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             )
             return
         }
         Option.None => (),
     }
-    let context = match reply_context(state.clone(), store.clone(), chat.clone(), catalog.clone()) {
+    let context = match reply_context(state.clone(), store, chat.clone(), catalog) {
         Option.Some(value) => value,
         Option.None => return
     }
@@ -4984,7 +5096,7 @@ pub fn draw_chat_search_bar(
         font: .Some(ui.Font.sized(13.5 * scale, ui.FACE_REGULAR))
         style: input_st
     }
-    let counter_text = chat_search_counter(state.clone(), catalog.clone())
+    let counter_text = chat_search_counter(state.clone(), catalog)
     let counter_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
     let hover = pal.bg_hover
     v.row("chat-search-bar", ui.Box {
@@ -5148,15 +5260,15 @@ pub fn message_bubble_ctx(
     let starts_cluster = starts_cluster(messages.clone(), index, state.tz_offset_min)
     let reply = bubble_reply_info(
         message.clone(),
-        store.clone(),
+        store,
         chat.clone(),
-        catalog.clone(),
+        catalog,
     )
     let sender_name = bubble_sender_name(
         state.clone(),
-        store.clone(),
+        store,
         message.clone(),
-        catalog.clone(),
+        catalog,
     )
     wf.app.message_view.BubbleCtx {
         pal: pal
@@ -5172,10 +5284,85 @@ pub fn message_bubble_ctx(
         rich_documents: state.settings.rich_documents
         starts_cluster: starts_cluster
         status_reply: reply.status_reply
-        image_id: ui.ImageId.none()
+        image_id: match state.message_images.lookup_str(message.id.clone()) {
+            .Some(id) => id,
+            .None => ui.ImageId.none(),
+        }
         mention_names: message.mention_texts.clone()
         max_width: bubble_width
     }
+}
+
+/// Dibuja los controles reales de una nota de voz o audio del hilo cuando el
+/// archivo esta descargado (W3-S2: render_voice_controls_fraction con seek por
+/// fraccion, velocidad, transcripcion local y guardar).
+priv fn draw_voice_controls_for_message(
+    mut v: ui.View<ConversationMsg>,
+    key: str,
+    message: wf.protocol.Message,
+    state: ConversationState,
+    store: wf.model.Store,
+    chat: wf.protocol.Chat,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) needs { std.sys.Fs } {
+    let attachment = match message.content.clone() {
+        Option.Some(.Attachment(value)) => value,
+        _ => return,
+    }
+    let playable = wf.app.attachments.is_playable_voice_note(store, attachment.clone())
+        || wf.app.attachments.is_playable_audio_file(store, attachment.clone())
+    if !playable {
+        return
+    }
+    let message_id = message.id.clone()
+    let voice_key = (chat.id.clone(), message_id.clone())
+    let active = wf.app.audio.VoiceState.is_on(state.voice.clone(), voice_key.clone())
+    let voice_view = if active {
+        state.voice.clone()
+    } else {
+        wf.app.audio.VoiceState.default()
+    }
+    let wave: Vec<f32> = match wf.app.audio.VoiceState.wave_for(state.voice.clone(), voice_key) {
+        Option.Some(values) => values,
+        Option.None => Vec<f32>.new(),
+    }
+    let transcript = if active {
+        state.voice_transcript.clone()
+    } else {
+        wf.app.audio.TranscriptionState.idle()
+    }
+    let now_ms = if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
+    let play_msg = ConversationMsg.VoicePlay { message_id: message_id.clone() }
+    let speed_msg = ConversationMsg.VoiceSpeed { message_id: message_id.clone() }
+    let transcribe_msg = ConversationMsg.VoiceTranscribe { message_id: message_id.clone() }
+    let save_msg = ConversationMsg.VoiceSave { message_id: message_id.clone() }
+    v.row("${key}-voice-row", ui.Box {
+        w: .Fill
+        h: .Hug
+        justify: if message.from_me { .End } else { .Start }
+        pad: ui.Insets { left: 0.0, top: 4.0 * scale, right: 0.0, bottom: 0.0 }
+    }, { mut v =>
+        wf.app.audio.render_voice_controls_fraction(
+            mut v,
+            "${key}-voice",
+            pal,
+            scale,
+            catalog,
+            voice_view,
+            active,
+            now_ms,
+            attachment.duration_seconds.to_f32(),
+            wave.view_of(),
+            transcript,
+            Option<ConversationMsg>.Some(play_msg),
+            Option<ConversationMsg>.Some(speed_msg),
+            { fraction => ConversationMsg.VoiceSeekFraction { message_id: message_id.clone(), fraction: fraction } },
+            Option<ConversationMsg>.Some(transcribe_msg),
+            Option<ConversationMsg>.Some(save_msg),
+        )
+    })
 }
 
 /// Dibuja una burbuja del hilo con sus interacciones conectadas al reducer.
@@ -5210,7 +5397,7 @@ pub fn draw_single_message(
     bubble_width: f32,
     selection: Option<MessageSelection>,
     catalog: wf.i18n.Catalog,
-) {
+) needs { std.sys.Fs } {
     if index >= messages.len() {
         return
     }
@@ -5221,7 +5408,7 @@ pub fn draw_single_message(
             message.timestamp_ms,
             state.now_ms,
             state.tz_offset_min,
-            catalog.clone(),
+            catalog,
         )
         if !label.is_empty() {
             draw_day_separator(
@@ -5237,7 +5424,7 @@ pub fn draw_single_message(
     let gap = cluster_extra_gap(index, starts_cluster, starts_day, scale)
     let ctx = message_bubble_ctx(
         state.clone(),
-        store.clone(),
+        store,
         chat.clone(),
         message.clone(),
         messages.clone(),
@@ -5245,7 +5432,7 @@ pub fn draw_single_message(
         pal,
         scale,
         bubble_width,
-        catalog.clone(),
+        catalog,
     )
     let is_target = match state.search_target_message_id.clone() {
         Option.Some(id) => id == message.id,
@@ -5323,6 +5510,17 @@ pub fn draw_single_message(
                                 ctx.clone(),
                             )
                         }
+                        draw_voice_controls_for_message(
+                            mut v,
+                            "sel-${index}",
+                            message.clone(),
+                            state.clone(),
+                            store,
+                            chat.clone(),
+                            pal,
+                            scale,
+                            catalog,
+                        )
                     })
                 })
             }
@@ -5348,6 +5546,17 @@ pub fn draw_single_message(
                         ctx.clone(),
                     )
                 }
+                draw_voice_controls_for_message(
+                    mut v,
+                    "msg-${index}",
+                    message.clone(),
+                    state.clone(),
+                    store,
+                    chat.clone(),
+                    pal,
+                    scale,
+                    catalog,
+                )
             }
         }
     })
@@ -5382,7 +5591,7 @@ pub fn draw_album_row(
             first.timestamp_ms,
             state.now_ms,
             state.tz_offset_min,
-            catalog.clone(),
+            catalog,
         )
     } else {
         ""
@@ -5412,7 +5621,7 @@ pub fn draw_album_row(
     let reply_meta = wf.app.album.album_reply_meta(
         first.reply_to_message_id.clone(),
         store.clone().message_by_id(chat.id.clone(), first.reply_to_message_id.clone()),
-        catalog.clone(),
+        catalog,
     )
     let reply_sender = match reply_meta.clone() {
         Option.Some(meta) => meta.sender.clone(),
@@ -5488,7 +5697,7 @@ pub fn draw_album_row(
                 bubble.clone(),
                 images.clone(),
                 pal,
-                catalog.clone(),
+                catalog,
             )
         },
     )
@@ -5530,14 +5739,14 @@ pub fn draw_messages(
                     di,
                     index,
                     state.clone(),
-                    store.clone(),
+                    store,
                     chat.clone(),
                     messages.clone(),
                     pal,
                     scale,
                     bubble_width,
                     selection.clone(),
-                    catalog.clone(),
+                    catalog,
                 )
             }
             .PhotoAlbum { group } => {
@@ -5546,14 +5755,14 @@ pub fn draw_messages(
                     di,
                     group.indices.clone(),
                     state.clone(),
-                    store.clone(),
+                    store,
                     chat.clone(),
                     messages.clone(),
                     pal,
                     scale,
                     bubble_width,
                     is_group,
-                    catalog.clone(),
+                    catalog,
                 )
             }
             .ZapStack { group } => {
@@ -5569,7 +5778,7 @@ pub fn draw_messages(
                         first.timestamp_ms,
                         state.now_ms,
                         state.tz_offset_min,
-                        catalog.clone(),
+                        catalog,
                     )
                     if !label.is_empty() {
                         draw_day_separator(mut v, "day-${di}", label, pal, scale)
@@ -5594,7 +5803,7 @@ pub fn draw_messages(
                         }
                         let ctx = message_bubble_ctx(
                             state.clone(),
-                            store.clone(),
+                            store,
                             chat.clone(),
                             messages[idx].clone(),
                             messages.clone(),
@@ -5602,7 +5811,7 @@ pub fn draw_messages(
                             pal,
                             scale,
                             bubble_width,
-                            catalog.clone(),
+                            catalog,
                         )
                         wf.app.message_view.bubble(
                             mut v,
@@ -5644,13 +5853,17 @@ pub fn draw_wallpaper(
         }
         WallpaperMode.Image => {
             let st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
-            // El bitmap del archivo de configuracion necesita el registro de
-            // imagenes del host; el modo se conserva y pinta el fondo base.
+            let width = std.f32.max(viewport_w, 1.0)
+            let height = std.f32.max(viewport_h, 1.0)
             v.col("wallpaper-image", ui.Box {
                 w: .Fill
                 h: .Fill
                 style: st
-            }, { mut _v => () })
+            }, { mut v =>
+                if !state.wallpaper_image.is_none() {
+                    v.image("wallpaper-bitmap", ui.Size { w: width, h: height }, state.wallpaper_image)
+                }
+            })
         }
         WallpaperMode.Pattern => {
             let cells = wallpaper_cells(
@@ -5974,20 +6187,20 @@ pub fn draw_search_result_row(
             } else if chat.last_message_from_me {
                 let cleaned = wf.app.sidebar.chat_preview(
                     chat.last_message_preview.clone(),
-                    catalog.clone(),
+                    catalog,
                 )
                 catalog.t_args("You: {preview}", [("preview", cleaned)])
             } else {
                 wf.app.sidebar.chat_preview(
                     chat.last_message_preview.clone(),
-                    catalog.clone(),
+                    catalog,
                 )
             }
             let time = wf.app.sidebar.chat_time_label(
                 chat.last_message_timestamp_ms,
                 state.now_ms,
                 state.tz_offset_min,
-                date_locale(catalog.clone()),
+                date_locale(catalog),
             )
             let group = match chat.kind {
                 .Group => true,
@@ -6080,7 +6293,7 @@ pub fn draw_search_result_row(
                 message.timestamp_ms,
                 state.now_ms,
                 state.tz_offset_min,
-                date_locale(catalog.clone()),
+                date_locale(catalog),
             )
             let row_st = v.style(ui.Style {
                 bg: row_bg
@@ -6164,7 +6377,7 @@ pub fn draw_search_results(
         state.search_pending,
         state.search_error.clone(),
         query_len,
-        catalog.clone(),
+        catalog,
     )
     v.col("search-results-overlay", ui.Box {
         w: .Fill
@@ -6187,7 +6400,7 @@ pub fn draw_search_results(
                 })
             }
             Option.None => {
-                let rows = SearchResults.rows(results.clone(), catalog.clone())
+                let rows = SearchResults.rows(results.clone(), catalog)
                 v.scroll("search-result-list", ui.Box {
                     w: .Fill
                     h: .Fill
@@ -6208,13 +6421,13 @@ pub fn draw_search_results(
                             state.clone(),
                             pal,
                             scale,
-                            catalog.clone(),
+                            catalog,
                         )
                     }
                 })
             }
         }
-        match search_footer_hint(query_len, catalog.clone()) {
+        match search_footer_hint(query_len, catalog) {
             Option.Some(hint) => {
                 let hint_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
                 v.row("search-footer-hint", ui.Box {
@@ -6256,7 +6469,7 @@ pub fn draw(
     let chat = match store.selected_chat() {
         Option.Some(value) => value,
         Option.None => {
-            draw_empty(mut v, pal, scale, catalog.clone())
+            draw_empty(mut v, pal, scale, catalog)
             return
         }
     }
@@ -6274,7 +6487,7 @@ pub fn draw(
                 scale,
                 safe_w,
                 safe_h,
-                catalog.clone(),
+                catalog,
             )
         })
         return
@@ -6303,7 +6516,7 @@ pub fn draw(
         mut measure_store,
         messages.clone(),
         measure_ctx.clone(),
-        catalog.clone(),
+        catalog,
         wf.app.measure.estimate_shape,
         wf.app.measure.bubble_time_width_estimate,
     )
@@ -6312,7 +6525,7 @@ pub fn draw(
         messages.clone(),
         measure_ctx,
         state.now_ms,
-        catalog.clone(),
+        catalog,
         wf.app.measure.estimate_shape,
     )
     let rows = measure_store.display_rows.clone()
@@ -6327,11 +6540,11 @@ pub fn draw(
         draw_header(
             mut v,
             state.clone(),
-            store.clone(),
+            store,
             chat.clone(),
             pal,
             scale,
-            catalog.clone(),
+            catalog,
         )
         wf.app.uix.divider_h(mut v, "header-divider", pal.border)
         if selection_bar_visible(state.clone()) {
@@ -6341,11 +6554,11 @@ pub fn draw(
                 messages.clone(),
                 pal,
                 scale,
-                catalog.clone(),
+                catalog,
             )
             wf.app.uix.divider_h(mut v, "selection-divider", pal.border)
         }
-        match pinned_bar_info(state.pinned_messages.clone(), catalog.clone()) {
+        match pinned_bar_info(state.pinned_messages.clone(), catalog) {
             Option.Some(info) => {
                 draw_pinned_bar(mut v, info, pal, scale)
                 wf.app.uix.divider_h(mut v, "pinned-divider", pal.border)
@@ -6365,11 +6578,11 @@ pub fn draw(
                     state.clone(),
                     pal,
                     scale,
-                    catalog.clone(),
+                    catalog,
                 )
             }
             if state.has_older_messages {
-                draw_load_older(mut v, pal, scale, catalog.clone())
+                draw_load_older(mut v, pal, scale, catalog)
             }
             v.stack("message-stage", ui.Box {
                 w: .Fill
@@ -6397,14 +6610,14 @@ pub fn draw(
                         draw_messages(
                             mut v,
                             state.clone(),
-                            store.clone(),
+                            store,
                             chat.clone(),
                             messages.clone(),
                             rows.clone(),
                             pal,
                             scale,
                             bubble_width,
-                            catalog.clone(),
+                            catalog,
                         )
                     })
                 }
@@ -6417,20 +6630,20 @@ pub fn draw(
         draw_banners(
             mut v,
             state.clone(),
-            store.clone(),
+            store,
             pal,
             scale,
-            catalog.clone(),
+            catalog,
         )
         draw_footer(
             mut v,
             state.clone(),
-            store.clone(),
+            store,
             chat.clone(),
             pal,
             scale,
             safe_h,
-            catalog.clone(),
+            catalog,
         )
     })
     match state.message_menu.clone() {
@@ -6443,7 +6656,7 @@ pub fn draw(
                         mut child,
                         menu.clone(),
                         pal,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             )
@@ -6460,7 +6673,7 @@ pub fn draw(
                         mut child,
                         picker.clone(),
                         pal,
-                        catalog.clone(),
+                        catalog,
                     )
                 },
             )

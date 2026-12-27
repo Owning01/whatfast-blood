@@ -1277,8 +1277,8 @@ test "overlay_host: avatar, view once, delete status y video fullscreen" {
     let seeked = wf.app.overlay_host.seek_video(mut state, 10.0)
     assert approx(seeked, 10.0)
     match wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoSeek, ctx) {
-        .None => (),
-        _ => assert false
+        .VideoSeek { seconds } => assert approx(seconds, 10.0),
+        _ => assert false,
     }
     let fwd = wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoForward5, ctx)
     match fwd {
@@ -3360,4 +3360,269 @@ test "overlay_host: render apilado y draw_with" {
     let v = ui.View.new<HostProbe>(4096u64, 1200.0, 800.0)
     wf.app.overlay_host.draw_with(mut v, state, dark_ctx, { m => HostProbe.Host { msg: m.clone() } })
     assert v.node_count() > 60u64
+}
+
+test "overlay_host: video seek fraction, step, volume, tick and events" {
+    let ctx = base_ctx()
+    let state = wf.app.overlay_host.OverlayHostState.new()
+    let attachment = video_attachment(ctx)
+    wf.app.overlay_host.open_video_fullscreen(mut state, "c1", "m6", attachment, true, 0.8, false)
+    // Duracion del adjunto: 30 s. start_session deja active/playing/buffering.
+    assert approx(state.video_playback.duration, 30.0)
+    assert state.video_playback.active && state.video_playback.playing
+    assert state.video_playback.buffering
+
+    // Fraccion 0.25 -> 7.5 s en OverlayAction.VideoSeek y en VideoPlayback.
+    match wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: 0.25 },
+        ctx,
+    ) {
+        .VideoSeek { seconds } => assert approx(seconds, 7.5),
+        _ => assert false,
+    }
+    assert approx(state.video_playback.position, 7.5)
+    assert state.video_playback.seek_generation > 0u64
+    assert state.video_playback.buffering
+
+    // SeekSeconds directo con clamp a duracion y marcas de ended.
+    match wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoSeekSeconds { seconds: 120.0 },
+        ctx,
+    ) {
+        .VideoSeek { seconds } => assert approx(seconds, 30.0),
+        _ => assert false,
+    }
+    assert approx(state.video_playback.position, 30.0)
+    assert state.video_playback.ended
+    // Fraccion negativa -> 0 y limpia ended.
+    match wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: -1.0 },
+        ctx,
+    ) {
+        .VideoSeek { seconds } => assert approx(seconds, 0.0),
+        _ => assert false,
+    }
+    assert approx(state.video_playback.position, 0.0)
+    assert !state.video_playback.ended
+
+    // seek_video_fraction y step_video directos.
+    assert approx(wf.app.overlay_host.seek_video_fraction(mut state, 0.5), 15.0)
+    assert approx(wf.app.overlay_host.step_video(mut state, 5.0), 20.0)
+    assert approx(wf.app.overlay_host.step_video(mut state, -5.0), 15.0)
+    assert approx(wf.app.overlay_host.step_video(mut state, 100.0), 30.0)
+    assert state.video_playback.ended
+    wf.app.overlay_host.seek_video(mut state, 10.0)
+    // VideoForward5 / VideoBack5 ahora usan step_video (mismo resultado).
+    match wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoForward5, ctx) {
+        .VideoSeek { seconds } => assert approx(seconds, 15.0),
+        _ => assert false,
+    }
+    match wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoBack5, ctx) {
+        .VideoSeek { seconds } => assert approx(seconds, 10.0),
+        _ => assert false,
+    }
+
+    // Volumen y mute.
+    expect_none(wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoSetVolume { volume: 0.3 },
+        ctx,
+    ))
+    assert approx(state.video_playback.volume, 0.3)
+    assert !state.video_playback.muted
+    expect_none(wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoSetVolume { volume: 5.0 },
+        ctx,
+    ))
+    assert approx(state.video_playback.volume, 1.0)
+    match wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoMute, ctx) {
+        .VideoMute { muted } => assert muted,
+        _ => assert false,
+    }
+    assert state.video_playback.muted
+    assert !wf.app.overlay_host.toggle_video_mute(mut state)
+    assert !state.video_playback.muted
+    wf.app.overlay_host.set_video_volume(mut state, 0.0)
+    assert approx(state.video_playback.volume, 0.0)
+    // Mute con volumen 0 no silencia: restaura MUTE_RESTORE_VOLUME.
+    assert !wf.app.overlay_host.toggle_video_mute(mut state)
+    assert approx(state.video_playback.volume, wf.app.video.MUTE_RESTORE_VOLUME)
+    assert !state.video_playback.muted
+    // Ahora si silencia sin perder el volumen.
+    assert wf.app.overlay_host.toggle_video_mute(mut state)
+    assert state.video_playback.muted
+    assert approx(state.video_playback.volume, wf.app.video.MUTE_RESTORE_VOLUME)
+
+    // Tick con speed 2x y luego llegada al final.
+    wf.app.overlay_host.seek_video(mut state, 0.0)
+    state.video_playback.playing = true
+    state.video_playback.active = true
+    state.video_playback.ended = false
+    state.video_playback.speed = 2.0
+    assert wf.app.overlay_host.tick_video(mut state, 1000i64)
+    assert approx(state.video_playback.position, 2.0)
+    expect_none(wf.app.overlay_host.update(
+        mut state,
+        wf.app.overlay_host.OverlayMsg.VideoTick { delta_ms: 500i64 },
+        ctx,
+    ))
+    assert approx(state.video_playback.position, 3.0)
+    state.video_playback.speed = 1.0
+    assert wf.app.overlay_host.tick_video(mut state, 60_000i64)
+    assert state.video_playback.ended
+    assert !state.video_playback.playing
+
+    // apply_video_event con Frame valido (2x2) limpia buffering, fija frame y posicion.
+    state.video_playback.buffering = true
+    state.video_playback.ended = false
+    state.video_playback.active = true
+    state.video_playback.playing = true
+    state.video_playback.seek_generation = 1u64
+    state.video_playback.duration = 30.0
+    let pixels: Vec<u8> = []
+    for i in 0..16u64 {
+        pixels.push(10u8)
+    }
+    let frame = wf.app.video.VideoFrame { width: 2u32, height: 2u32, bgra: pixels }
+    let event = wf.app.video.VideoEvent.Frame {
+        key: ("c1", "m6")
+        frame: frame
+        position: 4.0
+        generation: 1u64
+    }
+    assert wf.app.overlay_host.apply_video_event(mut state, event, ui.ImageId.none(), false)
+    assert !state.video_playback.buffering
+    assert state.video_playback.frame is .Some(_)
+    assert approx(state.video_playback.position, 4.0)
+    // Evento de otra clave no se aplica.
+    let other_event = wf.app.video.VideoEvent.Finished { key: ("otro", "x") }
+    assert !wf.app.overlay_host.apply_video_event(mut state, other_event, ui.ImageId.none(), false)
+    assert state.video_playback.playing
+    // Finished de la clave activa -> ended y sin reproduccion.
+    let fin = wf.app.video.VideoEvent.Finished { key: ("c1", "m6") }
+    assert wf.app.overlay_host.apply_video_event(mut state, fin, ui.ImageId.none(), false)
+    assert state.video_playback.ended && !state.video_playback.playing
+
+    // video_player_for_state refleja el estado visible.
+    state.video_playback.position = 6.0
+    state.video_playback.speed = 1.5
+    state.video_playback.volume = 0.4
+    let player = wf.app.overlay_host.video_player_for_state(state)
+    assert approx(player.position, 6.0)
+    assert approx(player.speed, 1.5)
+    assert approx(player.volume, 0.4)
+    assert !player.playing
+
+    // draw con el visor fullscreen abierto (barra con on_drag y controles).
+    let dark_nodes = nodes(state, ctx, 1200.0, 800.0)
+    let light_nodes = nodes(state, with_pal(ctx, light()), 1200.0, 800.0)
+    assert dark_nodes > 20u64
+    assert light_nodes > 20u64
+}
+
+test "overlay_host: real ffmpeg frame capture fills VideoPlayback" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        let ctx = base_ctx()
+        match wf.media.ffmpeg.ffmpeg() {
+            .Some(tool) => {
+                let tmp = std.r#test.TempDir.with_prefix("wf-overlay-video")?
+                defer std.r#test.TempDir.close_quiet(move tmp)
+                let dir = std.r#test.TempDir.path(tmp)
+                let clip = wf.platform.path_join(dir.clone(), "clip.mp4")
+                let gen: Vec<str> = []
+                gen.push("-hide_banner")
+                gen.push("-loglevel")
+                gen.push("error")
+                gen.push("-y")
+                gen.push("-f")
+                gen.push("lavfi")
+                gen.push("-i")
+                gen.push("color=c=blue:s=64x48:r=10:d=1")
+                gen.push("-c:v")
+                gen.push("mpeg4")
+                gen.push("-q:v")
+                gen.push("5")
+                gen.push(clip.clone())
+                match wf.media.ffmpeg.run_args(tool, gen, 30_000u64) {
+                    .Some(out) => assert out.code == 0i32,
+                    .None => assert false,
+                }
+                let state = wf.app.overlay_host.OverlayHostState.new()
+                let attachment = wf.protocol.AttachmentContent {
+                    kind: "video".clone()
+                    mime_type: "video/mp4".clone()
+                    file_name: "clip.mp4".clone()
+                    local_path: clip.clone()
+                    downloadable: true
+                    width: 64u32
+                    height: 48u32
+                    duration_seconds: 1u32
+                }
+                wf.app.overlay_host.open_video_fullscreen(
+                    mut state,
+                    "c1",
+                    "m6",
+                    attachment,
+                    true,
+                    1.0,
+                    false,
+                )
+                // Sin decodificar todavia: buffering activo.
+                assert state.video_playback.buffering
+                assert wf.app.overlay_host.capture_video_frame(mut state, ui.ImageId.none(), false)
+                assert !state.video_playback.buffering
+                assert state.video_playback.frame is .Some(_)
+                assert !state.video_playback.ended
+                // seek a la mitad y capturar otro cuadro real.
+                wf.app.overlay_host.seek_video_fraction(mut state, 0.5)
+                assert state.video_playback.buffering
+                assert wf.app.overlay_host.capture_video_frame(mut state, ui.ImageId.none(), false)
+                assert !state.video_playback.buffering
+                // tick con frame: avanza y decodifica.
+                state.video_playback.playing = true
+                state.video_playback.active = true
+                state.video_playback.speed = 1.0
+                let ticked = wf.app.overlay_host.tick_video_with_frame(
+                    mut state,
+                    100i64,
+                    ui.ImageId.none(),
+                    false,
+                )
+                assert ticked
+                // Archivo inexistente: Failed deja error visible.
+                let broken = wf.app.overlay_host.OverlayHostState.new()
+                let missing = wf.protocol.AttachmentContent {
+                    kind: "video".clone()
+                    mime_type: "video/mp4".clone()
+                    file_name: "missing.mp4".clone()
+                    local_path: "C:/no-existe/missing.mp4".clone()
+                    downloadable: false
+                    width: 64u32
+                    height: 48u32
+                    duration_seconds: 5u32
+                }
+                wf.app.overlay_host.open_video_fullscreen(
+                    mut broken,
+                    "c1",
+                    "m6",
+                    missing,
+                    true,
+                    1.0,
+                    false,
+                )
+                assert !wf.app.overlay_host.capture_video_frame(mut broken, ui.ImageId.none(), false)
+                assert broken.video_playback.error is .Some(_)
+                assert !broken.video_playback.playing
+                // Audio de un video inexistente no rompe.
+                assert !wf.app.overlay_host.play_video_audio_from_state(broken)
+                // El ctx sigue siendo valido para draw (silencia warning de uso).
+                assert ctx.scale > 0.0
+            }
+            .None => (),
+        }
+    }
 }
