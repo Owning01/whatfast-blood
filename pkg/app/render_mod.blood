@@ -1886,7 +1886,7 @@ pub struct RenderState {
     pub settings: wf.app.settings_panel.SettingsState
     pub sidebar_view: wf.app.navrail.SidebarView = wf.app.navrail.SidebarView.Chats
     pub sidebar_hidden: bool = false
-    pub sidebar_width: f32 = 312.0
+    pub sidebar_width: f32 = wf.app.sidebar.DEFAULT_WIDTH
     pub split_view: bool = false
     pub newsletter_panel: wf.app.newsletters.NewsletterPanelState
     pub agents_panel: wf.app.agents_panel.AgentsPanel
@@ -2068,26 +2068,33 @@ pub fn draw(
             .Chats => draw_chats(mut v, state.clone(), pal, catalog.clone()),
         }
 
-        // Avisos flotantes.
+        // Avisos flotantes (toast): #14532d info, #7f1d1d error, texto base 16,
+        // rounded_lg, max_w 420 y entrada de 320 ms.
+        let info_open = state.toast_info.is_some()
+        let error_open = state.toast_error.is_some()
+        let info_enter = v.spring("render-toast-info-enter", if info_open { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+        let error_enter = v.spring("render-toast-error-enter", if error_open { 1.0 } else { 0.0 }, ui.motion.GLIDE)
         match state.toast_info.clone() {
             Option.Some(info) => {
+                let t = if info_enter < 0.0 { 0.0 } else if info_enter > 1.0 { 1.0 } else { info_enter }
                 let toast_st = v.style(ui.Style {
                     bg: .Some(hex_color(0x14532du32))
                     radius: 12.0 * scale
                     pad: ui.Insets.all(12.0 * scale)
+                    opacity: 0.25 + 0.75 * t
                 })
-                let txt_st = v.style(wf.app.theme.text_style(14.0 * scale, hex_color(0xffffffu32)))
+                let txt_st = v.style(wf.app.theme.text_style(16.0 * scale, hex_color(0xffffffu32)))
                 v.stack("toast-info-layer", ui.Box {
                     w: .Fill
                     h: .Fill
                     align: .End
                     justify: .End
-                    pad: ui.Insets.all(16.0 * scale)
+                    pad: ui.Insets { left: 16.0 * scale, top: 16.0 * scale, right: 16.0 * scale, bottom: 16.0 * scale + (1.0 - t) * 18.0 }
                 }, { mut v =>
                     v.col("toast-info", ui.Box {
                         w: .Hug
                         h: .Hug
-                        max_w: 420.0
+                        max_w: 420.0 * scale
                         style: toast_st
                     }, { mut v =>
                         v.on_click(RenderMsg.DismissToastInfo)
@@ -2099,23 +2106,25 @@ pub fn draw(
         }
         match state.toast_error.clone() {
             Option.Some(error) => {
+                let t = if error_enter < 0.0 { 0.0 } else if error_enter > 1.0 { 1.0 } else { error_enter }
                 let toast_st = v.style(ui.Style {
                     bg: .Some(hex_color(0x7f1d1du32))
                     radius: 12.0 * scale
                     pad: ui.Insets.all(12.0 * scale)
+                    opacity: 0.25 + 0.75 * t
                 })
-                let txt_st = v.style(wf.app.theme.text_style(14.0 * scale, hex_color(0xffffffu32)))
+                let txt_st = v.style(wf.app.theme.text_style(16.0 * scale, hex_color(0xffffffu32)))
                 v.stack("toast-error-layer", ui.Box {
                     w: .Fill
                     h: .Fill
                     align: .End
                     justify: .End
-                    pad: ui.Insets.all(16.0 * scale)
+                    pad: ui.Insets { left: 16.0 * scale, top: 16.0 * scale, right: 16.0 * scale, bottom: 16.0 * scale + (1.0 - t) * 18.0 }
                 }, { mut v =>
                     v.col("toast-error", ui.Box {
                         w: .Hug
                         h: .Hug
-                        max_w: 420.0
+                        max_w: 420.0 * scale
                         style: toast_st
                     }, { mut v =>
                         v.on_click(RenderMsg.DismissToastError)
@@ -2882,7 +2891,7 @@ priv fn draw_root_overlays(
     let rail_w = wf.app.navrail.column_width(scale)
     let settings_w = if settings_open {
         std.f32.min(
-            std.f32.max(wf.app.settings_panel.PANEL_WIDTH, state.sidebar_width * scale),
+            std.f32.max(wf.app.screens.SETTINGS_MIN_WIDTH * scale, state.sidebar_width * scale),
             std.f32.max(viewport_w - rail_w, 0.0),
         )
     } else {
@@ -2908,18 +2917,19 @@ priv fn draw_root_overlays(
                 }, { mut layer =>
                     let frame_st = layer.style(ui.Style {
                         bg: .Some(pal.bg_app)
-                        border: .Some(pal.border)
-                        border_w: 1.0
                         clip_children: true
                     })
+                    // Borde solo del lado que da al contenido (border_r_1).
+                    wf.app.uix.divider_v(mut layer, "settings-panel-div", pal.border)
                     layer.scroll("settings-panel-scroll", ui.Box {
                         w: .Fixed { pt: settings_w }
                         h: .Fill
                         style: frame_st
                     }, { mut pane =>
-                        wf.app.settings_panel.draw(
+                        wf.app.settings_panel.draw_with_width(
                             adjusted_settings.clone(),
                             catalog.clone(),
+                            settings_w,
                             mut pane,
                         )
                     })

@@ -269,10 +269,10 @@ pub fn draw(
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_elevated) })
     let row_st = v.style(ui.Style {
         bg: .Some(pal.bg_elevated)
-        pad: ui.Insets.xy(12.0 * scale, 6.0 * scale)
+        // 4 abajo + 2 del progreso en flujo = 6 del oraculo.
+        pad: ui.Insets { left: 12.0 * scale, top: 6.0 * scale, right: 12.0 * scale, bottom: 4.0 * scale }
     })
     let title_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg))
-    let icon_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.bg_app))
     let pill_st = v.style(ui.Style {
         bg: .Some(pal.bg_app)
         hover_bg: .Some(pal.bg_hover)
@@ -286,16 +286,15 @@ pub fn draw(
     let title_text = title_label(model, catalog)
     let speed_text = speed_label(model.speed)
     let toggle_text = if model.paused { "▶" } else { "⏸" }
-    let icon_text = match icon_for(model.is_voice) {
-        .Bell => "🔔",
-        .Eye => "👁",
+    let icon = match icon_for(model.is_voice) {
+        .Bell => wf.app.icons.Icon.Bell,
+        .Eye => wf.app.icons.Icon.Eye,
     }
     let usable = if bar_width > 0.0 { bar_width } else { 0.0 }
     let fill_width = usable * std.f32.clamp(model.progress, 0.0, 1.0)
     let chat_id = model.chat_id.clone()
     let is_voice = model.is_voice
     let speed_next = next_speed(model.speed)
-    let _ = icon_st
 
     v.col("floating-mini-player", ui.Box {
         w: .Fill
@@ -310,13 +309,14 @@ pub fn draw(
             align: .Center
             style: row_st
         }, { mut v =>
-            v.text("mini-player-icon", icon_text, v.style(wf.app.theme.text_style(13.0 * scale, pal.fg)))
+            v.row("mini-player-icon", ui.Box { w: .Fixed { pt: 14.0 * scale }, h: .Fixed { pt: 14.0 * scale }, align: .Center, justify: .Center }, { mut v =>
+                wf.app.uix.icon_view(mut v, "ic", 14.0 * scale, icon, pal.accent, 1.7)
+            })
             let tst = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg))
             v.row("mini-player-title", ui.Box {
                 w: .Fill
                 h: .Hug
                 align: .Center
-                style: v.style(ui.Style { hover_bg: .Some(pal.bg_hover), radius: 4.0 * scale })
             }, { mut v =>
                 v.on_click(Msg.SelectChat { chat_id: chat_id.clone() })
                 v.text("title", title_text, tst)

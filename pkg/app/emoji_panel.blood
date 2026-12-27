@@ -137,6 +137,21 @@ pub fn category_glyph(category: wf.model.EmojiCategory) -> str {
     wf.model.EmojiCategory.label(category)
 }
 
+/// El icono del set para cada pestana de categoria (oraculo: 19 px).
+pub fn category_icon(category: wf.model.EmojiCategory) -> wf.app.icons.Icon {
+    match category {
+        .All => wf.app.icons.Icon.Grid
+        .Recent => wf.app.icons.Icon.Clock
+        .Faces => wf.app.icons.Icon.Smile
+        .Gestures => wf.app.icons.Icon.Users
+        .Animals => wf.app.icons.Icon.Leaf
+        .Food => wf.app.icons.Icon.Food
+        .Travel => wf.app.icons.Icon.Plane
+        .Objects => wf.app.icons.Icon.Bulb
+        .Symbols => wf.app.icons.Icon.Symbols
+    }
+}
+
 /// El titulo de la seccion de la grilla (1:1 con el oraculo: "Smileys and
 /// people" para All, el nombre de la categoria para el resto).
 pub fn section_label(category: wf.model.EmojiCategory, catalog: wf.i18n.Catalog) -> str {
@@ -492,12 +507,18 @@ pub fn draw(
     let gap = EMOJI_GAP * scale
     let padding = EMOJI_PADDING * scale
     let glyph_size = EMOJI_GLYPH * scale
+    let enter = v.spring("emoji-panel-in", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let panel_st = v.style(ui.Style {
         bg: .Some(pal.bg_elevated)
         border: .Some(pal.border)
         border_w: 1.0
         radius: 8.0 * scale
         clip_children: true
+        shadow_blur: 24.0 * scale
+        shadow_dy: 8.0 * scale
+        shadow_alpha: 0.24
+        opacity: 0.25 + 0.75 * enter_t
     })
     v.col("emoji-panel", ui.Box {
         w: .Fixed { pt: layout.width }
@@ -564,9 +585,6 @@ priv fn draw_categories(
                 radius: 8.0 * scale
             })
             let fg = if is_active { pal.accent } else { pal.fg }
-            let label = category_glyph(category)
-            let label_size = if category == wf.model.EmojiCategory.All { 12.0 * scale } else { CATEGORY_GLYPH * scale }
-            let txt_st = v.style(wf.app.theme.semi_style(label_size, fg))
             let line_bg: Option<ui.Color> = if is_active { .Some(pal.accent) } else { .None }
             let line_st = v.style(ui.Style { bg: line_bg, radius: 999.0 })
             v.col("emoji-cat-${i}", ui.Box {
@@ -578,7 +596,7 @@ priv fn draw_categories(
                 style: tab_st
             }, { mut v =>
                 v.on_click(EmojiMsg.SelectCategory { category: category })
-                wf.app.emoji_color.text_with_emoji(mut v, "glyph", label.clone(), txt_st, label_size, emoji.clone())
+                wf.app.uix.icon_view(mut v, "glyph", CATEGORY_GLYPH * scale, category_icon(category), fg, 1.7)
                 v.rect("line", ui.Box { w: .Fixed { pt: CATEGORY_LINE * scale }, h: .Fixed { pt: 2.0 }, style: line_st })
             })
         }
@@ -602,12 +620,12 @@ priv fn draw_search(
         radius: 8.0 * scale
         pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
         color: .Some(pal.fg)
-        font: ui.Font.sized(13.5 * scale, ui.FACE_REGULAR)
+        font: ui.Font.sized(16.0 * scale, ui.FACE_REGULAR)
     })
     let spec = ui.FieldSpec {
         w: .Fill
         h: .Fixed { pt: 36.0 * scale }
-        font: .Some(ui.Font.sized(13.5 * scale, ui.FACE_REGULAR))
+        font: .Some(ui.Font.sized(16.0 * scale, ui.FACE_REGULAR))
         style: input_st
     }
     v.row("emoji-search-wrap", ui.Box {

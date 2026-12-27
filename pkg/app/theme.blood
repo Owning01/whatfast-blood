@@ -3,20 +3,21 @@ namespace wf.app.theme
 // Palette, CSS color parser, WhatsApp/Zap accents, and scaled UI metrics
 // mirroring `crates/whatfast-ui/src/tokens.rs` 1:1.
 
-pub const MIN_UI_SCALE: f32 = 1.0
-pub const MAX_UI_SCALE: f32 = 1.5
-pub const UI_SCALE_STEP: f32 = 0.1
-pub const DEFAULT_UI_SCALE: f32 = 1.0
+// Una sola fuente de verdad para medidas y tipografia: wf.app.tokens.
+pub const MIN_UI_SCALE: f32 = wf.app.tokens.MIN_UI_SCALE
+pub const MAX_UI_SCALE: f32 = wf.app.tokens.MAX_UI_SCALE
+pub const UI_SCALE_STEP: f32 = wf.app.tokens.UI_SCALE_STEP
+pub const DEFAULT_UI_SCALE: f32 = wf.app.tokens.DEFAULT_UI_SCALE
 
-pub const BASE_UI_FONT_SIZE: f32 = 14.0
-pub const BASE_MONO_FONT_SIZE: f32 = 12.5
+pub const BASE_UI_FONT_SIZE: f32 = wf.app.tokens.BASE_UI_FONT_SIZE
+pub const BASE_MONO_FONT_SIZE: f32 = wf.app.tokens.BASE_MONO_FONT_SIZE
 
-pub const TITLEBAR_HEIGHT: f32 = 38.0
-pub const HEADER_HEIGHT: f32 = 56.0
-pub const COMPOSER_HEIGHT: f32 = 60.0
-pub const NAV_RAIL_WIDTH: f32 = 56.0
-pub const CHAT_LIST_WIDTH: f32 = 312.0
-pub const CHAT_LIST_MIN_WIDTH: f32 = 260.0
+pub const TITLEBAR_HEIGHT: f32 = wf.app.tokens.TITLEBAR_HEIGHT
+pub const HEADER_HEIGHT: f32 = wf.app.tokens.HEADER_HEIGHT
+pub const COMPOSER_HEIGHT: f32 = wf.app.tokens.COMPOSER_HEIGHT
+pub const NAV_RAIL_WIDTH: f32 = wf.app.tokens.NAV_RAIL_WIDTH
+pub const CHAT_LIST_WIDTH: f32 = wf.app.tokens.CHAT_LIST_WIDTH
+pub const CHAT_LIST_MIN_WIDTH: f32 = wf.app.tokens.CHAT_LIST_MIN_WIDTH
 
 // Zap electric-emerald accents (1:1 from `render/zaps.rs`)
 pub fn zap_green() -> ui.Color { ui.Color.srgb(0x10u8, 0xb9u8, 0x81u8, 1.0) }
@@ -119,16 +120,10 @@ pub fn palette_from_theme(t: wf.core.theme.Theme) -> Palette {
     let tk = t.tokens
     let bg_app = parse_color(tk.bg_app, ui.Color.srgb(0x16u8, 0x17u8, 0x17u8, 1.0))
     let bg_panel = parse_color(tk.bg_panel, ui.Color.srgb(0x1du8, 0x1fu8, 0x1fu8, 1.0))
-    let bg_rail = if dark {
-        ui.Color.srgb(0x11u8, 0x13u8, 0x14u8, 1.0)
-    } else {
-        ui.Color.srgb(0xe8u8, 0xecu8, 0xefu8, 1.0)
-    }
-    let bg_chat = if dark {
-        ui.Color.srgb(0x0bu8, 0x14u8, 0x1au8, 1.0)
-    } else {
-        ui.Color.srgb(0xefu8, 0xeau8, 0xe2u8, 1.0)
-    }
+    // El oraculo no tiene fondos sinteticos de chat/riel: todo cuelga de
+    // `background` (= bg_app) salvo el navrail, que usa `sidebar` (= bg_panel).
+    let bg_rail = bg_app
+    let bg_chat = bg_app
     Palette {
         is_dark: dark
         bg_app: bg_app
@@ -167,47 +162,52 @@ pub fn palette_for_id(id: str) -> Palette {
     palette_from_theme(theme_for_id(id))
 }
 
-/// Deterministic pleasant avatar & group sender color from any JID or name.
-pub fn identity_color(seed: str, dark: bool) -> ui.Color {
-    let h: u64 = 5381u64
-    let i: u64 = 0u64
-    let n = seed.len()
-    while i < n {
-        h = std.u64.wrapping_add(std.u64.wrapping_mul(h, 33u64), seed.byte(i).to_u64())
-        i += 1u64
+/// Convierte HSL (h en grados, s/l en 0..1) a un color sRGB opaco.
+pub fn hsl_color(h_deg: f32, sat: f32, light: f32) -> ui.Color {
+    let h6 = h_deg / 60.0
+    let c = (1.0 - std.f32.abs(2.0 * light - 1.0)) * sat
+    let hp = h6 - 2.0 * std.f32.floor(h6 / 2.0)
+    let x = c * (1.0 - std.f32.abs(hp - 1.0))
+    let sector = std.f32.floor(h6).to_u32()
+    let r1 = match sector {
+        0u32 => c
+        1u32 => x
+        2u32 => 0.0
+        3u32 => 0.0
+        4u32 => x
+        _ => c
     }
-    let idx = h % 12u64
-    if dark {
-        match idx {
-            0u64 => ui.Color.srgb(0x53u8, 0xbdu8, 0xebu8, 1.0)
-            1u64 => ui.Color.srgb(0x34u8, 0xd3u8, 0x99u8, 1.0)
-            2u64 => ui.Color.srgb(0xfbu8, 0xbfu8, 0x24u8, 1.0)
-            3u64 => ui.Color.srgb(0xf4u8, 0x72u8, 0xb6u8, 1.0)
-            4u64 => ui.Color.srgb(0xa7u8, 0x8bu8, 0xfau8, 1.0)
-            5u64 => ui.Color.srgb(0xfbu8, 0x92u8, 0x3cu8, 1.0)
-            6u64 => ui.Color.srgb(0x2du8, 0xd4u8, 0xbfu8, 1.0)
-            7u64 => ui.Color.srgb(0x60u8, 0xa5u8, 0xfau8, 1.0)
-            8u64 => ui.Color.srgb(0xa3u8, 0xe6u8, 0x35u8, 1.0)
-            9u64 => ui.Color.srgb(0xf8u8, 0x71u8, 0x71u8, 1.0)
-            10u64 => ui.Color.srgb(0x38u8, 0xbdu8, 0xf8u8, 1.0)
-            _ => ui.Color.srgb(0xe8u8, 0x79u8, 0xf9u8, 1.0)
-        }
-    } else {
-        match idx {
-            0u64 => ui.Color.srgb(0x02u8, 0x7eu8, 0xb5u8, 1.0)
-            1u64 => ui.Color.srgb(0x05u8, 0x96u8, 0x69u8, 1.0)
-            2u64 => ui.Color.srgb(0xb4u8, 0x53u8, 0x09u8, 1.0)
-            3u64 => ui.Color.srgb(0xbdu8, 0x18u8, 0x5du8, 1.0)
-            4u64 => ui.Color.srgb(0x6du8, 0x28u8, 0xd9u8, 1.0)
-            5u64 => ui.Color.srgb(0xc2u8, 0x41u8, 0x0cu8, 1.0)
-            6u64 => ui.Color.srgb(0x0fu8, 0x76u8, 0x6eu8, 1.0)
-            7u64 => ui.Color.srgb(0x1du8, 0x4eu8, 0xd8u8, 1.0)
-            8u64 => ui.Color.srgb(0x4du8, 0x7cu8, 0x0fu8, 1.0)
-            9u64 => ui.Color.srgb(0xb9u8, 0x1cu8, 0x1cu8, 1.0)
-            10u64 => ui.Color.srgb(0x03u8, 0x69u8, 0xa1u8, 1.0)
-            _ => ui.Color.srgb(0xa2u8, 0x1cu8, 0xafu8, 1.0)
-        }
+    let g1 = match sector {
+        0u32 => x
+        1u32 => c
+        2u32 => c
+        3u32 => x
+        4u32 => 0.0
+        _ => 0.0
     }
+    let b1 = match sector {
+        0u32 => 0.0
+        1u32 => 0.0
+        2u32 => x
+        3u32 => c
+        4u32 => c
+        _ => x
+    }
+    let m = light - c * 0.5
+    let r = std.f32.max(0.0, std.f32.min(1.0, r1 + m))
+    let g = std.f32.max(0.0, std.f32.min(1.0, g1 + m))
+    let b = std.f32.max(0.0, std.f32.min(1.0, b1 + m))
+    ui.Color.srgb((r * 255.0).to_u8(), (g * 255.0).to_u8(), (b * 255.0).to_u8(), 1.0)
+}
+
+/// Color de identidad determinista (port del oraculo: 24 tonos de 15 grados
+/// sobre el azul del tema, #3b82f6).
+pub fn identity_color(seed: str, _dark: bool) -> ui.Color {
+    let hue = (wf.app.helpers.identity_hue(seed) * 360.0)
+    let base = 217.2
+    let h = base + hue
+    let wrapped = h - 360.0 * std.f32.floor(h / 360.0)
+    hsl_color(wrapped, 0.912, 0.598)
 }
 
 /// Parses `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb(...)` or `rgba(...)`.

@@ -1224,7 +1224,7 @@ test "render_mod: RenderState starts in a complete default state" {
     assert state.toast_error is Option.None
     assert state.sidebar_view == wf.app.navrail.SidebarView.Chats
     assert !state.sidebar_hidden
-    assert state.sidebar_width == 312.0
+    assert state.sidebar_width == 384.0
     assert !state.split_view
     assert state.call is Option.None
     assert state.call_video.remote is Option.None
@@ -2085,9 +2085,10 @@ test "render_mod: settings keeps NavRail visible and follows the active palette"
     }
     match scene_dark.rect_of(settings_id) {
         Option.Some(rect) => {
-            // El panel arranca a la derecha del riel: no lo tapa.
+            // El panel arranca a la derecha del riel: no lo tapa y toma el ancho del sidebar
+            // (sidebar_width 312 => minimo 360), sin recortar el contenido.
             assert rect.x >= 56.0 - 0.001
-            assert rect.w > 400.0
+            assert approx(rect.w, 360.0)
         },
         Option.None => assert false,
     }
@@ -2096,7 +2097,7 @@ test "render_mod: settings keeps NavRail visible and follows the active palette"
     match scene_light.rect_of(settings_id) {
         Option.Some(rect) => {
             assert rect.x >= 56.0 - 0.001
-            assert rect.w > 400.0
+            assert approx(rect.w, 360.0)
         },
         Option.None => assert false,
     }
@@ -2143,7 +2144,7 @@ test "render_mod: layout geometry matches NavRail, sidebar, tabs, wallpaper and 
         Option.Some(rect) => {
             assert rect.x >= 56.0 - 0.001
             assert rect.w >= 300.0
-            assert rect.w <= 312.0 + 0.001
+            assert rect.w <= 384.0 + 0.001
         },
         Option.None => assert false,
     }
@@ -2162,7 +2163,7 @@ test "render_mod: layout geometry matches NavRail, sidebar, tabs, wallpaper and 
         .child("conversation")
     match scene.rect_of(conversation_id) {
         Option.Some(rect) => {
-            assert approx(rect.w, 1400.0 - 56.0 - 312.0)
+            assert approx(rect.w, 1400.0 - 56.0 - 384.0)
             assert approx(rect.h, 900.0 - 40.0)
         },
         Option.None => assert false,
@@ -2197,7 +2198,7 @@ test "render_mod: layout geometry matches NavRail, sidebar, tabs, wallpaper and 
     assert narrow.rect_of(dock_id) is Option.None
     assert_rect_some(
         narrow,
-        overlay_id.child("chat-info-scope").child("chat-info-panel"),
+        overlay_id.child("chat-info-scope").child("chat-info-root").child("chat-info-panel"),
         "chat-info-overlay",
     )
     }

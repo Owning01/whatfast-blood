@@ -423,7 +423,7 @@ pub fn draw(
     let loading = state.loading
     let error = state.error.clone()
     let tray_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
         border: .Some(pal.border)
         border_w: 1.0
         radius: 12.0 * scale

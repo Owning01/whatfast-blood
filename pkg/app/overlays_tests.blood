@@ -79,7 +79,7 @@ test "overlays: constants, colors and dialog sizes match the oracle" {
     assert wf.app.overlays.DIALOG_MAX_WIDTH_FRACTION == 0.92
     assert wf.app.overlays.DIALOG_PADDING == 22.0
     assert wf.app.overlays.DIALOG_GAP == 12.0
-    assert wf.app.overlays.DIALOG_RADIUS == 8.0
+    assert wf.app.overlays.DIALOG_RADIUS == 12.0
     assert wf.app.overlays.DIALOG_TITLE_SIZE == 16.0
     assert wf.app.overlays.DIALOG_DESCRIPTION_SIZE == 14.0
     assert wf.app.overlays.DIALOG_ACTIONS_GAP == 8.0

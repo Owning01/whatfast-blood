@@ -80,9 +80,9 @@ test "navrail: constants, scale, width, labels, icons and badge text match the o
     assert wf.app.navrail.NavAction.Search.icon() == wf.app.icons.Icon.Search
     assert wf.app.navrail.NavAction.States.icon() == wf.app.icons.Icon.Statuses
     assert wf.app.navrail.NavAction.Channels.icon() == wf.app.icons.Icon.Channels
-    assert wf.app.navrail.NavAction.Agents.icon() == wf.app.icons.Icon.Agents
+    assert wf.app.navrail.NavAction.Agents.icon() == wf.app.icons.Icon.Bot
     assert wf.app.navrail.NavAction.Archived.icon() == wf.app.icons.Icon.Archive
-    assert wf.app.navrail.NavAction.Privacy.icon() == wf.app.icons.Icon.Lock
+    assert wf.app.navrail.NavAction.Privacy.icon() == wf.app.icons.Icon.Shield
     assert wf.app.navrail.NavAction.Settings.icon() == wf.app.icons.Icon.Settings
     assert near(wf.app.navrail.NavAction.Chats.icon_size(), 22.0)
     assert near(wf.app.navrail.NavAction.Search.icon_size(), 20.0)

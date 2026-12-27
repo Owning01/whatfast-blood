@@ -157,7 +157,7 @@ test "sidebar: constants, filters, labels and sizes match the oracle" {
     let cat = wf.i18n.Catalog.fallback()
     assert near(wf.app.sidebar.MIN_WIDTH, 260.0)
     assert near(wf.app.sidebar.MAX_WIDTH, 560.0)
-    assert near(wf.app.sidebar.DEFAULT_WIDTH, 312.0)
+    assert near(wf.app.sidebar.DEFAULT_WIDTH, 384.0)
     assert near(wf.app.sidebar.LINE_HEIGHT, 1.53)
     assert near(wf.app.sidebar.PREVIEW_FONT_RATIO, 0.875)
     assert near(wf.app.sidebar.TITLE_FONT_SIZE, 24.0)
@@ -215,12 +215,12 @@ test "sidebar: constants, filters, labels and sizes match the oracle" {
     assert wf.app.sidebar.search_active("hola")
 
     // Metricas de fila y columnas.
-    assert near(wf.app.sidebar.font_size(1.0), 14.0)
-    assert near(wf.app.sidebar.title_line_height(1.0), 14.0 * 1.53)
-    assert near(wf.app.sidebar.preview_line_height(1.0), 14.0 * 0.875 * 1.53)
+    assert near(wf.app.sidebar.font_size(1.0), 16.0)
+    assert near(wf.app.sidebar.title_line_height(1.0), 16.0 * 1.53)
+    assert near(wf.app.sidebar.preview_line_height(1.0), 16.0 * 0.875 * 1.53)
     assert near(wf.app.sidebar.row_height(wf.model.Density.Comfortable), 72.0)
     assert near(wf.app.sidebar.row_height(wf.model.Density.Compact), 64.0)
-    assert near(wf.app.sidebar.column_width(seed_state()), 312.0)
+    assert near(wf.app.sidebar.column_width(seed_state()), 384.0)
 
     // Regla de visibilidad y clamp de ancho.
     assert wf.app.sidebar.sidebar_shows(false, false, false)
@@ -569,7 +569,7 @@ test "sidebar: update handles search, selection, context, menus, sounds and swit
     let s_fm = seed_state()
     let _ = wf.app.sidebar.update(mut s_fm, mut store, wf.app.sidebar.SidebarMsg.ToggleFilterMenu { x: 0.0, y: 0.0 }, cat.clone())
     assert s_fm.filter_menu_open
-    assert near(s_fm.filter_menu_x, 94.0)
+    assert near(s_fm.filter_menu_x, wf.app.sidebar.DEFAULT_WIDTH - wf.app.sidebar.FILTER_MENU_WIDTH - wf.app.sidebar.FILTER_MENU_MARGIN)
     assert near(s_fm.filter_menu_y, 150.0)
     let _ = wf.app.sidebar.update(mut s_fm, mut store, wf.app.sidebar.SidebarMsg.ToggleFilterMenu { x: 0.0, y: 0.0 }, cat.clone())
     assert !s_fm.filter_menu_open

@@ -1462,6 +1462,54 @@ pub fn apply_screen(mut app: wf.app.shell.App, screen: str) needs {
         app.sync_derived()
         return
     }
+    if key == "toast-info" || key == "toasts" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        app.push_toast(app.catalog.t("Chat exported"))
+        if key == "toasts" {
+            app.push_error_toast(app.catalog.t("Could not export the chat"))
+        }
+        app.sync_derived()
+        return
+    }
+    if key == "toast-error" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        app.push_error_toast(app.catalog.t("Could not export the chat"))
+        app.sync_derived()
+        return
+    }
+    if key == "recording" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        app.conversation.recording = Option.Some(wf.app.conversation.RecordingState {
+            chat_id: CHAT_ID.clone()
+            elapsed_seconds: 12.0
+            levels: [0.2, 0.5, 0.8, 0.4, 0.6, 0.3, 0.9, 0.5]
+        })
+        app.sync_derived()
+        return
+    }
+    if key == "tabs" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        app.recent_chat_ids = ["chat-0".clone(), "chat-1".clone(), "chat-2".clone()]
+        app.sync_derived()
+        return
+    }
+    if key == "mini-player" {
+        seed_overview(mut app)
+        refresh_chat(mut app)
+        let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
+        app.voice.key = Option<(str, str)>.Some(("chat-2".clone(), "voice-demo".clone()))
+        app.voice.paused = false
+        app.voice.speed = 1.0
+        app.voice.duration = 42.0
+        app.voice.base = 8.0
+        app.voice.clock_ms = now_u64
+        app.sync_derived()
+        return
+    }
     app.apply_cli_screen(key)
     app.sync_derived()
 }

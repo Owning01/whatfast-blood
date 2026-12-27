@@ -2175,11 +2175,12 @@ priv fn draw_panel(
     v.col("settings-root", ui.Box {
         w: root_w
         h: .Hug
-        gap: 10.0
-        pad: ui.Insets.all(14.0)
+        gap: 12.0
+        pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 24.0 }
         style: root_st
     }) { mut v =>
         draw_header(mut v, framed.clone(), catalog.clone(), pal, theme)
+        wf.app.uix.divider_h(mut v, "settings-header-div", pal.border)
         draw_search(mut v, framed.clone(), catalog.clone(), pal, theme)
         draw_sections(mut v, framed, catalog, pal, theme)
     }
@@ -2193,7 +2194,8 @@ priv fn draw_header(
     theme: ui.tokens.Theme,
 ) {
     let title_st = v.style(wf.app.theme.bold_style(20.0, pal.fg))
-    let sub_st = v.style(wf.app.theme.text_style(12.5, pal.fg_muted))
+    let sub_st = v.style(wf.app.theme.text_style(14.0, pal.fg_muted))
+    let avatar_st = v.style(ui.Style { bg: .Some(pal.bg_elevated), radius: 26.0 })
     let profile_label = catalog.t("Profile")
     let profile_name = header_profile_name(state, catalog)
     let subtitle = "${profile_label}: ${profile_name}"
@@ -2202,13 +2204,29 @@ priv fn draw_header(
         h: .Hug
         align: .Center
         justify: .SpaceBetween
-        gap: 8.0
+        gap: 12.0
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 8.0 }
     }) { mut v =>
-        v.col("header-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-            v.text("title", catalog.t("Settings"), title_st)
-            v.text("subtitle", subtitle, sub_st)
+        v.row("header-avatar", ui.Box {
+            w: .Fixed { pt: 52.0 }
+            h: .Fixed { pt: 52.0 }
+            align: .Center
+            justify: .Center
+            style: avatar_st
+        }) { mut v =>
+            wf.app.uix.icon_view(mut v, "ic", 26.0, wf.app.icons.Icon.User, pal.fg_muted, 1.6)
         }
-        control_button(mut v, "close-settings", "×", ControlKind.Ghost, false, pal, 1.0, SettingsMsg.Close)
+        v.col("header-text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text_box("title", "Whatfast", .Fill, .Hug, title_st)
+            v.text_box("subtitle", subtitle, .Fill, .Hug, sub_st)
+        }
+        let close_st = v.style(ui.Style {
+            font: ui.Font.aligned(18.0, ui.FACE_REGULAR, .Center)
+            color: .Some(pal.fg_muted)
+            hover_bg: .Some(pal.bg_hover)
+            radius: 6.0
+        })
+        v.button_box("close-settings", "×", .Fixed { pt: 28.0 }, .Fixed { pt: 28.0 }, close_st, SettingsMsg.Close)
     }
 }
 
@@ -2275,7 +2293,7 @@ priv fn draw_sections(
             |mut v| {
                 let description = section_description(section, catalog.clone())
                 if !description.is_empty() {
-                    v.text("section-description", description, v.style(wf.app.theme.text_style(11.5, pal.fg_muted)))
+                    v.text("section-description", description, v.style(wf.app.theme.text_style(12.0, pal.fg_muted)))
                 }
                 draw_section_body(mut v, section, state.clone(), catalog.clone(), pal, theme)
             },

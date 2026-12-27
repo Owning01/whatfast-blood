@@ -439,7 +439,7 @@ pub fn avatar_element_of<Msg>(
             justify: .Center
             style: st
         }) { mut v =>
-            wf.app.uix.icon_view(mut v, "ic", size * 0.48, .Users, pal.fg_muted, 1.7)
+            wf.app.uix.icon_view(mut v, "ic", size * 0.48, .User, pal.fg_muted, 1.6)
         }
         return
     }
@@ -468,7 +468,7 @@ pub fn avatar_element_of<Msg>(
                 justify: .Center
                 style: st
             }) { mut v =>
-                wf.app.uix.icon_view(mut v, "ic", size * 0.55, .Contact, pal.fg_muted, 1.7)
+                wf.app.uix.icon_view(mut v, "ic", size * 0.55, .User, pal.fg_muted, 1.6)
             }
         },
     }

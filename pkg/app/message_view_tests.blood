@@ -1166,3 +1166,14 @@ test "message_view: cluster bubble tail sits beside the bubble on both sides" {
         assert mw.slab.shown.find(mroot.child("bt-b-tail")) is .None
     }
 }
+
+test "w3-f1: reaction colors and bubble metrics match the oracle" {
+    let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+    assert wf.app.message_view.reaction_bg_color(false, pal) == pal.bg_elevated
+    assert wf.app.message_view.reaction_bg_color(true, pal) != pal.bg_elevated
+    assert wf.app.message_view.reaction_hover_color(false, pal) == pal.bg_hover
+    assert wf.app.message_view.reaction_bg_color(true, pal) != wf.app.message_view.reaction_hover_color(true, pal)
+    assert wf.app.message_view.MAX_BUBBLE_WIDTH == 536.0
+    assert wf.app.message_view.BUBBLE_FONT_SIZE == 16.0
+    assert wf.app.message_view.META_FONT_SIZE == 12.0
+}

@@ -3351,3 +3351,25 @@ test "shell: link preview thumbnails materialize and enter the image list" {
         app.close()
     }
 }
+
+test "w3-f1: toast info/error push, timestamps and dismiss" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.now_ms = TEST_NOW_MS
+        app.push_toast("Guardado")
+        assert app.toast_info == "Guardado"
+        assert app.toast_info_at_ms == TEST_NOW_MS
+        assert app.last_toast == "Guardado"
+        assert app.toasts.len() == 1u64
+        app.apply(wf.app.shell.Msg.DismissToastInfo)
+        assert app.toast_info.is_empty()
+        assert app.toasts.is_empty()
+        app.push_error_toast("Fallo")
+        assert app.toast_error == "Fallo"
+        assert app.toast_error_at_ms == TEST_NOW_MS
+        app.apply(wf.app.shell.Msg.DismissToastError)
+        assert app.toast_error.is_empty()
+        app.close()
+    }
+}
+

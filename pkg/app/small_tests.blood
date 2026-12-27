@@ -506,3 +506,31 @@ test "harness_logos: svg documents and asset paths" {
     let fallback = wf.app.harness_logos.HarnessLogo { id: "hermes" }
     assert fallback.path() == "harness/none"
 }
+
+test "w3-f1: theme fonts, surfaces and identity color match the oracle" {
+    assert wf.app.theme.BASE_UI_FONT_SIZE == 16.0
+    assert wf.app.theme.BASE_MONO_FONT_SIZE == 13.0
+    assert wf.app.theme.CHAT_LIST_WIDTH == 300.0
+    let dark = wf.app.theme.palette_for_id("whatsapp-dark")
+    assert dark.bg_chat == dark.bg_app
+    assert dark.bg_rail == dark.bg_app
+    assert dark.bg_panel != dark.bg_app
+    let light = wf.app.theme.palette_for_id("whatsapp-light")
+    assert light.bg_chat == light.bg_app
+    assert light.bg_rail == light.bg_app
+    assert light.bg_panel != light.bg_app
+    // El color de identidad ignora el modo y varia por clave.
+    assert wf.app.theme.identity_color("alice", true) == wf.app.theme.identity_color("alice", false)
+    let a = wf.app.theme.identity_color("alice", false)
+    let b = wf.app.theme.identity_color("bob", false)
+    let differs = false
+    for i in 0..8u64 {
+        let key = "seed-${i}"
+        if wf.app.theme.identity_color(key.clone(), false) != wf.app.theme.identity_color("alice", false) {
+            differs = true
+        }
+    }
+    assert differs
+    let _ = a
+    let _ = b
+}

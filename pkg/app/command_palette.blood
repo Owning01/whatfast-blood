@@ -465,6 +465,8 @@ pub fn draw_with_emoji(
         blocks_input: true
         bg: .Some(backdrop_color())
     })
+    let enter = v.spring("command-palette-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let modal_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -476,6 +478,7 @@ pub fn draw_with_emoji(
         shadow_dy: 8.0 * scale
         shadow_alpha: 0.25
         clip_children: true
+        opacity: 0.25 + 0.75 * enter_t
     })
     let input_st = v.style(ui.Style {
         bg: .Some(pal.bg_input)
@@ -509,7 +512,7 @@ pub fn draw_with_emoji(
             h: .Fill
             align: .Center
             justify: .Start
-            pad: ui.Insets { left: 0.0, top: MODAL_TOP * scale, right: 0.0, bottom: 0.0 }
+            pad: ui.Insets { left: 0.0, top: MODAL_TOP * scale + (1.0 - enter_t) * 18.0 * scale, right: 0.0, bottom: 0.0 }
         }, { mut v =>
             v.col("command-palette-modal", ui.Box {
                 w: .Fixed { pt: MODAL_WIDTH * scale }

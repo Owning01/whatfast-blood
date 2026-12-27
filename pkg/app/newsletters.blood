@@ -688,7 +688,7 @@ pub fn draw_with_emoji(
 ) {
     let selected = selected_newsletter(state.newsletters.clone(), state.selected.clone())
     let posts = selected_posts(state.clone())
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.stack("newsletter-panel-root", ui.Box {
         w: .Fill
         h: .Fill

@@ -1948,20 +1948,20 @@ pub fn wallpaper_mode(settings: wf.model.Settings, battery_saver: bool) -> Wallp
 }
 
 pub fn wallpaper_color(settings: wf.model.Settings, pal: wf.app.theme.Palette) -> ui.Color {
-    wf.app.theme.parse_color(settings.chat_background_color, pal.bg_chat)
+    wf.app.theme.parse_color(settings.chat_background_color, pal.bg_app)
 }
 
-/// Los glifos del patron: los dibujos disponibles del set de iconos.
+/// Los glifos del patron: los ocho del oraculo (wallpaper_glyphs()).
 pub fn wallpaper_glyphs() -> Vec<wf.app.icons.Icon> {
     let glyphs: Vec<wf.app.icons.Icon> = []
-    glyphs.push(wf.app.icons.Icon.Emoji)
+    glyphs.push(wf.app.icons.Icon.Smile)
+    glyphs.push(wf.app.icons.Icon.Heart)
     glyphs.push(wf.app.icons.Icon.Star)
+    glyphs.push(wf.app.icons.Icon.Bell)
     glyphs.push(wf.app.icons.Icon.Clock)
-    glyphs.push(wf.app.icons.Icon.Statuses)
-    glyphs.push(wf.app.icons.Icon.Chats)
-    glyphs.push(wf.app.icons.Icon.Search)
-    glyphs.push(wf.app.icons.Icon.Image)
-    glyphs.push(wf.app.icons.Icon.Sticker)
+    glyphs.push(wf.app.icons.Icon.Globe)
+    glyphs.push(wf.app.icons.Icon.Chat)
+    glyphs.push(wf.app.icons.Icon.Moon)
     glyphs
 }
 
@@ -3639,7 +3639,7 @@ pub fn draw_header(
     } else {
         pal.fg_muted
     }
-    let title_st = v.style(wf.app.theme.semi_style(15.0 * scale, pal.fg))
+    let title_st = v.style(wf.app.theme.semi_style(16.0 * scale, pal.fg))
     let sub_st = v.style(wf.app.theme.text_style(12.0 * scale, subtitle_color))
     let header_st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
     let hover = pal.bg_hover
@@ -4007,7 +4007,7 @@ pub fn draw_banners(
             hex_color(CONNECTION_WARN_LIGHT, 1.0)
         }
         let bar_st = v.style(ui.Style { bg: .Some(bg) })
-        let txt_st = v.style(wf.app.theme.text_style(14.0 * scale, pal.fg))
+        let txt_st = v.style(wf.app.theme.text_style(16.0 * scale, pal.fg))
         v.row("connection-lost-banner", ui.Box {
             w: .Fill
             h: .Hug
@@ -4040,6 +4040,8 @@ pub fn draw_footer(
         h: .Hug
         min_w: 0.0
     }, { mut v =>
+        let attach_pop = v.spring("composer-attach-pop", if state.attachment_bar.open { 1.0 } else { 0.0 }, ui.motion.POP)
+        let attach_t = if attach_pop < 0.0 { 0.0 } else if attach_pop > 1.0 { 1.0 } else { attach_pop }
         if !wf.app.composer_attachments.PendingImages.is_empty(state.pending_images.clone()) {
             v.scope(
                 "pending-images-scope",
@@ -4160,6 +4162,7 @@ pub fn draw_footer(
                 w: .Fill
                 h: .Hug
                 pad: ui.Insets { left: 12.0 * scale, top: 6.0 * scale, right: 12.0 * scale, bottom: 0.0 }
+                style: v.style(ui.Style { opacity: 0.25 + 0.75 * attach_t })
             }, { mut v =>
                 v.scope(
                     "attachment-bar-scope",
@@ -4221,7 +4224,17 @@ pub fn draw_footer(
         }
         match state.recording.clone() {
             Option.Some(rec) => {
-                draw_recording_pill(mut v, rec, pal, scale, catalog)
+                let rec_enter = v.spring("recording-pill-enter", 1.0, ui.motion.SETTLE)
+                draw_recording_pill(
+                    mut v,
+                    rec,
+                    pal,
+                    scale,
+                    catalog,
+                    state.now_ms,
+                    state.settings.reduced_motion,
+                    rec_enter,
+                )
             }
             Option.None => {
                 draw_composer_pill(
@@ -4357,12 +4370,12 @@ pub fn draw_composer_pill(
     let wrap_st = v.style(ui.Style { pad: ui.Insets.all(8.0 * scale) })
     let input_st = v.style(ui.Style {
         color: .Some(if connected { pal.fg } else { pal.fg_muted })
-        font: ui.Font.sized(13.5 * scale, ui.FACE_REGULAR)
+        font: ui.Font.sized(16.0 * scale, ui.FACE_REGULAR)
     })
     let spec = ui.FieldSpec {
         w: .Fill
         h: .Fixed { pt: 36.0 * scale }
-        font: .Some(ui.Font.sized(13.5 * scale, ui.FACE_REGULAR))
+        font: .Some(ui.Font.sized(16.0 * scale, ui.FACE_REGULAR))
         style: input_st
     }
     let hover = pal.bg_hover
@@ -4458,12 +4471,12 @@ pub fn draw_composer_send(
     catalog: wf.i18n.Catalog,
 ) {
     let enabled = connected
+    let send_pop = v.spring("composer-send-pop", if composer_has_content { 1.0 } else { 0.0 }, ui.motion.POP)
+    let pop_alpha = if send_pop < 0.0 { 0.0 } else if send_pop > 1.0 { 1.0 } else { send_pop }
     if !composer_has_content {
         let fg = if enabled { pal.fg_muted } else { pal.fg_muted.with_alpha(0.4) }
         let st = v.style(ui.Style {
             bg: .None
-            hover_bg: .Some(pal.bg_hover)
-            pressed_bg: .Some(pal.bg_hover)
             radius: 21.0 * scale
             opacity: if enabled { 1.0 } else { 0.5 }
         })
@@ -4488,9 +4501,10 @@ pub fn draw_composer_send(
     let bg = if enabled { pal.accent } else { pal.accent.with_alpha(0.5) }
     let st = v.style(ui.Style {
         bg: .Some(bg)
-        hover_bg: .Some(if enabled { pal.accent_hover } else { bg })
-        pressed_bg: .Some(if enabled { pal.accent_hover } else { bg })
+        hover_opacity: .Some(0.9)
+        pressed_opacity: .Some(0.85)
         radius: 21.0 * scale
+        opacity: pop_alpha
     })
     v.row("composer-send", ui.Box {
         w: .Fixed { pt: SEND_BUTTON_SIZE * scale }
@@ -4518,6 +4532,9 @@ pub fn draw_recording_pill(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    now_ms: i64,
+    reduced_motion: bool,
+    enter: f32,
 ) {
     let timer = recording_timer_label(rec.clone())
     let background = if pal.is_dark {
@@ -4557,15 +4574,21 @@ pub fn draw_recording_pill(
     } else {
         hex_color(0x000000u32, 0.08)
     }
-    let width = std.f32.min(RECORDING_PILL_WIDTH * scale, 420.0 * scale)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
+    let enter_st = v.style(ui.Style {
+        pad: ui.Insets { left: 8.0 * scale, top: 8.0 * scale + (1.0 - enter_t) * 18.0, right: 8.0 * scale, bottom: 8.0 * scale }
+        opacity: 0.25 + 0.75 * enter_t
+    })
     v.row("recording-wrap", ui.Box {
         w: .Fill
         h: .Hug
         justify: .Center
-        style: wrap_st
+        style: enter_st
     }, { mut v =>
+        // w Fill + max_w = 420*scale equivale a w(420).max_w_full() del oraculo.
         v.row("recording-pill", ui.Box {
-            w: .Fixed { pt: width }
+            w: .Fill
+            max_w: RECORDING_PILL_WIDTH * scale
             h: .Fixed { pt: RECORDING_PILL_HEIGHT * scale }
             gap: RECORDING_PILL_GAP * scale
             pad: ui.Insets.xy(RECORDING_PILL_PAD_X * scale, 0.0)
@@ -4601,7 +4624,7 @@ pub fn draw_recording_pill(
                     "recording-trash",
                     RECORDING_BUTTON_SIZE * scale,
                     19.0 * scale,
-                    .Trash,
+                    .TrashOutline,
                     pal.fg_muted,
                     hover,
                     catalog.t("Delete"),
@@ -4610,6 +4633,7 @@ pub fn draw_recording_pill(
                     RECORDING_BUTTON_SIZE * 0.5 * scale,
                     Option<ui.Color>.None,
                 )
+                // El tacho usa la variante outline del oraculo (reemplaza a .Trash).
                 v.row("recording-clock", ui.Box {
                     w: .Hug
                     h: .Hug
@@ -4617,9 +4641,9 @@ pub fn draw_recording_pill(
                     align: .Center
                 }, { mut v =>
                     let dot_bg = if rec.paused { pal.fg_muted } else { pal.danger }
-                    // Pulso real del punto rojo con las curvas de wf.app.motion.
-                    let pulse_ms = (rec.elapsed_seconds * 1000.0).to_u64()
-                    let dot_opacity = wf.app.motion.record_pulse_alpha(pulse_ms, false)
+                    // Pulso con el reloj real del host (ms) y reduced motion.
+                    let pulse_ms = if now_ms < 0i64 { 0u64 } else { now_ms.to_u64() }
+                    let dot_opacity = wf.app.motion.record_pulse_alpha(pulse_ms, reduced_motion)
                     v.row("rec-dot", ui.Box {
                         w: .Fixed { pt: RECORDING_DOT_SIZE * scale }
                         h: .Fixed { pt: RECORDING_DOT_SIZE * scale }
@@ -5915,7 +5939,8 @@ pub fn draw_wallpaper(
             }, { mut _v => () })
         }
         WallpaperMode.Image => {
-            let st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
+            let opacity = wf.model.clamp_wallpaper_opacity(state.settings.chat_wallpaper_opacity)
+            let st = v.style(ui.Style { bg: .Some(pal.bg_app), opacity: opacity })
             let width = std.f32.max(viewport_w, 1.0)
             let height = std.f32.max(viewport_h, 1.0)
             v.col("wallpaper-image", ui.Box {
@@ -5936,7 +5961,7 @@ pub fn draw_wallpaper(
             )
             let glyphs = wallpaper_glyphs()
             let color = pal.fg_muted.with_alpha(WALLPAPER_OPACITY)
-            let st = v.style(ui.Style { bg: .Some(pal.bg_chat), clip_children: true })
+            let st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
             let width = std.f32.max(viewport_w, 1.0)
             let height = std.f32.max(viewport_h, 1.0)
             v.col("wallpaper-pattern", ui.Box {

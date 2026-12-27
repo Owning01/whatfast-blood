@@ -18,7 +18,7 @@ namespace wf.app.message_view
 // ---------------------------------------------------------------------------
 
 /// El ancho maximo de una burbuja cuando el contexto no fija otro.
-pub const MAX_BUBBLE_WIDTH: f32 = 520.0
+pub const MAX_BUBBLE_WIDTH: f32 = 536.0
 
 /// El radio de las esquinas de la burbuja.
 pub const BUBBLE_RADIUS: f32 = 12.0
@@ -43,10 +43,10 @@ pub const BUBBLE_PAD_Y: f32 = 5.0
 pub const BUBBLE_PAD_Y_TIGHT: f32 = 3.5
 
 /// El tamano del texto del mensaje.
-pub const BUBBLE_FONT_SIZE: f32 = 13.5
+pub const BUBBLE_FONT_SIZE: f32 = 16.0
 
 /// El tamano de la hora, la tilde y las etiquetas de la burbuja.
-pub const META_FONT_SIZE: f32 = 10.5
+pub const META_FONT_SIZE: f32 = 12.0
 
 /// El ancho de las tarjetas de adjunto, ubicacion y contacto (`CARD_WIDTH`).
 pub const CARD_WIDTH: f32 = 300.0
@@ -869,6 +869,31 @@ pub fn reaction_counts(m: wf.protocol.Message) -> Vec<ReactionCount> {
     counts
 }
 
+/// El fondo exacto de una chapita de reaccion (oraculo: #164e3d/#d9fdd3
+/// cuando es mia; secondary cuando es ajena).
+pub fn reaction_bg_color(from_me: bool, pal: wf.app.theme.Palette) -> ui.Color {
+    if !from_me {
+        return pal.bg_elevated
+    }
+    if pal.is_dark {
+        ui.Color.srgb(0x16u8, 0x4eu8, 0x3du8, 1.0)
+    } else {
+        ui.Color.srgb(0xd9u8, 0xfdu8, 0xd3u8, 1.0)
+    }
+}
+
+/// El fondo hover de una chapita de reaccion (#245c4e/#c8f4c1 si es mia).
+pub fn reaction_hover_color(from_me: bool, pal: wf.app.theme.Palette) -> ui.Color {
+    if !from_me {
+        return pal.bg_hover
+    }
+    if pal.is_dark {
+        ui.Color.srgb(0x24u8, 0x5cu8, 0x4eu8, 1.0)
+    } else {
+        ui.Color.srgb(0xc8u8, 0xf4u8, 0xc1u8, 1.0)
+    }
+}
+
 /// El texto de una chapita de reaccion: el emoji, y la cuenta si hay mas de una.
 pub fn reaction_label(count: ReactionCount) -> str {
     if count.count <= 1u32 {
@@ -1550,15 +1575,20 @@ priv fn quote_block<Msg>(
     let pal = ctx.pal
     let author = meta.0
     let preview = wf.app.helpers.one_line(meta.1.clone())
+    let quote_bg = if pal.is_dark {
+        ui.Color.srgb(0u8, 0u8, 0u8, 0x38u32.to_f32() / 255.0)
+    } else {
+        ui.Color.srgb(0u8, 0u8, 0u8, 0x0cu32.to_f32() / 255.0)
+    }
     let row_st = v.style(ui.Style {
-        bg: .Some(pal.bg_overlay.with_alpha(0.22))
+        bg: .Some(quote_bg)
         radius: 8.0 * scale
         clip_children: true
     })
-    let bar_st = v.style(ui.Style { bg: .Some(pal.quote_bar), radius: 2.0 * scale })
-    let author_st = v.style(wf.app.theme.semi_style(11.5 * scale, pal.accent))
-    let preview_st = v.style(wf.app.theme.text_style(12.0 * scale, meta_fg))
-    let bar_h = if preview.is_empty() { 16.0 * scale } else { 32.0 * scale }
+    let bar_st = v.style(ui.Style { bg: .Some(pal.quote_bar), radius: 0.0 })
+    let author_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.accent))
+    let preview_st = v.style(wf.app.theme.text_style(14.0 * scale, meta_fg))
+    let bar_h = if preview.is_empty() { 28.0 * scale } else { 44.0 * scale }
     let max_w = text_width(ctx)
     v.row("${key}-row", ui.Box {
         w: .Fill
@@ -1580,17 +1610,17 @@ priv fn quote_block<Msg>(
         v.col("${key}-col", ui.Box {
             w: .Fill
             h: .Hug
-            gap: 1.0 * scale
+            gap: 8.0 * scale
             pad: ui.Insets {
-                left: 8.0 * scale
-                right: 10.0 * scale
-                top: 5.0 * scale
-                bottom: 5.0 * scale
+                left: 12.0 * scale
+                right: 12.0 * scale
+                top: 8.0 * scale
+                bottom: 8.0 * scale
             }
         }, { mut v =>
-            wf.app.emoji_color.text_with_emoji(mut v, "${key}-author", author.clone(), author_st, 11.5 * scale, ctx.emoji.clone())
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-author", author.clone(), author_st, 12.0 * scale, ctx.emoji.clone())
             if !preview.is_empty() {
-                wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview.clone(), preview_st, 12.0 * scale, ctx.emoji.clone())
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview.clone(), preview_st, 14.0 * scale, ctx.emoji.clone())
             }
         })
     })
@@ -2167,16 +2197,19 @@ priv fn reaction_chip_view<Msg>(
     let scale = effective_scale(ctx)
     let pal = ctx.pal
     let border = if reaction.from_me { pal.accent } else { pal.border }
-    let bg = if reaction.from_me { pal.accent_soft } else { pal.bg_elevated }
+    let bg = reaction_bg_color(reaction.from_me, pal)
+    let hover = reaction_hover_color(reaction.from_me, pal)
     let st = v.style(ui.Style {
         bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(hover)
         border: .Some(border)
         border_w: 1.0
         radius: 999.0
-        pad: ui.Insets.xy(7.0 * scale, 2.0 * scale)
+        pad: ui.Insets.xy(8.0 * scale, 2.0 * scale)
     })
     let label = reaction_label(reaction.clone())
-    let txt = v.style(wf.app.theme.text_style(11.0 * scale, fg))
+    let txt = v.style(wf.app.theme.text_style(12.0 * scale, fg))
     v.row("${key}-row", ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, { mut v =>
         match on_hit(BubbleHit.Reaction {
             emoji: reaction.emoji.clone()
@@ -2185,7 +2218,7 @@ priv fn reaction_chip_view<Msg>(
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
-        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-txt", label.clone(), ui.Sizing.Hug, ui.Sizing.Hug, txt, 11.0 * scale, ctx.emoji.clone())
+        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-txt", label.clone(), ui.Sizing.Hug, ui.Sizing.Hug, txt, 12.0 * scale, ctx.emoji.clone())
     })
     let aux_emoji = reaction.emoji.clone()
     v.on_input(|move ev| {
@@ -2230,7 +2263,7 @@ priv fn meta_row<Msg>(
             .Some(g) => {
                 let color = status_color(g, pal, meta_fg)
                 let icon = status_icon(g)
-                wf.app.uix.icon_view(mut v, "${key}-tick", 13.0 * scale, icon, color, 1.7)
+                wf.app.uix.icon_view(mut v, "${key}-tick", 15.0 * scale, icon, color, 1.5)
             }
             .None => (),
         }

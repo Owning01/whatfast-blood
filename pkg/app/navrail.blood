@@ -81,9 +81,9 @@ pub fn NavAction.icon(action: NavAction) -> wf.app.icons.Icon {
         .Search => wf.app.icons.Icon.Search
         .States => wf.app.icons.Icon.Statuses
         .Channels => wf.app.icons.Icon.Channels
-        .Agents => wf.app.icons.Icon.Agents
+        .Agents => wf.app.icons.Icon.Bot
         .Archived => wf.app.icons.Icon.Archive
-        .Privacy => wf.app.icons.Icon.Lock
+        .Privacy => wf.app.icons.Icon.Shield
         .Settings => wf.app.icons.Icon.Settings
     }
 }
@@ -155,6 +155,10 @@ pub struct NavRail {
     pub states_unseen: bool
     /// La escala de la interfaz.
     pub scale: f32
+    /// Reloj del host para el pulso del punto de estados.
+    pub now_ms: i64 = 0i64
+    /// Reduced motion: el pulso queda fijo.
+    pub reduced_motion: bool = false
 }
 
 /// Normaliza la escala como el oracle: NaN es 1.0, se limita a 1.0..1.5 y se
@@ -247,6 +251,12 @@ pub fn NavRail.set_unread(mut s: NavRail, unread: u32) {
 /// Si hay estados sin ver.
 pub fn NavRail.set_states_unseen(mut s: NavRail, unseen: bool) {
     s.states_unseen = unseen
+}
+
+/// Anota el reloj del host (pulso de estados) y reduced motion.
+pub fn NavRail.set_clock(mut s: NavRail, now_ms: i64, reduced_motion: bool) {
+    s.now_ms = now_ms
+    s.reduced_motion = reduced_motion
 }
 
 /// Los botones de la columna, arriba del espaciador.
@@ -430,12 +440,13 @@ pub fn draw(
                 bottom: RAIL_PADDING * scale
             }
         }, { mut v =>
+            let now_u64 = if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
             for i in 0..top.len() {
-                draw_button(mut v, top[i], scale, pal, catalog.clone())
+                draw_button(mut v, top[i], scale, pal, catalog.clone(), now_u64, state.reduced_motion)
             }
             v.spacer("nav-rail-spacer", .Fill, .Fill)
             for i in 0..bottom.len() {
-                draw_button(mut v, bottom[i], scale, pal, catalog.clone())
+                draw_button(mut v, bottom[i], scale, pal, catalog.clone(), now_u64, state.reduced_motion)
             }
         })
         wf.app.uix.divider_v(mut v, "nav-rail-border", pal.border)
@@ -448,6 +459,8 @@ priv fn draw_button(
     scale: f32,
     pal: wf.app.theme.Palette,
     catalog: wf.i18n.Catalog,
+    now_ms: u64,
+    reduced_motion: bool,
 ) {
     let action = button.action
     let label = action.label(catalog.clone())
@@ -468,13 +481,14 @@ priv fn draw_button(
         radius: size * 0.5
         opacity: if enabled { 1.0 } else { 0.4 }
     })
+    let badge_pop = v.spring("nav-badge-pop-${label}", if button.badge > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
+    let badge_alpha = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
     let key = "nav-rail-button-${label}"
-    v.row(key, ui.Box {
+    // v.stack superpone el badge y el punto arriba a la derecha del boton,
+    // como el posicionamiento absoluto del oraculo.
+    v.stack(key, ui.Box {
         w: .Fixed { pt: size }
         h: .Fixed { pt: size }
-        align: .Center
-        justify: .Center
-        gap: 2.0 * scale
         style: st
     }, { mut v =>
         if enabled {
@@ -482,27 +496,52 @@ priv fn draw_button(
         }
         let flags = if enabled { 0u8 } else { ui.DISABLED }
         v.describe(flags, label.clone())
-        wf.app.uix.icon_view(
-            mut v,
-            "ic",
-            action.icon_size() * scale,
-            action.icon(),
-            fg,
-            1.7,
-        )
+        v.row("nav-rail-glyph", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        }, { mut v =>
+            wf.app.uix.icon_view(
+                mut v,
+                "ic",
+                action.icon_size() * scale,
+                action.icon(),
+                fg,
+                1.6,
+            )
+        })
         if button.badge > 0u32 {
-            draw_badge(mut v, button.badge, scale)
+            v.row("nav-badge-layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Start
+                justify: .End
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+            }, { mut v =>
+                draw_badge(mut v, button.badge, scale, badge_alpha)
+            })
         }
         if button.dot {
-            draw_dot(mut v, scale)
+            let pulse_alpha = wf.app.motion.record_pulse_alpha(now_ms, reduced_motion)
+            v.row("nav-dot-layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Start
+                justify: .End
+                pad: ui.Insets.all(2.0 * scale)
+            }, { mut v =>
+                draw_dot(mut v, scale, pulse_alpha)
+            })
         }
     })
 }
 
-priv fn draw_badge(mut v: ui.View<NavRailMsg>, count: u32, scale: f32) {
+priv fn draw_badge(mut v: ui.View<NavRailMsg>, count: u32, scale: f32, alpha: f32) {
     let badge_st = v.style(ui.Style {
         bg: .Some(green())
         radius: 999.0
+        opacity: alpha
     })
     let white = ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0)
     let txt_st = v.style(wf.app.theme.bold_style(10.0 * scale, white))
@@ -520,10 +559,11 @@ priv fn draw_badge(mut v: ui.View<NavRailMsg>, count: u32, scale: f32) {
     })
 }
 
-priv fn draw_dot(mut v: ui.View<NavRailMsg>, scale: f32) {
+priv fn draw_dot(mut v: ui.View<NavRailMsg>, scale: f32, alpha: f32) {
     let dot_st = v.style(ui.Style {
         bg: .Some(green())
         radius: 999.0
+        opacity: alpha
     })
     v.rect("dot", ui.Box {
         w: .Fixed { pt: 9.0 * scale }

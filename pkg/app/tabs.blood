@@ -940,7 +940,7 @@ pub fn draw_with_emoji(
     let active_chat_id = state.active_chat_id.clone()
     let dragging_id = TabStrip.dragging(state.clone())
     let strip_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .None
         pad: ui.Insets {
             left: STRIP_GAP * scale
             top: STRIP_PADDING * scale
@@ -984,10 +984,11 @@ pub fn draw_with_emoji(
     })
 }
 
-priv fn draw_tab_badge(mut v: ui.View<TabsMsg>, count: u32, scale: f32, pal: wf.app.theme.Palette) {
+priv fn draw_tab_badge(mut v: ui.View<TabsMsg>, count: u32, scale: f32, pal: wf.app.theme.Palette, alpha: f32) {
     let st = v.style(ui.Style {
         bg: .Some(pal.accent)
         radius: 999.0
+        opacity: alpha
     })
     let txt_st = v.style(wf.app.theme.bold_style(BADGE_FONT_SIZE * scale, pal.accent_fg))
     let label = badge_text(count)
@@ -1046,6 +1047,8 @@ priv fn draw_tab(
             opacity: opacity
             clip_children: true
         })
+        let badge_pop = v.spring("tab-badge-pop-${chat_id}", if unread > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
+        let badge_alpha = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
         let select_msg = TabsMsg.Select { chat_id: chat_id.clone() }
         let tab_key = "tab-${chat_id}"
         v.col(tab_key, ui.Box {
@@ -1062,7 +1065,7 @@ priv fn draw_tab(
                 pad: ui.Insets {
                     left: 9.0 * scale
                     top: 0.0
-                    right: 4.0 * scale
+                    right: 6.0 * scale
                     bottom: 0.0
                 }
             }, { mut v =>
@@ -1087,7 +1090,7 @@ priv fn draw_tab(
                     emoji.clone(),
                 )
                 if unread > 0u32 {
-                    draw_tab_badge(mut v, unread, scale, pal)
+                    draw_tab_badge(mut v, unread, scale, pal, badge_alpha)
                 }
             })
             if active {
@@ -1148,6 +1151,8 @@ priv fn draw_closing(
         radii: .Some(ui.CornerRadii.new(6.0 * scale, 6.0 * scale, 0.0, 0.0))
     })
     let ghost_key = "tab-closing-${closing.serial}"
+    let ghost_pop = v.spring("tab-ghost-badge-pop-${closing.serial}", if entry.unread_count > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
+    let ghost_alpha = if ghost_pop < 0.0 { 0.0 } else if ghost_pop > 1.0 { 1.0 } else { ghost_pop }
     v.row(ghost_key, ui.Box {
         w: .Fixed { pt: ghost_width }
         h: .Fill
@@ -1199,7 +1204,7 @@ priv fn draw_closing(
                     emoji.clone(),
                 )
                 if entry.unread_count > 0u32 {
-                    draw_tab_badge(mut v, entry.unread_count, scale, pal)
+                    draw_tab_badge(mut v, entry.unread_count, scale, pal, ghost_alpha)
                 }
             })
         })

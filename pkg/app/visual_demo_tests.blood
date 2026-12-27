@@ -47,6 +47,14 @@ test "visual_demo: seed syncs preview and autoreply and screens seed curated cha
         assert app.store.messages_for("chat-0".clone()).len() == 2u64
         wf.app.visual_demo.apply_screen(mut app, "chat-interactive")
         assert app.store.messages_for("chat-0".clone()).len() == 2u64
+        wf.app.visual_demo.apply_screen(mut app, "toast-info")
+        assert !app.toast_info.is_empty()
+        wf.app.visual_demo.apply_screen(mut app, "toast-error")
+        assert !app.toast_error.is_empty()
+        wf.app.visual_demo.apply_screen(mut app, "recording")
+        assert app.conversation.recording.is_some()
+        wf.app.visual_demo.apply_screen(mut app, "mini-player")
+        assert app.voice.key.is_some()
         app.close()
     }
 }

@@ -1694,7 +1694,7 @@ pub fn draw_harness_list(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("agents-list-column", ui.Box {
         w: .Fill,
         h: .Fill,

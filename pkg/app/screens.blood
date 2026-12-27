@@ -1205,7 +1205,7 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let width = inline_column_width(ctx.clone())
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("inline-statuses", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: root_st }, { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, ScreenMsg.Back)
         v.col("inline-statuses-header", ui.Box {
@@ -1447,7 +1447,7 @@ pub fn draw_inline_status_panel(mut v: ui.View<ScreenMsg>, state: ScreensState, 
     let pal = ctx.pal
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("inline-statuses-panel-wrap", ui.Box {
         w: .Fill
         h: .Fill
@@ -1529,7 +1529,7 @@ pub fn draw_inline_newsletters(
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let width = inline_column_width(ctx.clone())
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("inline-${key}", ui.Box {
         w: .Fixed { pt: width }
         h: .Fill
@@ -1678,7 +1678,7 @@ pub fn draw_inline_agents(
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let width = wf.app.theme.CHAT_LIST_WIDTH * scale
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("inline-agents", ui.Box {
         w: .Fixed { pt: width }
         h: .Fill
@@ -1854,7 +1854,7 @@ pub fn draw_settings_responsive(
             "settings-scope",
             { move m => ScreenMsg.Settings { msg: move m } },
             { mut child =>
-                wf.app.settings_panel.draw(settings, catalog.clone(), mut child)
+                wf.app.settings_panel.draw_with_width(settings, catalog.clone(), width, mut child)
             },
         )
     })
@@ -1914,7 +1914,7 @@ pub fn draw_inline_archive(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: 
     let pal = ctx.pal
     let catalog = ctx.catalog.clone()
     let width = inline_column_width(ctx.clone())
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel), clip_children: true })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
     v.col("inline-archive", ui.Box {
         w: .Fixed { pt: width }
         h: .Fill
@@ -2069,7 +2069,7 @@ pub fn draw_chat_info_modal(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
     let panel_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
     })
     v.stack("chat-info-modal-layer", ui.Box {
         w: .Fill

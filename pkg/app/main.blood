@@ -337,6 +337,9 @@ priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h:
         }
     }
     let scene = ui.Scene.open<wf.app.shell.Msg>(4096u64, w, h)
+    if app.screens.settings.settings.reduced_motion {
+        scene.prefer(ui.MotionPref.Reduced)
+    }
     // Medicion real de DirectWrite (la misma del app en vivo): los nodos de
     // texto con emojis a color quedan pegados a su ancho real sin holgura.
     // Run two frames so layout and initial measurements settle cleanly.

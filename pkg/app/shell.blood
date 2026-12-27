@@ -106,6 +106,9 @@ pub enum Msg {
     Tabs { msg: wf.app.tabs.TabsMsg }
     /// Mini reproductor flotante (audio / video en otro chat).
     MiniPlayer { msg: wf.app.mini_player.Msg }
+    /// Clic en el toast de info / error: lo cierra.
+    DismissToastInfo
+    DismissToastError
     /// Quit notification (cleanup closes the backend in main).
     Quit
 }
@@ -264,6 +267,12 @@ pub struct App {
     /// Avisos efimeros del host (toast).
     pub toasts: Vec<str> = []
     pub last_toast: str = ""
+    /// Toast visible de info (#14532d) y su instante de entrada.
+    pub toast_info: str = ""
+    pub toast_info_at_ms: i64 = 0i64
+    /// Toast visible de error (#7f1d1d) y su instante de entrada.
+    pub toast_error: str = ""
+    pub toast_error_at_ms: i64 = 0i64
     /// Ultimo efecto observable de una accion de pantalla/ajustes.
     pub last_effect: str = ""
     pub last_export_path: str = ""
@@ -847,6 +856,7 @@ pub fn App.sync_derived(mut app: App) {
     }
     rail.set_states_unseen(unseen)
     rail.set_sidebar_open(!app.sidebar.sidebar_hidden)
+    rail.set_clock(app.now_ms, settings.reduced_motion)
     let link = if app.real_mode {
         if !app.fatal_error.is_empty() {
             wf.app.navrail.LinkState.Pairing
@@ -2526,7 +2536,7 @@ pub fn App.export_active_chat(mut app: App, format: str) needs {
         },
         .Err(err) => {
             app.last_effect = "export-error:${err}".clone()
-            app.push_toast(app.catalog.t("Could not export the chat"))
+            app.push_error_toast(app.catalog.t("Could not export the chat"))
         },
     }
 }
@@ -4693,6 +4703,19 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
     match move msg {
         .Noop => {},
         .Pump => app.tick(),
+        .DismissToastInfo => {
+            app.toast_info = ""
+            if !app.toasts.is_empty() {
+                let kept: Vec<str> = []
+                for i in 1..app.toasts.len() {
+                    kept.push(app.toasts[i].clone())
+                }
+                app.toasts = kept
+            }
+        },
+        .DismissToastError => {
+            app.toast_error = ""
+        },
         .Quit => {},
         .KeyAction { action } => app.handle_key_action(action),
         .Overlay { msg } => {
@@ -5995,7 +6018,7 @@ priv fn App.open_poll_composer_at(mut app: App) needs {
         let error = app.catalog.t("Choose a conversation before sending")
         app.last_send_error = error.clone()
         app.last_effect = "conversation-error".clone()
-        app.push_toast(error)
+        app.push_error_toast(error)
         return
     }
     let host = app.overlays.clone()
@@ -6621,7 +6644,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                     match pair {
                         .None => {
                             app.last_effect = "save-as-missing".clone()
-                            app.push_toast(app.catalog.t("The file could not be saved"))
+                            app.push_error_toast(app.catalog.t("The file could not be saved"))
                         },
                         .Some(value) => {
                             let source = value.0.clone()
@@ -6642,7 +6665,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                                         app.push_toast(app.catalog.t("Saved"))
                                     } else {
                                         app.last_effect = "save-as-failed".clone()
-                                        app.push_toast(app.catalog.t("The file could not be saved"))
+                                        app.push_error_toast(app.catalog.t("The file could not be saved"))
                                     }
                                 },
                                 .None => {
@@ -6852,7 +6875,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                 let error = app.catalog.t("Choose a conversation before sending")
                 app.last_send_error = error.clone()
                 app.last_effect = "conversation-error".clone()
-                app.push_toast(error)
+                app.push_error_toast(error)
             } else {
                 app.last_effect = "poll-composer-open".clone()
             }
@@ -7097,7 +7120,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                                 app.push_toast(app.catalog.t("Saved"))
                             } else {
                                 app.last_effect = "save-as-failed".clone()
-                                app.push_toast(app.catalog.t("The file could not be saved"))
+                                app.push_error_toast(app.catalog.t("The file could not be saved"))
                             }
                         },
                         .None => {
@@ -7163,7 +7186,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                             app.push_toast(app.catalog.t("Saved"))
                         } else {
                             app.last_effect = "viewed-save-failed".clone()
-                            app.push_toast(app.catalog.t("The file could not be saved"))
+                            app.push_error_toast(app.catalog.t("The file could not be saved"))
                         }
                     },
                     .None => {
@@ -8659,7 +8682,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                         .Some(message) => message,
                         .None => "The audio could not be played.".clone(),
                     }
-                    app.push_toast(error)
+                    app.push_error_toast(error)
                 }
             }
             app.sync_derived()
@@ -10164,9 +10187,29 @@ priv fn App.handle_deeplink(mut app: App, raw: str) needs {
     }
 }
 
-priv fn App.push_toast(mut app: App, text: str) {
+pub fn App.push_toast(mut app: App, text: str) {
     app.last_toast = text.clone()
     if !text.is_empty() {
+        app.toast_info = text.clone()
+        app.toast_info_at_ms = app.now_ms
+        app.toasts.push(text.clone())
+        if app.toasts.len() > 3u64 {
+            let kept: Vec<str> = []
+            let start = app.toasts.len() - 3u64
+            for i in start..app.toasts.len() {
+                kept.push(app.toasts[i].clone())
+            }
+            app.toasts = kept
+        }
+    }
+}
+
+/// Toast de error (#7f1d1d) abajo a la derecha; lo cierra un clic.
+pub fn App.push_error_toast(mut app: App, text: str) {
+    app.last_toast = text.clone()
+    if !text.is_empty() {
+        app.toast_error = text.clone()
+        app.toast_error_at_ms = app.now_ms
         app.toasts.push(text.clone())
         if app.toasts.len() > 3u64 {
             let kept: Vec<str> = []
@@ -11199,15 +11242,39 @@ priv fn draw_chat_info_modal(
     })
 }
 
+/// Dibuja los toasts de info/error abajo a la derecha como el oraculo:
+/// fondo #14532d / #7f1d1d, rounded_lg (12), p_3 (12), texto base 16 blanco,
+/// max_w 420, clic para cerrar y entrada de 320 ms (spring GLIDE).
 priv fn draw_toasts(
     mut v: ui.View<Msg>,
     app: App,
     pal: wf.app.theme.Palette,
     scale: f32,
 ) {
-    if app.toasts.is_empty() {
+    let has_info = !app.toast_info.is_empty()
+    let has_error = !app.toast_error.is_empty()
+    let legacy = !has_info && !has_error && !app.toasts.is_empty()
+    // Los springs se consultan siempre (aunque no haya toast) para que el
+    // cambio 0 -> 1 anime la entrada; en el primer frame arrancan en target.
+    let info_enter = v.spring("toast-info-enter", if has_info { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+    let error_enter = v.spring("toast-error-enter", if has_error { 1.0 } else { 0.0 }, ui.motion.GLIDE)
+    if !has_info && !has_error && !legacy {
         return
     }
+    let white = ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0)
+    let info_bg = ui.Color.srgb(0x14u8, 0x53u8, 0x2du8, 1.0)
+    let error_bg = ui.Color.srgb(0x7fu8, 0x1du8, 0x1du8, 1.0)
+    let toast_st = v.style(ui.Style {
+        bg: .Some(info_bg)
+        radius: 12.0 * scale
+        pad: ui.Insets.all(12.0 * scale)
+    })
+    let toast_err_st = v.style(ui.Style {
+        bg: .Some(error_bg)
+        radius: 12.0 * scale
+        pad: ui.Insets.all(12.0 * scale)
+    })
+    let text_st = v.style(wf.app.theme.text_style(16.0 * scale, white))
     v.col("toast-host", ui.Box {
         w: .Fill
         h: .Fill
@@ -11216,24 +11283,55 @@ priv fn draw_toasts(
         gap: 8.0 * scale
         pad: ui.Insets.all(16.0 * scale)
     }, { mut v =>
-        for i in 0..app.toasts.len() {
-            let text = app.toasts[i].clone()
-            let toast_st = v.style(ui.Style {
-                bg: .Some(pal.bg_elevated)
-                border: .Some(pal.border)
-                border_w: 1.0
-                radius: 8.0 * scale
-                pad: ui.Insets.xy(12.0 * scale, 8.0 * scale)
+        if has_error {
+            let t = if error_enter < 0.0 { 0.0 } else if error_enter > 1.0 { 1.0 } else { error_enter }
+            let slot_st = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - t) * 18.0 * scale }
+                opacity: 0.25 + 0.75 * t
             })
-            let text_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg))
-            v.row("toast", ui.Box {
-                w: .Hug
-                h: .Hug
-                max_w: 420.0 * scale
-                style: toast_st
-            }, { mut v =>
-                v.text("toast-text", text, text_st)
+            v.row("toast-error-slot", ui.Box { w: .Hug, h: .Hug, style: slot_st }, { mut v =>
+                v.row("toast-error", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    max_w: 420.0 * scale
+                    style: toast_err_st
+                }, { mut v =>
+                    v.on_click(Msg.DismissToastError)
+                    v.text_box("toast-error-text", app.toast_error.clone(), ui.Sizing.Hug, ui.Sizing.Hug, text_st)
+                })
             })
+        }
+        if has_info {
+            let t = if info_enter < 0.0 { 0.0 } else if info_enter > 1.0 { 1.0 } else { info_enter }
+            let slot_st = v.style(ui.Style {
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - t) * 18.0 * scale }
+                opacity: 0.25 + 0.75 * t
+            })
+            v.row("toast-info-slot", ui.Box { w: .Hug, h: .Hug, style: slot_st }, { mut v =>
+                v.row("toast-info", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    max_w: 420.0 * scale
+                    style: toast_st
+                }, { mut v =>
+                    v.on_click(Msg.DismissToastInfo)
+                    v.text_box("toast-info-text", app.toast_info.clone(), ui.Sizing.Hug, ui.Sizing.Hug, text_st)
+                })
+            })
+        }
+        if legacy {
+            for i in 0..app.toasts.len() {
+                let text = app.toasts[i].clone()
+                v.row("toast-legacy-${i}", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    max_w: 420.0 * scale
+                    style: toast_st
+                }, { mut v =>
+                    v.on_click(Msg.DismissToastInfo)
+                    v.text_box("toast-text", text, ui.Sizing.Hug, ui.Sizing.Hug, text_st)
+                })
+            }
         }
     })
 }
@@ -11392,7 +11490,13 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
     while !r.should_exit() && !done {
         clean = false
         r.sh.clear()
-        r.sh.window(ui.app.MAIN, title, w, h)
+        let win_spec = ui.app.WindowSpec.standard(w, h)
+        win_spec.motion = if app.screens.settings.settings.reduced_motion {
+            ui.MotionPref.Reduced
+        } else {
+            ui.MotionPref.Full
+        }
+        r.sh.window_with(ui.app.MAIN, title, win_spec)
         r.sh.every("backend-pump", std.time.millis(100i64), Msg.Pump)
         r.reconcile_windows()
         if !opened {

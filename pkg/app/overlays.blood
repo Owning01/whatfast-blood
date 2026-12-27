@@ -95,7 +95,7 @@ pub const DIALOG_PADDING: f32 = 22.0
 /// The gap of a confirmation card (gap_3 = 12).
 pub const DIALOG_GAP: f32 = 12.0
 /// The corner radius of a card (rounded_lg = 8).
-pub const DIALOG_RADIUS: f32 = 8.0
+pub const DIALOG_RADIUS: f32 = 12.0
 /// The title of a confirmation card (text_base = 16).
 pub const DIALOG_TITLE_SIZE: f32 = 16.0
 /// The description of a confirmation card (text_sm = 14).
@@ -1615,6 +1615,8 @@ pub fn draw_confirm_delete_message(
     let texts = confirm_delete_texts(target.clone(), messages, catalog.clone())
     let main_everyone = delete_confirm_for_everyone(target.clone(), offer)
     let viewport_w = v.width()
+    let enter = v.spring("delete-message-confirm-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
 
     let scrim_st = v.style(ui.Style {
         overlay: true
@@ -1626,6 +1628,7 @@ pub fn draw_confirm_delete_message(
         blocks_input: true
         bg: .Some(pal.bg_elevated)
         radius: DIALOG_RADIUS * s
+        opacity: enter_t
     })
     let title_st = v.style(wf.app.theme.semi_style(DIALOG_TITLE_SIZE * s, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(DIALOG_DESCRIPTION_SIZE * s, pal.fg_muted))
@@ -1643,6 +1646,7 @@ pub fn draw_confirm_delete_message(
             h: .Fill
             align: .Center
             justify: .Center
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - enter_t) * 36.0 * s }
         }) { mut v =>
             v.col("delete-message-confirm-card", ui.Box {
                 w: .Fixed { pt: dialog_width(s, viewport_w) }
@@ -1714,6 +1718,8 @@ pub fn draw_confirm_chat_action(
     let s = normalized_scale(scale)
     let texts = confirm_chat_texts(target.clone(), catalog.clone())
     let viewport_w = v.width()
+    let enter = v.spring("chat-action-confirm-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
 
     let scrim_st = v.style(ui.Style {
         overlay: true
@@ -1725,6 +1731,7 @@ pub fn draw_confirm_chat_action(
         blocks_input: true
         bg: .Some(pal.bg_elevated)
         radius: DIALOG_RADIUS * s
+        opacity: enter_t
     })
     let title_st = v.style(wf.app.theme.semi_style(DIALOG_TITLE_SIZE * s, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(DIALOG_DESCRIPTION_SIZE * s, pal.fg_muted))
@@ -1742,6 +1749,7 @@ pub fn draw_confirm_chat_action(
             h: .Fill
             align: .Center
             justify: .Center
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - enter_t) * 36.0 * s }
         }) { mut v =>
             v.col("chat-action-confirm-card", ui.Box {
                 w: .Fixed { pt: dialog_width(s, viewport_w) }
@@ -1796,6 +1804,8 @@ pub fn draw_logout_confirm(
     let s = normalized_scale(scale)
     let texts = logout_texts(catalog.clone())
     let viewport_w = v.width()
+    let enter = v.spring("logout-confirm-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let scrim_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -1806,6 +1816,7 @@ pub fn draw_logout_confirm(
         blocks_input: true
         bg: .Some(pal.bg_elevated)
         radius: DIALOG_RADIUS * s
+        opacity: enter_t
     })
     let title_st = v.style(wf.app.theme.semi_style(DIALOG_TITLE_SIZE * s, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(DIALOG_DESCRIPTION_SIZE * s, pal.fg_muted))
@@ -1823,6 +1834,7 @@ pub fn draw_logout_confirm(
             h: .Fill
             align: .Center
             justify: .Center
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - enter_t) * 36.0 * s }
         }) { mut v =>
             v.col("logout-confirm", ui.Box {
                 w: .Fixed { pt: dialog_width(s, viewport_w) }
@@ -1980,6 +1992,8 @@ pub fn draw_pin_dialog(
     let enabling = dialog.mode == PinDialogMode.Enable
     let texts = pin_dialog_texts(dialog.mode, catalog.clone())
     let viewport_w = v.width()
+    let enter = v.spring("pin-dialog-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let scrim_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -1990,6 +2004,7 @@ pub fn draw_pin_dialog(
         blocks_input: true
         bg: .Some(pal.bg_elevated)
         radius: DIALOG_RADIUS * s
+        opacity: enter_t
     })
     let title_st = v.style(wf.app.theme.semi_style(DIALOG_TITLE_SIZE * s, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(DIALOG_DESCRIPTION_SIZE * s, pal.fg_muted))
@@ -2009,6 +2024,7 @@ pub fn draw_pin_dialog(
             h: .Fill
             align: .Center
             justify: .Center
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - enter_t) * 36.0 * s }
         }) { mut v =>
             v.col("pin-dialog", ui.Box {
                 w: .Fixed { pt: dialog_width(s, viewport_w) }
@@ -2120,6 +2136,8 @@ pub fn draw_create_group_with_emoji(
     let selected_count = group.selected.len()
     let has_candidates = !candidates.is_empty()
 
+    let enter = v.spring("create-group-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let scrim_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
@@ -2131,6 +2149,7 @@ pub fn draw_create_group_with_emoji(
         bg: .Some(pal.bg_elevated)
         radius: DIALOG_RADIUS * s
         clip_children: true
+        opacity: enter_t
     })
     let title_st = v.style(wf.app.theme.semi_style(DIALOG_TITLE_SIZE * s, pal.fg))
     let label_st = v.style(ui.Style {
@@ -2171,6 +2190,7 @@ pub fn draw_create_group_with_emoji(
             h: .Fill
             align: .Center
             justify: .Center
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - enter_t) * 36.0 * s }
         }) { mut v =>
             v.col("create-group-dialog", ui.Box {
                 w: .Fixed { pt: create_group_width(s, viewport_w) }

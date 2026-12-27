@@ -321,13 +321,13 @@ pub fn draw_with_emoji(
     }
     let count = member_count(participant_count, list.len())
     let panel_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
         border: .Some(pal.border)
         border_w: 1.0
         clip_children: true
     })
     let head_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
     })
     let head_text = v.style(wf.app.theme.semi_style(12.5 * scale, pal.fg))
     let loading_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))

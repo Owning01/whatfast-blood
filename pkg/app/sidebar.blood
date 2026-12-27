@@ -43,8 +43,8 @@ namespace wf.app.sidebar
 pub const MIN_WIDTH: f32 = 260.0
 /// El ancho maximo guardado de la columna (MAX_SIDEBAR_WIDTH).
 pub const MAX_WIDTH: f32 = 560.0
-/// El ancho por defecto de la columna (tokens CHAT_LIST_WIDTH).
-pub const DEFAULT_WIDTH: f32 = 312.0
+/// El ancho por defecto de la columna (DEFAULT_SIDEBAR_WIDTH del oraculo).
+pub const DEFAULT_WIDTH: f32 = 384.0
 
 /// La altura de una linea de texto como multiplo de su fuente (LINE_HEIGHT).
 pub const LINE_HEIGHT: f32 = 1.53
@@ -512,6 +512,7 @@ pub struct SidebarRow {
     pub favorite: bool = false
     pub typing: bool = false
     pub is_group: bool = false
+    pub has_unseen_status: bool = false
 }
 
 /// Arma la fila de una conversacion (nombre, preview con formato, hora,
@@ -542,6 +543,12 @@ pub fn build_row(
         .None => false
     }
     let favorite = state.favorites.contains_str(chat.id.clone())
+    let has_unseen_status = false
+    for i in 0..store.statuses.len() {
+        if store.statuses[i].sender_id == chat.id {
+            has_unseen_status = true
+        }
+    }
     SidebarRow {
         id: chat.id.clone()
         title: title
@@ -556,6 +563,7 @@ pub fn build_row(
         favorite: favorite
         typing: row_typing
         is_group: is_group
+        has_unseen_status: has_unseen_status
     }
 }
 
@@ -868,7 +876,7 @@ pub struct SidebarState {
     pub chat_sounds: Map<str, str> = Map.new()
     pub switcher: Option<ChatSwitcher> = Option<ChatSwitcher>.None
     pub sidebar_hidden: bool = false
-    pub sidebar_width: f32 = 312.0
+    pub sidebar_width: f32 = DEFAULT_WIDTH
     pub chat_list_focused: bool = false
     pub total_chats: u64 = 0u64
     pub next_chat_cursor: str = ""
@@ -1852,17 +1860,22 @@ priv fn draw_header(
         radius: 999.0
     })
     let badge_txt = v.style(wf.app.theme.text_style(11.0 * scale, pal.accent))
-    let input_st = v.style(ui.Style {
+    let search_wrap_st = v.style(ui.Style {
         bg: .Some(pal.bg_input)
         radius: 999.0
+        pad: ui.Insets { left: 12.0 * scale, top: 0.0, right: 12.0 * scale, bottom: 0.0 }
+    })
+    let input_st = v.style(ui.Style {
+        bg: .None
+        radius: 0.0
         color: .Some(pal.fg)
-        font: ui.Font.sized(13.5 * scale, ui.FACE_REGULAR)
-        pad: ui.Insets.xy(14.0 * scale, 0.0)
+        font: ui.Font.sized(wf.app.theme.BASE_UI_FONT_SIZE * scale, ui.FACE_REGULAR)
+        pad: ui.Insets.xy(0.0, 0.0)
     })
     let search_spec = ui.FieldSpec {
         w: .Fill
-        h: .Fixed { pt: SEARCH_HEIGHT * scale }
-        font: .Some(ui.Font.sized(13.5 * scale, ui.FACE_REGULAR))
+        h: .Fill
+        font: .Some(ui.Font.sized(wf.app.theme.BASE_UI_FONT_SIZE * scale, ui.FACE_REGULAR))
         style: input_st
     }
     let new_chat_st = v.style(ui.Style {
@@ -1918,7 +1931,7 @@ priv fn draw_header(
                     "hide-sidebar",
                     HEADER_BUTTON_SIZE * scale,
                     17.0 * scale,
-                    wf.app.icons.Icon.Chats,
+                    wf.app.icons.Icon.Sidebar,
                     pal.fg_muted,
                     pal.bg_hover,
                     true,
@@ -1942,7 +1955,7 @@ priv fn draw_header(
                     "chat-list-menu-button",
                     HEADER_BUTTON_SIZE * scale,
                     17.0 * scale,
-                    wf.app.icons.Icon.Dots,
+                    wf.app.icons.Icon.EllipsisVertical,
                     pal.fg_muted,
                     pal.bg_hover,
                     true,
@@ -1965,12 +1978,21 @@ priv fn draw_header(
         if state.selection is .Some(_selection) {
             draw_selection_bar(mut v, state.clone(), pal, scale, catalog)
         }
-        v.field(
-            "sidebar-search",
-            catalog.t(LABEL_SEARCH_CHATS),
-            state.query.clone(),
-            search_spec,
-        ) { move value => SidebarMsg.SearchChanged { text: move value } }
+        v.row("sidebar-search-wrap", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: SEARCH_HEIGHT * scale }
+            gap: 8.0 * scale
+            align: .Center
+            style: search_wrap_st
+        }) { mut v =>
+            wf.app.uix.icon_view(mut v, "sidebar-search-icon", 17.0 * scale, wf.app.icons.Icon.Search, pal.fg_muted, 1.6)
+            v.field(
+                "sidebar-search",
+                catalog.t(LABEL_SEARCH_CHATS),
+                state.query.clone(),
+                search_spec,
+            ) { move value => SidebarMsg.SearchChanged { text: move value } }
+        }
     }
 }
 
@@ -2072,8 +2094,6 @@ priv fn draw_filter_chip(
     let border = if selected { pal.accent } else { pal.border }
     let st = v.style(ui.Style {
         bg: bg
-        hover_bg: .Some(pal.bg_hover)
-        pressed_bg: .Some(pal.bg_hover)
         border: .Some(border)
         border_w: 1.0
         radius: 999.0
@@ -2130,7 +2150,7 @@ priv fn draw_filters(
                 "chat-filter-${f.label_key()}",
                 catalog.t(f.label_key()),
                 active,
-                8.0,
+                FILTER_CHIP_PAD_X,
                 pal,
                 scale,
                 SidebarMsg.SetFilter { filter: f },
@@ -2153,7 +2173,6 @@ priv fn draw_filters(
                 SidebarMsg.SetFolder { folder: Option<str>.Some(folder_name.clone()) },
             )
         }
-        v.spacer("filters-spacer", .Fill, .Hug)
         v.row("chat-filter-menu-button", ui.Box {
             w: .Fixed { pt: FILTER_ARROW_SIZE * scale }
             h: .Fixed { pt: FILTER_ARROW_SIZE * scale }
@@ -2163,7 +2182,7 @@ priv fn draw_filters(
         }) { mut v =>
             v.on_click(SidebarMsg.ToggleFilterMenu { x: 0.0, y: 0.0 })
             v.describe(0u8, catalog.t(LABEL_MENU))
-            wf.app.uix.icon_view(mut v, "ic", FILTER_ARROW_ICON * scale, wf.app.icons.Icon.ChevronDown, pal.fg_muted, 1.7)
+            wf.app.uix.icon_view(mut v, "ic", FILTER_ARROW_ICON * scale, wf.app.icons.Icon.ChevronDown, pal.fg, 1.7)
         }
     }
 }
@@ -2181,7 +2200,8 @@ pub fn draw_row(
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let highlighted = checked || (row.selected && !selecting)
-    let row_bg: Option<ui.Color> = if highlighted { .Some(pal.bg_active) } else { .None }
+    // El oraculo usa secondary (= bg_elevated), no bg_active.
+    let row_bg: Option<ui.Color> = if highlighted { .Some(pal.bg_elevated) } else { .None }
     let row_st = v.style(ui.Style {
         bg: row_bg
         hover_bg: .Some(pal.bg_hover)
@@ -2195,7 +2215,7 @@ pub fn draw_row(
         pal.fg_muted
     }
     let preview_st = v.style(wf.app.theme.text_style(font_size(scale) * PREVIEW_FONT_RATIO, preview_color))
-    let time_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+    let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
     let check_border = if checked { pal.accent } else { pal.fg_muted }
     let check_bg: Option<ui.Color> = if checked { .Some(pal.accent) } else { .None }
     let check_st = v.style(ui.Style {
@@ -2204,9 +2224,12 @@ pub fn draw_row(
         border_w: 1.0
         radius: SELECTION_CHECK_SIZE * scale * 0.5
     })
+    let badge_pop = v.spring("unread-pop-${index}", if row.unread > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
+    let badge_opacity = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
     let badge_st = v.style(ui.Style {
         bg: .Some(color_hex(GREEN, 1.0))
         radius: 999.0
+        opacity: badge_opacity
     })
     let badge_txt = v.style(wf.app.theme.semi_style(UNREAD_FONT_SIZE * scale, color_hex(BADGE_TEXT, 1.0)))
     let pad_y = ROW_PAD_Y * scale
@@ -2238,15 +2261,40 @@ pub fn draw_row(
                 }
             }
         }
-        wf.app.helpers.avatar_element_of(
-            mut v,
-            "av",
-            row.title.clone(),
-            image_id,
-            ROW_AVATAR_SIZE * scale,
-            row.is_group,
-            pal,
-        )
+        if row.has_unseen_status {
+            let ring_st = v.style(ui.Style {
+                border: .Some(pal.accent)
+                border_w: 2.5 * scale
+                radius: 999.0
+            })
+            v.row("av-ring", ui.Box {
+                w: .Fixed { pt: ROW_AVATAR_SIZE * scale }
+                h: .Fixed { pt: ROW_AVATAR_SIZE * scale }
+                align: .Center
+                justify: .Center
+                style: ring_st
+            }) { mut v =>
+                wf.app.helpers.avatar_element_of(
+                    mut v,
+                    "av",
+                    row.title.clone(),
+                    image_id,
+                    (ROW_AVATAR_SIZE - 7.0) * scale,
+                    row.is_group,
+                    pal,
+                )
+            }
+        } else {
+            wf.app.helpers.avatar_element_of(
+                mut v,
+                "av",
+                row.title.clone(),
+                image_id,
+                ROW_AVATAR_SIZE * scale,
+                row.is_group,
+                pal,
+            )
+        }
         v.col("texts", ui.Box {
             w: .Fill
             h: .Hug
@@ -2275,10 +2323,10 @@ pub fn draw_row(
                 gap: 4.0 * scale
             }) { mut v =>
                 if row.muted {
-                    wf.app.uix.icon_view(mut v, "flag-mute", ROW_FLAG_ICON * scale, wf.app.icons.Icon.Mute, pal.fg_muted, 1.7)
+                    wf.app.uix.icon_view(mut v, "flag-mute", ROW_FLAG_ICON * scale, wf.app.icons.Icon.Bell, pal.fg_muted, 1.6)
                 }
                 if row.favorite {
-                    wf.app.uix.icon_view(mut v, "flag-fav", ROW_STAR_ICON * scale, wf.app.icons.Icon.Star, pal.fg_muted, 1.7)
+                    wf.app.uix.icon_view(mut v, "flag-fav", ROW_STAR_ICON * scale, wf.app.icons.Icon.StarFill, pal.fg_muted, 1.6)
                 }
                 if row.pinned {
                     wf.app.uix.icon_view(mut v, "flag-pin", ROW_FLAG_ICON * scale, wf.app.icons.Icon.Pin, pal.fg_muted, 1.7)
@@ -2347,9 +2395,9 @@ priv fn draw_footer(
     pal: wf.app.theme.Palette,
     scale: f32,
 ) {
-    let status_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+    let status_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
     let track_st = v.style(ui.Style {
-        bg: .Some(pal.bg_active)
+        bg: .Some(pal.bg_elevated)
         radius: 999.0
         clip_children: true
     })
@@ -2362,7 +2410,7 @@ priv fn draw_footer(
         w: .Fill
         h: .Hug
         gap: 4.0 * scale
-        pad: ui.Insets { left: 12.0 * scale, top: SYNC_FOOTER_PAD_TOP * scale, right: 12.0 * scale, bottom: 4.0 * scale }
+        pad: ui.Insets { left: 12.0 * scale, top: SYNC_FOOTER_PAD_TOP * scale, right: 12.0 * scale, bottom: 0.0 }
     }) { mut v =>
         v.text("sync-status", local_status(state.clone()), status_st)
         v.row("sync-track", ui.Box {
@@ -2534,7 +2582,7 @@ pub fn draw_archived(
     let title_st = v.style(wf.app.theme.bold_style(TITLE_FONT_SIZE * scale, pal.fg))
     let desc_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg_muted))
     let ids = archived_chat_ids(store)
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.row("archived-column", ui.Box {
         w: .Fixed { pt: column_width(state.clone()) }
         h: .Fill
@@ -3498,7 +3546,8 @@ pub fn draw(
     let scale = normalized_scale(state.scale)
     let width = column_width(state.clone())
     let border_color = if state.chat_list_focused { pal.border_focus } else { pal.border }
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_panel) })
+    // La columna hereda el fondo de la app (background), como el oraculo.
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     let focus_st = v.style(ui.Style { bg: .Some(pal.border_focus) })
     v.stack("sidebar-root", ui.Box {
         w: .Fixed { pt: width }

@@ -734,8 +734,8 @@ test "screens: presentation layout, inline width and state helpers" {
         assert !wf.app.screens.chat_info_is_docked(1000.0)
 
         let ctx = sample_ctx(false)
-        assert near(wf.app.screens.inline_column_width(ctx.clone()), 312.0)
-        assert near(wf.app.screens.settings_width(ctx.clone()), 360.0)
+        assert near(wf.app.screens.inline_column_width(ctx.clone()), 384.0)
+        assert near(wf.app.screens.settings_width(ctx.clone()), 384.0)
         ctx.sidebar_width = 500.0
         assert near(wf.app.screens.inline_column_width(ctx.clone()), 500.0)
         assert near(wf.app.screens.settings_width(ctx.clone()), 500.0)

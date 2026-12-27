@@ -1344,7 +1344,7 @@ pub fn draw_reaction_details_with(
         bg: .Some(reaction_backdrop_color())
     })
     let card_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
         border: .Some(pal.border)
         border_w: 1.0
         radius: 12.0
@@ -1528,17 +1528,25 @@ pub fn draw_with_emoji(
     let title = chat_title(chat.clone(), catalog)
     let subtitle_text = subtitle(is_group, state.info.clone(), chat.clone(), catalog)
     let panel_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
-        border: .Some(pal.border)
-        border_w: 1.0
+        bg: .Some(pal.bg_app)
         clip_children: true
     })
-    v.col("chat-info-panel", ui.Box {
+    let enter = v.spring("chat-info-enter", 1.0, ui.motion.SETTLE)
+    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
+    v.row("chat-info-root", ui.Box {
         w: .Fixed { pt: PANEL_WIDTH * scale }
         max_w: PANEL_WIDTH * scale
         h: .Fill
-        style: panel_st
+        pad: ui.Insets { left: 0.0, top: (1.0 - enter_t) * 18.0 * scale, right: 0.0, bottom: 0.0 }
+        style: v.style(ui.Style { opacity: 0.25 + 0.75 * enter_t })
     }, { mut v =>
+        // El oraculo solo separa con un borde del lado que da al chat.
+        wf.app.uix.divider_v(mut v, "chat-info-left-div", pal.border)
+        v.col("chat-info-panel", ui.Box {
+            w: .Fill
+            h: .Fill
+            style: panel_st
+        }, { mut v =>
         draw_header(mut v, is_group, pal, scale, catalog)
         wf.app.uix.divider_h(mut v, "chat-info-head-div", pal.border)
         v.scroll("chat-info-body", ui.Box {
@@ -1595,6 +1603,7 @@ pub fn draw_with_emoji(
                 )
             }
         })
+        })
     })
 }
 
@@ -1605,7 +1614,7 @@ priv fn draw_header(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    let title_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
+    let title_st = v.style(wf.app.theme.semi_style(16.0 * scale, pal.fg))
     let close_st = v.style(wf.app.theme.text_style(18.0 * scale, pal.fg_muted))
     let close_row_st = v.style(ui.Style {
         hover_bg: .Some(pal.bg_hover)
@@ -1642,8 +1651,8 @@ priv fn draw_identity(
     scale: f32,
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
-    let title_st = v.style(wf.app.theme.semi_style(17.5 * scale, pal.fg))
-    let sub_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
+    let title_st = v.style(wf.app.theme.semi_style(20.0 * scale, pal.fg))
+    let sub_st = v.style(wf.app.theme.text_style(14.0 * scale, pal.fg_muted))
     v.col("chat-info-identity", ui.Box {
         w: .Fill
         h: .Hug
@@ -1670,7 +1679,7 @@ priv fn draw_identity(
                 "chat-info-name",
                 title.clone(),
                 title_st,
-                17.5 * scale,
+                20.0 * scale,
                 emoji.clone(),
             )
         })
@@ -1685,7 +1694,7 @@ priv fn draw_identity(
                     "chat-info-sub",
                     subtitle_text.clone(),
                     sub_st,
-                    12.5 * scale,
+                    14.0 * scale,
                     emoji.clone(),
                 )
             })
@@ -1700,7 +1709,7 @@ priv fn draw_error(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    let err_st = v.style(wf.app.theme.text_style(12.5 * scale, error_color()))
+    let err_st = v.style(wf.app.theme.text_style(14.0 * scale, error_color()))
     v.col("chat-info-error", ui.Box {
         w: .Fill
         h: .Hug
@@ -1729,8 +1738,8 @@ priv fn draw_section(
     scale: f32,
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
-    let label_st = v.style(wf.app.theme.semi_style(13.0 * scale, pal.fg))
-    let value_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
+    let label_st = v.style(wf.app.theme.semi_style(16.0 * scale, pal.fg))
+    let value_st = v.style(wf.app.theme.text_style(14.0 * scale, pal.fg_muted))
     v.col(key, ui.Box {
         w: .Fill
         h: .Hug
@@ -1742,7 +1751,7 @@ priv fn draw_section(
             "value",
             row.value.clone(),
             value_st,
-            12.5 * scale,
+            14.0 * scale,
             emoji.clone(),
         )
     })
@@ -2016,7 +2025,7 @@ priv fn draw_media_card(
                 for i in 0..count {
                     let shown = media_item_label(state.media_items[i].clone())
                     let row_st = v.style(ui.Style {
-                        bg: .Some(pal.bg_panel)
+                        bg: .Some(pal.bg_app)
                         radius: 4.0 * scale
                         pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
                     })
@@ -2087,7 +2096,7 @@ priv fn draw_media_thumbs(
 ) {
     let cell = MEDIA_THUMB_SIZE * scale
     let cell_st = v.style(ui.Style {
-        bg: .Some(pal.bg_panel)
+        bg: .Some(pal.bg_app)
         radius: 6.0 * scale
         clip_children: true
     })
