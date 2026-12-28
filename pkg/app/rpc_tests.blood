@@ -358,8 +358,7 @@ test "fake backend handshake, sync status, older history events and late respons
         let sync_id = ok_id(client.request_sync_status())
         assert sync_id == 2u64
         let sync_drained = wait_response(mut client, 10u64)
-        match sync_drained {
-            .Some(pair) => {
+        let .Some(pair) = sync_drained else { assert false; return }
                 match pair.0 {
                     .SyncStatus => (),
                     _ => assert false,
@@ -376,9 +375,6 @@ test "fake backend handshake, sync status, older history events and late respons
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // A duplicate response for the completed id is ignored.
         let duplicate = response_envelope(2u64, wf.protocol.RpcResponse { result: .Some(.SyncStatus(wf.protocol.SyncStatusResponse {})) })
@@ -826,8 +822,7 @@ test "start(true) builds the fake backend from environment variables" {
                     wf.app.rpc.PendingRequest.Auth,
                 )) == 1u64
                 let auth = wait_response(mut client, 10u64)
-                match auth {
-                    .Some(pair) => {
+                let .Some(pair) = auth else { assert false; return }
                         match pair.0 {
                             .Auth => (),
                             _ => assert false,
@@ -840,9 +835,6 @@ test "start(true) builds the fake backend from environment variables" {
                             },
                             _ => assert false,
                         }
-                    },
-                    .None => assert false,
-                }
                 std.sys.Clock.Test.advance(std.time.seconds(300i64))
                 assert client.try_poll() is .None
                 wf.app.rpc.RpcClient.close(move client)
@@ -901,8 +893,7 @@ test "request history, cache and status methods correlate answers" {
         let client = fake_client(false)
 
         assert ok_id(client.request_sync_status()) == 1u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SyncStatus => (),
                     _ => assert false,
@@ -911,13 +902,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.SyncStatus(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_older_history("chat-0")) == 2u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .OlderHistory { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -929,13 +916,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_history_coverage("chat-0")) == 3u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .HistoryCoverage { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -947,13 +930,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_history_overview()) == 4u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .HistoryOverview => (),
                     _ => assert false,
@@ -965,13 +944,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_integrity_status()) == 5u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .IntegrityStatus => (),
                     _ => assert false,
@@ -983,13 +958,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_repair_local_cache()) == 6u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .RepairLocalCache => (),
                     _ => assert false,
@@ -998,13 +969,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.RepairLocalCache(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_storage_usage()) == 7u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .StorageUsage => (),
                     _ => assert false,
@@ -1013,13 +980,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.StorageUsage(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_clear_media_cache()) == 8u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .ClearMediaCache => (),
                     _ => assert false,
@@ -1028,13 +991,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.ClearMediaCache(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_reconnect()) == 9u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Reconnect => (),
                     _ => assert false,
@@ -1043,13 +1002,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.Reconnect(reconnect)) => assert reconnect.started,
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_stickers()) == 10u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Stickers => (),
                     _ => assert false,
@@ -1058,13 +1013,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.ListStickers(stickers)) => assert stickers.packs.len() == 2u64,
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_link_preview("https://example.com/news")) == 11u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .LinkPreview { url } => assert url == "https://example.com/news",
                     _ => assert false,
@@ -1079,13 +1030,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_statuses()) == 12u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Statuses => (),
                     _ => assert false,
@@ -1097,13 +1044,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_newsletters()) == 13u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Newsletters => (),
                     _ => assert false,
@@ -1112,13 +1055,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.ListNewsletters(newsletters)) => assert newsletters.newsletters.len() == 2u64,
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_newsletter_messages("news@newsletter", 5i32)) == 14u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .NewsletterMessages { jid } => assert jid == "news@newsletter",
                     _ => assert false,
@@ -1127,13 +1066,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.ListNewsletterMessages(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_subscribe_newsletter("invite-key")) == 15u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SubscribeNewsletter => (),
                     _ => assert false,
@@ -1145,13 +1080,9 @@ test "request history, cache and status methods correlate answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_unsubscribe_newsletter("news@newsletter")) == 16u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .UnsubscribeNewsletter { jid } => assert jid == "news@newsletter",
                     _ => assert false,
@@ -1160,13 +1091,9 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.UnsubscribeNewsletter(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_pinned_messages("chat-0")) == 17u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .PinnedMessages { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1175,9 +1102,6 @@ test "request history, cache and status methods correlate answers" {
                     .Some(.ListPinnedMessages(pins)) => assert pins.pins.len() == 0u64,
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert wf.app.rpc.RpcClient.pending_requests(client).len() == 0u64
         wf.app.rpc.RpcClient.close(move client)
@@ -1206,8 +1130,7 @@ test "request send, attachment and content actions map pending metadata" {
             .Some("message-1"),
             .Some(("C:/tray/informe.pdf", wf.protocol.AttachmentKind.Document)),
         )) == 1u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendAttachment { chat_id, draft_text, reply_to_message_id, tray_file } => {
                         assert chat_id == "chat-0"
@@ -1251,9 +1174,6 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // 2. A voice note has no caption, no reply and no tray file.
         let voice = wf.app.rpc.OutgoingAttachment {
@@ -1268,8 +1188,7 @@ test "request send, attachment and content actions map pending metadata" {
             is_zap: false,
         }
         assert ok_id(client.request_send_attachment(voice, "", .None, .None)) == 2u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendAttachment { chat_id, draft_text, reply_to_message_id, tray_file } => {
                         assert chat_id == "chat-0"
@@ -1293,14 +1212,10 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // 3. A Zap photo sends SendImage with is_zap, a fresh v4 UUID and no reply.
         assert ok_id(client.request_send_zap_image("chat-0", "C:/files/foto.jpg", "zap photo")) == 3u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendZap { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1326,14 +1241,10 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // 4. A Zap video sends SendAttachment(Video) with is_zap.
         assert ok_id(client.request_send_zap_video("chat-0", "C:/files/video.mp4", "zap video")) == 4u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendZap { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1358,13 +1269,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_message_attachment("chat-0", "message-1")) == 5u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .MessageAttachment { chat_id, message_id } => {
                         assert chat_id == "chat-0"
@@ -1379,13 +1286,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_message_sound("chat-0", "message-964")) == 6u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .MessageSound { chat_id, message_id } => {
                         assert chat_id == "chat-0"
@@ -1400,13 +1303,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_send_sticker_from_library("client-sticker", "chat-0", "sticker-1")) == 7u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendStickerFromLibrary { chat_id, sticker_id } => {
                         assert chat_id == "chat-0"
@@ -1421,13 +1320,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_send_contact("client-contact", "chat-0", "Ana", "BEGIN:VCARD")) == 8u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendContact { chat_id, display_name } => {
                         assert chat_id == "chat-0"
@@ -1452,13 +1347,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_join_group("INVITE123")) == 9u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .JoinGroup { invite_code } => assert invite_code == "INVITE123",
                     _ => assert false,
@@ -1476,13 +1367,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_forward_message("client-fwd", "chat-0", "message-9", "chat-1")) == 10u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .ForwardMessage { source_chat_id, message_id, target_chat_id } => {
                         assert source_chat_id == "chat-0"
@@ -1505,13 +1392,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_edit_message("chat-0", "message-9", "texto nuevo")) == 11u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .EditMessage { chat_id, message_id, draft_text } => {
                         assert chat_id == "chat-0"
@@ -1534,13 +1417,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_delete_message("chat-0", "message-9", true)) == 12u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .DeleteMessage { chat_id, message_id } => {
                         assert chat_id == "chat-0"
@@ -1558,13 +1437,9 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_set_message_pin("chat-0", "message-9", true, 42u64)) == 13u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetMessagePin { chat_id, message_id, generation } => {
                         assert chat_id == "chat-0"
@@ -1577,14 +1452,10 @@ test "request send, attachment and content actions map pending metadata" {
                     .Some(.SetMessagePin(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         let poll_options: std.Vec<str> = ["A", "B"]
         assert ok_id(client.request_create_poll("client-poll", "chat-0", "Pregunta?", poll_options, 1u32)) == 14u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .CreatePoll { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1609,9 +1480,6 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         let option = wf.protocol.InteractiveOption {
             label: "Si",
@@ -1623,8 +1491,7 @@ test "request send, attachment and content actions map pending metadata" {
             id: "opt-1",
         }
         assert ok_id(client.request_interactive_reply("client-reply", "chat-0", "message-bot", option, "Elegir")) == 15u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .InteractiveReply { chat_id, message_id, label } => {
                         assert chat_id == "chat-0"
@@ -1648,14 +1515,10 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         let selected: std.Vec<str> = ["A"]
         assert ok_id(client.request_vote_poll("chat-0", "message-poll-1", selected, 7u64)) == 16u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .VotePoll { chat_id, poll_message_id, generation } => {
                         assert chat_id == "chat-0"
@@ -1681,9 +1544,6 @@ test "request send, attachment and content actions map pending metadata" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert wf.app.rpc.RpcClient.pending_requests(client).len() == 0u64
         wf.app.rpc.RpcClient.close(move client)
@@ -1695,8 +1555,7 @@ test "request chat settings and shutdown map previous flags and answers" {
         let client = fake_client(false)
 
         assert ok_id(client.request_set_chat_pin("chat-0", true, false)) == 1u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetChatPin { chat_id, previous_pinned } => {
                         assert chat_id == "chat-0"
@@ -1714,13 +1573,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_set_chat_pin("chat-0", false, true)) == 2u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetChatPin { chat_id, previous_pinned } => {
                         assert chat_id == "chat-0"
@@ -1735,13 +1590,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_set_chat_archive("chat-0", true, false)) == 3u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetChatArchive { chat_id, previous_archived } => {
                         assert chat_id == "chat-0"
@@ -1756,13 +1607,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_set_chat_mute("chat-0", 1_777_777_777_000i64, false, 0i64)) == 4u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetChatMute { chat_id, previous_muted, previous_mute_until_ms } => {
                         assert chat_id == "chat-0"
@@ -1781,13 +1628,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_set_chat_block("chat-0", true, false)) == 5u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SetChatBlock { chat_id, previous_blocked } => {
                         assert chat_id == "chat-0"
@@ -1802,13 +1645,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_clear_chat("chat-0", true, true)) == 6u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .ClearChat { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1824,13 +1663,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_delete_chat("chat-0", true)) == 7u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .DeleteChat { chat_id } => assert chat_id == "chat-0",
                     _ => assert false,
@@ -1839,13 +1674,9 @@ test "request chat settings and shutdown map previous flags and answers" {
                     .Some(.DeleteChat(deleted)) => assert deleted.chat_id == "chat-0",
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_shutdown()) == 8u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Shutdown => (),
                     _ => assert false,
@@ -1854,9 +1685,6 @@ test "request chat settings and shutdown map previous flags and answers" {
                     .Some(.Shutdown(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert wf.app.rpc.RpcClient.pending_requests(client).len() == 0u64
         wf.app.rpc.RpcClient.close(move client)
@@ -1869,8 +1697,7 @@ test "request helpers handshake auth chats messages send search mark read and pu
 
         // Hello: the helper presents protocol 22 and desktop 0.2.32.
         assert ok_id(client.request_hello()) == 1u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Hello => (),
                     _ => assert false,
@@ -1882,14 +1709,10 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Auth state and pairing: pairing publishes a QR event before its response.
         assert ok_id(client.request_get_auth_state()) == 2u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Auth => (),
                     _ => assert false,
@@ -1905,9 +1728,6 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         assert ok_id(client.request_start_pairing()) == 3u64
         match client.pump_incoming(0u64) {
@@ -1939,8 +1759,7 @@ test "request helpers handshake auth chats messages send search mark read and pu
 
         // Chats page: cursor and limit travel to the backend.
         assert ok_id(client.request_list_chats("", 2u32)) == 4u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Chats { cursor } => assert cursor == "",
                     _ => assert false,
@@ -1953,14 +1772,10 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Messages page: cursor, limit, prepend and generation survive.
         assert ok_id(client.request_list_messages("chat-0", 0i64, "", 3u32, false, 5u64)) == 5u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Messages { chat_id, prepend, generation } => {
                         assert chat_id == "chat-0"
@@ -1976,14 +1791,10 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Send text: a fresh UUID client id and the draft metadata.
         assert ok_id(client.request_send_text("chat-0", "hola")) == 6u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .SendText { chat_id, draft_text, reply_to_message_id, mentions, draft_id } => {
                         assert chat_id == "chat-0"
@@ -2008,14 +1819,10 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Local search: query and generation.
         assert ok_id(client.request_search_local("Bruno", 7u64)) == 7u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .Search { query, generation } => {
                         assert query == "Bruno"
@@ -2032,14 +1839,10 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     },
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Mark read: anchor message and previous unread count.
         assert ok_id(client.request_mark_read("chat-0", "message-1", 2u32)) == 8u64
-        match wait_response(mut client, 20u64) {
-            .Some(pair) => {
+        let .Some(pair) = wait_response(mut client, 20u64) else { assert false; return }
                 match pair.0 {
                     .MarkRead { chat_id, previous_unread } => {
                         assert chat_id == "chat-0"
@@ -2051,9 +1854,6 @@ test "request helpers handshake auth chats messages send search mark read and pu
                     .Some(.MarkRead(_)) => (),
                     _ => assert false,
                 }
-            },
-            .None => assert false,
-        }
 
         // Pump: one hello through pump_incoming correlates and drains.
         assert ok_id(client.request_hello()) == 9u64

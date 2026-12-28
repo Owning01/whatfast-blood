@@ -28,3 +28,12 @@ pub fn save_image_png(path: str) -> bool needs { wf.platform.WinPlatform } {
     let b = std.bytes.of_str(path)
     wf.platform.WinPlatform.wf_win_clipboard_save_png(b.view_of()) == 1
 }
+
+/// Copies a top-down BGRA bitmap to the clipboard as CF_DIB (the format
+/// Windows apps paste from).
+pub fn set_image_bgra(pixels: [u8], width: u32, height: u32) -> bool needs { wf.platform.WinPlatform } {
+    if width == 0u32 || height == 0u32 {
+        return false
+    }
+    wf.platform.WinPlatform.wf_win_clipboard_set_dib(pixels, width.to_i32(), height.to_i32()) == 1
+}

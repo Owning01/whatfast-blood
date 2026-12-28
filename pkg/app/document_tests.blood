@@ -3,12 +3,6 @@ namespace wf.app.document_tests
 // Tests for `wf.app.document`: heading sizes, document parts, plain text from
 // the markdown HTML, diagram dash geometry and the document/block heights.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 { diff = -diff }
-    diff < 0.0001
-}
-
 priv fn test_style() -> wf.app.document.DocumentStyle {
     wf.app.document.DocumentStyle {
         scale: 1.0
@@ -88,19 +82,17 @@ test "document constants, heading factors and styles match the oracle" {
     assert wf.app.document.heading_factor(7u8) == 0.94
 
     let style = test_style()
-    assert approx(style.heading_font_size(1u8), 14.5)
-    assert approx(style.heading_font_size(2u8), 12.8)
-    assert approx(style.heading_font_size(3u8), 11.4)
-    assert approx(style.heading_font_size(4u8), 10.6)
-    assert approx(style.heading_font_size(5u8), 10.0)
-    assert approx(style.heading_font_size(6u8), 9.4)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(1u8), 14.5)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(2u8), 12.8)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(3u8), 11.4)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(4u8), 10.6)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(5u8), 10.0)
+    assert wf.app.test_support.approx_tight(style.heading_font_size(6u8), 9.4)
 
     let ts = style.text_style()
-    assert approx(ts.font.effective_pt(), 10.0)
-    match ts.color {
-        .Some(c) => assert c == style.text,
-        .None => assert false,
-    }
+    assert wf.app.test_support.approx_tight(ts.font.effective_pt(), 10.0)
+    let .Some(c) = ts.color else { assert false; return }
+    assert c == style.text
 }
 
 test "parts caps the document length and reads headings and mentions" {
@@ -278,42 +270,42 @@ test "dashes returns the same runs as the oracle for solid, dashed and diagonal 
 
 test "block_height covers paragraphs, headings, code, lists, quotes, tables and rules" {
     let para = wf.core.markdown.Block.Paragraph { lines: lines2("uno", "dos") }
-    assert approx(wf.app.document.block_height(para, 100.0, 10.0, 14.0, 1.0, shape_one_line), 10.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(para, 100.0, 10.0, 14.0, 1.0, shape_one_line), 10.0)
     let para_wrap = wf.core.markdown.Block.Paragraph { lines: lines2("uno", "dos") }
-    assert approx(wf.app.document.block_height(para_wrap, 20.0, 10.0, 14.0, 1.0, shape_one_line), 20.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(para_wrap, 20.0, 10.0, 14.0, 1.0, shape_one_line), 20.0)
 
     let h1 = wf.core.markdown.Block.Heading { level: 1u8, text: "Hola" }
-    assert approx(wf.app.document.block_height(h1, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.5)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(h1, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.5)
     let h3 = wf.core.markdown.Block.Heading { level: 3u8, text: "Hola" }
-    assert approx(wf.app.document.block_height(h3, 100.0, 10.0, 14.0, 1.0, shape_one_line), 11.4)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(h3, 100.0, 10.0, 14.0, 1.0, shape_one_line), 11.4)
 
     let code = wf.core.markdown.Block.Code { language: "rust", text: "a
 b
 c" }
-    assert approx(wf.app.document.block_height(code, 100.0, 10.0, 14.0, 1.5, shape_one_line), 3.0 * 14.0 * 0.9 + 24.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(code, 100.0, 10.0, 14.0, 1.5, shape_one_line), 3.0 * 14.0 * 0.9 + 24.0)
     let empty_code = wf.core.markdown.Block.Code { language: "", text: "" }
-    assert approx(wf.app.document.block_height(empty_code, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.0 * 0.9 + 16.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(empty_code, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.0 * 0.9 + 16.0)
 
     let items: Vec<str> = []
     items.push("aa")
     items.push("bbb")
     let list = wf.core.markdown.Block.List { ordered: false, start: 1u32, items: items }
-    assert approx(wf.app.document.block_height(list, 100.0, 10.0, 14.0, 1.0, shape_one_line), 20.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(list, 100.0, 10.0, 14.0, 1.0, shape_one_line), 20.0)
     let items2: Vec<str> = []
     items2.push("aa")
     items2.push("bbb")
     let list_narrow = wf.core.markdown.Block.List { ordered: false, start: 1u32, items: items2 }
-    assert approx(wf.app.document.block_height(list_narrow, 40.0, 10.0, 14.0, 2.0, shape_one_line), 70.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(list_narrow, 40.0, 10.0, 14.0, 2.0, shape_one_line), 70.0)
 
     let quote = wf.core.markdown.Block.Quote { lines: lines2("uno", "dos") }
-    assert approx(wf.app.document.block_height(quote, 100.0, 10.0, 14.0, 2.0, shape_one_line), 10.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(quote, 100.0, 10.0, 14.0, 2.0, shape_one_line), 10.0)
     let quote_narrow = wf.core.markdown.Block.Quote { lines: lines2("uno", "dos") }
-    assert approx(wf.app.document.block_height(quote_narrow, 30.0, 10.0, 14.0, 2.0, shape_one_line), 60.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(quote_narrow, 30.0, 10.0, 14.0, 2.0, shape_one_line), 60.0)
 
     let table = table_block()
-    assert approx(wf.app.document.block_height(table, 100.0, 10.0, 14.0, 1.5, shape_one_line), 3.0 * 14.0 + 12.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(table, 100.0, 10.0, 14.0, 1.5, shape_one_line), 3.0 * 14.0 + 12.0)
 
-    assert approx(wf.app.document.block_height(wf.core.markdown.Block.Rule, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.0)
+    assert wf.app.test_support.approx_tight(wf.app.document.block_height(wf.core.markdown.Block.Rule, 100.0, 10.0, 14.0, 1.0, shape_one_line), 14.0)
 }
 
 test "document_height adds BLOCK_GAP after every block and measures diagrams from layout" {
@@ -324,7 +316,7 @@ mundo", 100.0, 10.0, 14.0, 1.0, shape_one_line) is .None
 
     let heading = wf.app.document.document_height("# T", 100.0, 10.0, 14.0, 1.2, shape_one_line)
     if heading is .Some(h) {
-        assert approx(h, 14.5 + 10.0 * 0.45 * 1.2)
+        assert wf.app.test_support.approx_tight(h, 14.5 + 10.0 * 0.45 * 1.2)
     } else {
         assert false
     }
@@ -333,7 +325,7 @@ mundo", 100.0, 10.0, 14.0, 1.0, shape_one_line) is .None
 
 parrafo", 100.0, 10.0, 14.0, 1.2, shape_one_line)
     if two_blocks is .Some(h) {
-        assert approx(h, 14.5 + 10.0 * 0.45 * 1.2 + 10.0 + 10.0 * 0.45 * 1.2)
+        assert wf.app.test_support.approx_tight(h, 14.5 + 10.0 * 0.45 * 1.2 + 10.0 + 10.0 * 0.45 * 1.2)
     } else {
         assert false
     }
@@ -342,7 +334,7 @@ parrafo", 100.0, 10.0, 14.0, 1.2, shape_one_line)
 code
 ```", 100.0, 10.0, 14.0, 1.0, shape_one_line)
     if code is .Some(h) {
-        assert approx(h, 14.0 * 0.9 + 16.0 + 10.0 * 0.45)
+        assert wf.app.test_support.approx_tight(h, 14.0 * 0.9 + 16.0 + 10.0 * 0.45)
     } else {
         assert false
     }
@@ -360,7 +352,7 @@ A[Inicio] --> B[Fin]")
         let expected = box_h + 2.0 * 8.0 * 1.5 + 2.0 + 10.0 * 0.45 * 1.5
         let measured = wf.app.document.document_height(diagram_src, 100.0, 10.0, 14.0, 1.5, shape_one_line)
         if measured is .Some(h) {
-            assert approx(h, expected)
+            assert wf.app.test_support.approx_tight(h, expected)
         } else {
             assert false
         }
@@ -372,7 +364,7 @@ A[Inicio] --> B[Fin]")
 not a diagram
 ```", 100.0, 10.0, 14.0, 1.0, shape_one_line)
     if bad is .Some(h) {
-        assert approx(h, 14.0 * 0.9 + 16.0 + 10.0 * 0.45)
+        assert wf.app.test_support.approx_tight(h, 14.0 * 0.9 + 16.0 + 10.0 * 0.45)
     } else {
         assert false
     }

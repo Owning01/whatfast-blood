@@ -5,10 +5,6 @@ namespace wf.app.newsletters_tests
 // mutear, seleccionar, refrescar, desuscribir) y smoke render en ui.View con
 // tema claro y oscuro.
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn nl(jid: str, name: str, subscribed_at_ms: i64, muted: bool) -> wf.protocol.Newsletter {
     wf.protocol.Newsletter {
         jid: jid.clone()
@@ -96,7 +92,7 @@ test "newsletters: constants, avatar_label, subtitle and selection match the ora
     assert wf.app.newsletters.avatar_label("ñandú") == "Ñ"
     assert wf.app.newsletters.avatar_label("🎵 música") == "🎵"
 
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let plain = nl("a@newsletter", "Uno", 0i64, false)
     let muted = nl("b@newsletter", "Dos", 0i64, true)
     assert wf.app.newsletters.channel_subtitle(plain.clone(), c.clone()) == "Channel"
@@ -130,7 +126,7 @@ test "newsletters: local jid, channel preview and message time" {
     assert first == second
     assert first != wf.app.newsletters.local_channel_jid(1_700_000_000_124i64)
 
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let channel = nl("a@newsletter", "Canal", 0i64, false)
     let muted_channel = nl("a@newsletter", "Canal", 0i64, true)
     let none: Vec<wf.protocol.Message> = []
@@ -167,10 +163,10 @@ test "newsletters: local jid, channel preview and message time" {
 
     // Locale de fechas segun el catalogo.
     assert wf.app.newsletters.date_locale(c.clone()) == wf.core.message_format.DateLocale.EnUs
-    let es = cat()
+    let es = wf.app.test_support.cat()
     wf.i18n.set_locale(mut es, .Es)
     assert wf.app.newsletters.date_locale(es.clone()) == wf.core.message_format.DateLocale.EsEs
-    let zh = cat()
+    let zh = wf.app.test_support.cat()
     wf.i18n.set_locale(mut zh, .Zh)
     assert wf.app.newsletters.date_locale(zh.clone()) == wf.core.message_format.DateLocale.ZhCn
 
@@ -447,7 +443,7 @@ test "newsletters: update subscribe, create local, mute, select, refresh and uns
 }
 
 test "newsletters: smoke draw dark and light with list, posts, states and dialogs" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let dark = wf.app.theme.palette_for_id("whatsapp-dark")
     let light = wf.app.theme.palette_for_id("whatsapp-light")
     let images: Map<str, ui.ImageId> = Map.new()

@@ -114,14 +114,45 @@ pub fn draw<Msg>(
     track_color: ui.Color,
     thumb_color: ui.Color,
 ) {
+    draw_with_thumb_hover(
+        mut v,
+        key,
+        viewport,
+        content,
+        scroll_offset,
+        track_color,
+        thumb_color,
+        thumb_color,
+        false,
+    )
+}
+
+/// Dibuja la barra con el pulgar en la posicion actual, cambiando su color
+/// cuando el puntero esta sobre ella.
+///
+/// Replica los colores del Scrollbar de gpui_component: carril transparente
+/// y pulgar en color tenue que se aviva al pasar por encima. La geometria es
+/// la misma de `draw` (mismo carril, mismo pulgar de 4 px y mismos ids).
+pub fn draw_with_thumb_hover<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    viewport: f32,
+    content: f32,
+    scroll_offset: f32,
+    track_color: ui.Color,
+    thumb_color: ui.Color,
+    thumb_hover_color: ui.Color,
+    hovered: bool,
+) {
     let thumb = thumb_metrics(viewport, content, scroll_offset, LANE)
     let pad = (LANE - THUMB_WIDTH) * 0.5
     let track_st = v.style(ui.Style {
         bg: .Some(track_color)
         radius: THUMB_WIDTH * 0.5
     })
+    let ink = if hovered { thumb_hover_color } else { thumb_color }
     let thumb_st = v.style(ui.Style {
-        bg: .Some(thumb_color)
+        bg: .Some(ink)
         radius: THUMB_WIDTH * 0.5
     })
     v.col(key, ui.Box {

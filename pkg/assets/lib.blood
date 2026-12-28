@@ -112,6 +112,57 @@ pub fn wallpaper_source_path(base_dir: str, id: str) -> Option<str> {
     .None
 }
 
+/// Copia los fondos de la galeria al perfil (oraculo
+/// `whatfast_assets::ensure_installed`). Si el archivo ya esta no se toca:
+/// un fondo elegido por el usuario nunca se sobrescribe. Busca las imagenes
+/// en el arbol del oraculo junto al directorio actual o al ejecutable.
+pub fn ensure_gallery_installed(config_dir: str) needs { std.sys.Fs, std.sys.Process } {
+    if config_dir.is_empty() {
+        return
+    }
+    let directory = std.path.join(config_dir, "wallpapers")
+    let ok_dir = try {
+        std.sys.Fs.make_dir_all(directory.clone())?
+        true
+    } catch {
+        _ => false,
+    }
+    if !ok_dir {
+        return
+    }
+    let exe_dir = exe_parent() ?? ""
+    for wallpaper in WALLPAPERS {
+        let dest = std.path.join(directory.clone(), "gallery-${wallpaper.id}.jpg")
+        if file_exists(dest.clone()) {
+            continue
+        }
+        let candidates: Vec<str> = [
+            "crates/whatfast-assets/assets/wallpapers/${wallpaper.file}",
+            "../crates/whatfast-assets/assets/wallpapers/${wallpaper.file}",
+            "../../crates/whatfast-assets/assets/wallpapers/${wallpaper.file}",
+        ]
+        if !exe_dir.is_empty() {
+            candidates.push(std.path.join(exe_dir.clone(), "crates/whatfast-assets/assets/wallpapers/${wallpaper.file}"))
+            candidates.push(std.path.join(exe_dir.clone(), "wallpapers/${wallpaper.file}"))
+        }
+        for candidate in candidates {
+            if !file_exists(candidate.clone()) {
+                continue
+            }
+            let copied = try {
+                let bytes = std.sys.Fs.read(candidate)?
+                std.sys.Fs.write(dest.clone(), bytes)?
+                true
+            } catch {
+                _ => false,
+            }
+            if copied {
+                break
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The background of a conversation (`whatfast-model/src/settings.rs`)
 // ---------------------------------------------------------------------------

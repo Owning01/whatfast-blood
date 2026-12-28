@@ -4,30 +4,6 @@ namespace wf.app.composer_attachments_tests
 // bandeja de fotos y archivos, miniaturas, tarjeta del drop, update y smoke
 // render en un ui.View.
 
-priv fn solid_png(width: u32, height: u32, red: u8, green: u8, blue: u8, alpha: u8) -> Vec<u8> {
-    let pixels: Vec<u8> = Vec.filled<u8>(width.to_u64() * height.to_u64() * 4u64, 0u8)
-    let at: u64 = 0u64
-    while at + 4u64 <= pixels.len() {
-        pixels[at] = red
-        pixels[at + 1u64] = green
-        pixels[at + 2u64] = blue
-        pixels[at + 3u64] = alpha
-        at += 4u64
-    }
-    let made: Result<Vec<u8>, image.Error> = try {
-        .Ok(image.png_encode(image.Image { w: width, h: height, pixels: pixels })?)
-    } catch {
-        e => .Err(e)
-    }
-    match made {
-        .Ok(bytes) => bytes,
-        .Err(_) => {
-            assert false
-            []
-        },
-    }
-}
-
 priv fn seed_pending(mut images: wf.app.composer_attachments.PendingImages, count: u64) {
     for i in 0..count {
         images.images.push(wf.app.composer_attachments.PendingImage {
@@ -110,8 +86,8 @@ test "composer_attachments: pending images stage, select, replace, remove, take 
         let second_path = wf.model.join_path(dir.clone(), "azul.png")
         let bad_path = wf.model.join_path(dir.clone(), "nota.txt")
         let missing_path = wf.model.join_path(dir.clone(), "missing.png")
-        let png1 = solid_png(8u32, 4u32, 255u8, 0u8, 0u8, 255u8)
-        let png2 = solid_png(3u32, 9u32, 0u8, 0u8, 255u8, 255u8)
+        let png1 = wf.app.test_support.solid_png(8u32, 4u32, 255u8, 0u8, 0u8, 255u8)
+        let png2 = wf.app.test_support.solid_png(3u32, 9u32, 0u8, 0u8, 255u8, 255u8)
         std.sys.Fs.write(first_path.clone(), png1)?
         std.sys.Fs.write(second_path.clone(), png2)?
         std.sys.Fs.write(bad_path.clone(), std.bytes.of_str("no es una imagen"))?
@@ -359,7 +335,7 @@ test "composer_attachments: thumbnails decode png and fail softly on bad or miss
         let png_path = wf.model.join_path(dir.clone(), "verde.png")
         let bad_path = wf.model.join_path(dir.clone(), "roto.png")
         let missing_path = wf.model.join_path(dir.clone(), "missing.png")
-        std.sys.Fs.write(png_path.clone(), solid_png(2u32, 2u32, 10u8, 20u8, 30u8, 255u8))?
+        std.sys.Fs.write(png_path.clone(), wf.app.test_support.solid_png(2u32, 2u32, 10u8, 20u8, 30u8, 255u8))?
         std.sys.Fs.write(bad_path.clone(), std.bytes.of_str("roto"))?
 
         let good = wf.app.composer_attachments.load_thumbnail(png_path.clone())

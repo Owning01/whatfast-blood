@@ -3,10 +3,6 @@ namespace wf.app.settings_actions_tests
 // Tests de wf.app.settings_actions: persistencia, bloqueo con PIN, exportacion
 // de chats, temas propios y tokens, perfiles, vinculacion y actualizacion.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    std.f32.abs(a - b) < 0.001
-}
-
 priv fn isolate(dir: str) needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("WHATFAST_CONFIG_DIR", dir.clone())
     std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
@@ -21,18 +17,6 @@ priv fn utf8(text: str) -> Vec<u8> {
     let buffer = std.bytes.Bytes.with_capacity(text.len)
     buffer.push_str(text)
     std.bytes.Bytes.into_vec(move buffer)
-}
-
-priv fn msg(id: str, chat_id: str, from_me: bool, text: str) -> wf.protocol.Message {
-    wf.protocol.Message {
-        id: id.clone()
-        chat_id: chat_id.clone()
-        sender_id: if from_me { "me" } else { "ana" }
-        sender_name: if from_me { "Me" } else { "Ana" }
-        from_me: from_me
-        timestamp_ms: 1000i64
-        content: .Some(.Text(wf.protocol.TextContent { text: text.clone() }))
-    }
 }
 
 priv fn chat(id: str, title: str, unread: u32) -> wf.protocol.Chat {
@@ -83,9 +67,9 @@ test "save_settings mirrors fields, persists and select/toggle theme emit effect
             .SaveSettings => (),
             _ => assert false
         }
-        assert approx(state.settings.ui_scale, 1.3)
+        assert wf.app.test_support.approx(state.settings.ui_scale, 1.3)
         let loaded = wf.model.load_settings()
-        assert approx(loaded.ui_scale, 1.3)
+        assert wf.app.test_support.approx(loaded.ui_scale, 1.3)
         assert loaded.density is wf.model.Density.Compact
         assert !loaded.enter_to_send
         assert loaded.split_view
@@ -147,13 +131,9 @@ test "lock flow: lock_now, auto lock, PIN dialog and unlock" {
 
         // Dialogo en modo Enable.
         wf.app.settings_actions.open_pin_dialog(mut state)
-        match state.pin_dialog.clone() {
-            .Some(dialog) => {
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
                 assert dialog.mode is wf.app.overlays.PinDialogMode.Enable
                 assert dialog.error.is_none()
-            }
-            .None => assert false
-        }
         state.pin_dialog = Option<wf.app.overlays.PinDialogState>.Some(wf.app.overlays.PinDialogState {
             mode: wf.app.overlays.PinDialogMode.Enable
             pin: "12".clone()
@@ -161,10 +141,8 @@ test "lock flow: lock_now, auto lock, PIN dialog and unlock" {
             error: Option<str>.None
         })
         assert wf.app.settings_actions.submit_pin_dialog(mut state).is_empty()
-        match state.pin_dialog.clone() {
-            .Some(dialog) => assert dialog.error == Option<str>.Some("The PIN needs 4 to 8 digits"),
-            .None => assert false
-        }
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
+        assert dialog.error == Option<str>.Some("The PIN needs 4 to 8 digits")
         state.pin_dialog = Option<wf.app.overlays.PinDialogState>.Some(wf.app.overlays.PinDialogState {
             mode: wf.app.overlays.PinDialogMode.Enable
             pin: "1234".clone()
@@ -172,10 +150,8 @@ test "lock flow: lock_now, auto lock, PIN dialog and unlock" {
             error: Option<str>.None
         })
         assert wf.app.settings_actions.submit_pin_dialog(mut state).is_empty()
-        match state.pin_dialog.clone() {
-            .Some(dialog) => assert dialog.error == Option<str>.Some("The two PINs are not the same"),
-            .None => assert false
-        }
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
+        assert dialog.error == Option<str>.Some("The two PINs are not the same")
         state.pin_dialog = Option<wf.app.overlays.PinDialogState>.Some(wf.app.overlays.PinDialogState {
             mode: wf.app.overlays.PinDialogMode.Enable
             pin: "1234".clone()
@@ -268,10 +244,8 @@ test "lock flow: lock_now, auto lock, PIN dialog and unlock" {
 
         // Quitar el PIN: primero uno incorrecto y luego el bueno.
         wf.app.settings_actions.open_pin_dialog(mut state)
-        match state.pin_dialog.clone() {
-            .Some(dialog) => assert dialog.mode is wf.app.overlays.PinDialogMode.Disable,
-            .None => assert false
-        }
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
+        assert dialog.mode is wf.app.overlays.PinDialogMode.Disable
         state.pin_dialog = Option<wf.app.overlays.PinDialogState>.Some(wf.app.overlays.PinDialogState {
             mode: wf.app.overlays.PinDialogMode.Disable
             pin: "0000".clone()
@@ -279,10 +253,8 @@ test "lock flow: lock_now, auto lock, PIN dialog and unlock" {
             error: Option<str>.None
         })
         assert wf.app.settings_actions.submit_pin_dialog(mut state).is_empty()
-        match state.pin_dialog.clone() {
-            .Some(dialog) => assert dialog.error == Option<str>.Some("Wrong PIN. Try again."),
-            .None => assert false
-        }
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
+        assert dialog.error == Option<str>.Some("Wrong PIN. Try again.")
         assert !state.settings.app_lock_hash.is_empty()
         state.pin_dialog = Option<wf.app.overlays.PinDialogState>.Some(wf.app.overlays.PinDialogState {
             mode: wf.app.overlays.PinDialogMode.Disable
@@ -327,8 +299,8 @@ test "export_active_chat_as writes txt/json/html and reports missing selection" 
         state.store.set_chats([chat("c1", "Ana", 0u32)])
         state.store.select_chat("c1")
         state.store.set_messages("c1", [
-            msg("m1", "c1", true, "hola export"),
-            msg("m2", "c1", false, "chau"),
+            wf.app.test_support.msg("m1", "c1", true, "hola export"),
+            wf.app.test_support.msg("m2", "c1", false, "chau"),
         ])
 
         let txt_effects = wf.app.settings_actions.export_active_chat_txt(mut state)
@@ -384,11 +356,11 @@ test "appearance settings: scale, language, density, toggles, bubbles and wallpa
 
         let state = wf.app.state.new()
         let scaled = wf.app.settings_actions.set_ui_scale(mut state, 3.0)
-        assert approx(state.ui_scale, 1.5)
-        assert approx(state.nav.ui_scale, 1.5)
+        assert wf.app.test_support.approx(state.ui_scale, 1.5)
+        assert wf.app.test_support.approx(state.nav.ui_scale, 1.5)
         assert scaled.len() == 3u64
         match scaled[0].clone() {
-            .ApplyScale { scale } => assert approx(scale, 1.5),
+            .ApplyScale { scale } => assert wf.app.test_support.approx(scale, 1.5),
             _ => assert false
         }
         match scaled[1].clone() {
@@ -399,9 +371,9 @@ test "appearance settings: scale, language, density, toggles, bubbles and wallpa
             .SaveSettings => (),
             _ => assert false
         }
-        assert approx(wf.model.load_settings().ui_scale, 1.5)
+        assert wf.app.test_support.approx(wf.model.load_settings().ui_scale, 1.5)
         assert wf.app.settings_actions.adjust_ui_scale(mut state, -9.0).len() == 3u64
-        assert approx(state.ui_scale, 1.0)
+        assert wf.app.test_support.approx(state.ui_scale, 1.0)
 
         let lang = wf.app.settings_actions.set_language(mut state, "es".clone())
         assert lang.len() == 3u64
@@ -501,20 +473,20 @@ test "appearance settings: scale, language, density, toggles, bubbles and wallpa
 
         // Burbujas, radio y fuente con clamp.
         let radius = wf.app.settings_actions.set_bubble_radius(mut state, Option<f32>.Some(99.0))
-        assert approx(state.settings.bubble_radius, 20.0)
+        assert wf.app.test_support.approx(state.settings.bubble_radius, 20.0)
         assert radius.len() == 2u64
         assert wf.app.settings_actions.set_bubble_radius(mut state, Option<f32>.None).len() == 2u64
-        assert approx(state.settings.bubble_radius, -1.0)
+        assert wf.app.test_support.approx(state.settings.bubble_radius, -1.0)
         assert wf.app.settings_actions.set_bubble_width(mut state, Option<f32>.Some(0.1)).len() == 2u64
-        assert approx(state.settings.bubble_width, 0.45)
+        assert wf.app.test_support.approx(state.settings.bubble_width, 0.45)
         assert wf.app.settings_actions.set_bubble_width(mut state, Option<f32>.Some(9.0)).len() == 2u64
-        assert approx(state.settings.bubble_width, 0.85)
+        assert wf.app.test_support.approx(state.settings.bubble_width, 0.85)
         assert wf.app.settings_actions.set_bubble_width(mut state, Option<f32>.None).len() == 2u64
-        assert approx(state.settings.bubble_width, -1.0)
+        assert wf.app.test_support.approx(state.settings.bubble_width, -1.0)
         assert wf.app.settings_actions.set_message_font_scale(mut state, 9.0).len() == 2u64
-        assert approx(state.settings.message_font_scale, 1.3)
+        assert wf.app.test_support.approx(state.settings.message_font_scale, 1.3)
         assert wf.app.settings_actions.set_message_font_scale(mut state, 0.1).len() == 2u64
-        assert approx(state.settings.message_font_scale, 0.85)
+        assert wf.app.test_support.approx(state.settings.message_font_scale, 0.85)
 
         // Fondos de la conversacion.
         assert wf.app.settings_actions.set_chat_background(mut state, wf.model.ChatBackground.Pattern).len() == 1u64
@@ -527,9 +499,9 @@ test "appearance settings: scale, language, density, toggles, bubbles and wallpa
         assert wf.app.settings_actions.set_chat_background_color(mut state, " #AABBCC ".clone()).len() == 1u64
         assert state.settings.chat_background_color == "#aabbcc"
         assert wf.app.settings_actions.set_chat_wallpaper_opacity(mut state, 0.01).len() == 1u64
-        assert approx(state.settings.chat_wallpaper_opacity, 0.15)
+        assert wf.app.test_support.approx(state.settings.chat_wallpaper_opacity, 0.15)
         assert wf.app.settings_actions.set_chat_wallpaper_opacity(mut state, 5.0).len() == 1u64
-        assert approx(state.settings.chat_wallpaper_opacity, 1.0)
+        assert wf.app.test_support.approx(state.settings.chat_wallpaper_opacity, 1.0)
         assert wf.app.settings_actions.clear_chat_wallpaper(mut state).len() == 1u64
         assert state.settings.chat_background is wf.model.ChatBackground.Pattern
 
@@ -565,10 +537,8 @@ test "appearance settings: scale, language, density, toggles, bubbles and wallpa
             wf.model.join_path(dir.clone(), "no-existe.png"),
         )
         assert missing.is_empty()
-        match state.nav.toast_error.clone() {
-            .Some(message) => assert message.starts_with("Could not read the image"),
-            .None => assert false
-        }
+        let .Some(message) = state.nav.toast_error.clone() else { assert false; return }
+        assert message.starts_with("Could not read the image")
     }
 }
 
@@ -639,10 +609,8 @@ test "custom themes: create, duplicate, accent, tokens, export and import" {
         assert state.custom_themes[0].tokens.get(wf.core.theme.ThemeToken.Accent) == "#0000ff"
 
         assert wf.app.settings_actions.begin_editing_token(mut state, wf.core.theme.ThemeToken.Accent).is_empty()
-        match state.editing_token.clone() {
-            .Some(token) => assert token is wf.core.theme.ThemeToken.Accent,
-            .None => assert false
-        }
+        let .Some(token) = state.editing_token.clone() else { assert false; return }
+        assert token is wf.core.theme.ThemeToken.Accent
         assert state.theme_token_draft == "#ffff00"
         state.theme_token_draft = " #00ff00 ".clone()
         let applied = wf.app.settings_actions.apply_theme_token(mut state)
@@ -729,37 +697,23 @@ test "create group dialog requests CreateGroup and logout asks confirmation" {
 
         let opened = wf.app.settings_actions.open_create_group(mut state)
         assert opened.is_empty()
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.name.is_empty()
                 assert group.selected.is_empty()
                 assert !group.pending
-            }
-            .None => assert false
-        }
         assert wf.app.settings_actions.toggle_group_participant(mut state, "a@s.whatsapp.net".clone()).is_empty()
         assert wf.app.settings_actions.toggle_group_participant(mut state, "b@s.whatsapp.net".clone()).is_empty()
-        match state.create_group.clone() {
-            .Some(group) => assert group.selected.len() == 2u64,
-            .None => assert false
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert group.selected.len() == 2u64
         assert wf.app.settings_actions.toggle_group_participant(mut state, "a@s.whatsapp.net".clone()).is_empty()
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.selected.len() == 1u64
                 assert group.selected[0] == "b@s.whatsapp.net"
-            }
-            .None => assert false
-        }
         assert wf.app.settings_actions.submit_create_group(mut state).is_empty()
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 let next = group.clone()
                 next.name = "Equipo".clone()
                 state.create_group = Option<wf.app.overlays.CreateGroupState>.Some(next)
-            }
-            .None => assert false
-        }
         let sent = wf.app.settings_actions.submit_create_group(mut state)
         assert sent.len() == 1u64
         match sent[0].clone() {
@@ -780,10 +734,8 @@ test "create group dialog requests CreateGroup and logout asks confirmation" {
             _ => assert false
         }
         assert wf.app.state.has_inflight(state.clone(), wf.app.rpc.PendingRequest.CreateGroup)
-        match state.create_group.clone() {
-            .Some(group) => assert group.pending,
-            .None => assert false
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert group.pending
         assert wf.app.settings_actions.submit_create_group(mut state).is_empty()
         assert wf.app.settings_actions.close_create_group(mut state).is_empty()
         assert state.create_group.is_none()
@@ -865,7 +817,7 @@ test "begin_pairing clears account state and auth/logout requests dedupe" {
         let state = wf.app.state.new()
         state.store.set_chats([chat("c1", "Ana", 2u32)])
         state.store.select_chat("c1")
-        state.store.set_messages("c1", [msg("m1", "c1", true, "hola")])
+        state.store.set_messages("c1", [wf.app.test_support.msg("m1", "c1", true, "hola")])
         state.nav.recent_chat_ids = ["c1".clone()]
         state.nav.chat_drafts.insert("c1", wf.app.navigation.ChatDraft { text: "borrador".clone() })
         state.avatar_attempted.insert("a".clone())
@@ -1023,10 +975,8 @@ test "updates: check, events, download and install effects" {
             .StartUpdateCheck { automatic, base, manifest } => {
                 assert !automatic
                 assert base == wf.platform.update.DEFAULT_BASE
-                match wf.platform.update.platform_manifest() {
-                    .Some(expected) => assert manifest == expected,
-                    .None => assert false
-                }
+                let .Some(expected) = wf.platform.update.platform_manifest() else { assert false; return }
+                assert manifest == expected
             }
             _ => assert false
         }

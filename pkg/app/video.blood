@@ -1595,6 +1595,12 @@ pub fn render_video_seek_bar_fraction_opt<Msg>(
     })
 }
 
+@derive(Copy)
+pub enum VideoBarEvent {
+    Seek { fraction: f32 }
+    Volume { volume: f32 }
+}
+
 priv fn render_volume_bar<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -1603,6 +1609,7 @@ priv fn render_volume_bar<Msg>(
     track_color: ui.Color,
     fill_color: ui.Color,
     scale: f32,
+    on_volume: |f32| -> Option<Msg>,
 ) {
     let h = 3.5 * scale
     let fill_w = width * vclamp01(level)
@@ -1616,6 +1623,15 @@ priv fn render_volume_bar<Msg>(
         align: .Center
         style: track_st
     }, { mut v =>
+        v.on_drag({ ev =>
+            let local_x = ev.x - ev.rect.x
+            let fraction = seek_bar_fraction(local_x, ev.rect.w)
+            match ev.kind {
+                .Start => on_volume(fraction),
+                .Move => on_volume(fraction),
+                _ => Option<Msg>.None,
+            }
+        })
         if fill_w > 0.0 {
             v.rect("fill", ui.Box {
                 w: .Fixed { pt: fill_w }
@@ -1645,6 +1661,7 @@ pub fn render_video_volume<Msg>(
     accent: ui.Color,
     hovered: ui.Color,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let silent = muted || volume <= 0.0
     let level = if silent { 0.0 } else { vclamp01(volume) }
@@ -1699,6 +1716,7 @@ pub fn render_video_volume<Msg>(
             muted_color.with_alpha(0.25),
             accent,
             scale,
+            on_volume_fraction,
         )
     })
 }
@@ -1721,6 +1739,7 @@ pub fn render_video_player<Msg>(
     move on_expand: Option<Msg>,
     move on_seek: Option<Msg>,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let size = wf.app.attachments.video_box_size(attachment.width, attachment.height, scale)
     render_video_player_size(
@@ -1741,6 +1760,7 @@ pub fn render_video_player<Msg>(
         on_expand,
         on_seek,
         on_mute,
+        on_volume_fraction,
     )
 }
 
@@ -1763,6 +1783,7 @@ pub fn render_status_video<Msg>(
     move on_expand: Option<Msg>,
     move on_seek: Option<Msg>,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let controls = (wf.app.attachments.VIDEO_META_HEIGHT + wf.app.attachments.VIDEO_META_GAP) * scale + 2.0
     let frame_height = std.f32.max(max_height - controls, 80.0 * scale)
@@ -1791,6 +1812,7 @@ pub fn render_status_video<Msg>(
         on_expand,
         on_seek,
         on_mute,
+        on_volume_fraction,
     )
 }
 
@@ -1812,6 +1834,7 @@ priv fn render_video_player_size<Msg>(
     move on_expand: Option<Msg>,
     move on_seek: Option<Msg>,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let has_playback = false
     let playing = false
@@ -1976,6 +1999,7 @@ priv fn render_video_player_size<Msg>(
                 accent,
                 hovered,
                 on_mute,
+                on_volume_fraction,
             )
         }
         v.row("meta", ui.Box {
@@ -2058,12 +2082,14 @@ pub fn render_video_viewer<Msg>(
     viewport_h: f32,
     dragging: bool,
     move on_close: Option<Msg>,
+    move on_backdrop: Option<Msg>,
     move on_toggle: Option<Msg>,
     move on_toggle_small: Option<Msg>,
     move on_seek: Option<Msg>,
     move on_back5: Option<Msg>,
     move on_forward5: Option<Msg>,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     if playback.key is .None {
         return
@@ -2194,6 +2220,12 @@ pub fn render_video_viewer<Msg>(
             justify: .Center
             style: body_st
         }, { mut v =>
+            // El fondo que rodea al cuadro lo cierra con un clic, como el
+            // oraculo (render_video_viewer, viewers.rs:755-762).
+            match on_backdrop {
+                .Some(msg) => v.on_click(move msg),
+                .None => (),
+            }
             v.stack("frame", ui.Box {
                 w: .Fixed { pt: width }
                 h: .Fixed { pt: height }
@@ -2330,6 +2362,7 @@ pub fn render_video_viewer<Msg>(
                                 vwhite().with_alpha(0.25),
                                 vhex(0x25d366u32, 1.0),
                                 scale,
+                                on_volume_fraction,
                             )
                             v.row("spacer", ui.Box { w: .Fill, h: .Hug }, { mut _v => () })
                             v.text("clock", "$pos_text / $dur_text", clock_st)
@@ -2388,6 +2421,7 @@ pub fn render_video_player_fraction<Msg>(
     move on_expand: Option<Msg>,
     on_seek_fraction: |f32| -> Msg,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let size = wf.app.attachments.video_box_size(attachment.width, attachment.height, scale)
     render_video_player_size_fraction(
@@ -2406,7 +2440,10 @@ pub fn render_video_player_fraction<Msg>(
         on_play,
         on_save,
         on_expand,
-        { fraction => Option<Msg>.Some(on_seek_fraction(fraction)) },
+        { action => match action {
+            .Seek { fraction } => Option<Msg>.Some(on_seek_fraction(fraction)),
+            .Volume { volume } => on_volume_fraction(volume),
+        } },
         on_mute,
     )
 }
@@ -2426,7 +2463,7 @@ pub fn render_video_player_fraction_opt<Msg>(
     move on_play: Option<Msg>,
     move on_save: Option<Msg>,
     move on_expand: Option<Msg>,
-    on_seek_fraction: |f32| -> Option<Msg>,
+    on_bar: |VideoBarEvent| -> Option<Msg>,
     move on_mute: Option<Msg>,
 ) {
     let size = wf.app.attachments.video_box_size(attachment.width, attachment.height, scale)
@@ -2446,7 +2483,7 @@ pub fn render_video_player_fraction_opt<Msg>(
         on_play,
         on_save,
         on_expand,
-        on_seek_fraction,
+        on_bar,
         on_mute,
     )
 }
@@ -2469,6 +2506,7 @@ pub fn render_status_video_fraction<Msg>(
     move on_expand: Option<Msg>,
     on_seek_fraction: |f32| -> Msg,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     let controls = (wf.app.attachments.VIDEO_META_HEIGHT + wf.app.attachments.VIDEO_META_GAP) * scale + 2.0
     let frame_height = std.f32.max(max_height - controls, 80.0 * scale)
@@ -2495,7 +2533,10 @@ pub fn render_status_video_fraction<Msg>(
         on_play,
         on_save,
         on_expand,
-        { fraction => Option<Msg>.Some(on_seek_fraction(fraction)) },
+        { action => match action {
+            .Seek { fraction } => Option<Msg>.Some(on_seek_fraction(fraction)),
+            .Volume { volume } => on_volume_fraction(volume),
+        } },
         on_mute,
     )
 }
@@ -2516,7 +2557,7 @@ priv fn render_video_player_size_fraction<Msg>(
     move on_play: Option<Msg>,
     move on_save: Option<Msg>,
     move on_expand: Option<Msg>,
-    on_seek_fraction: |f32| -> Option<Msg>,
+    on_bar: |VideoBarEvent| -> Option<Msg>,
     move on_mute: Option<Msg>,
 ) {
     let has_playback = false
@@ -2668,7 +2709,7 @@ priv fn render_video_player_size_fraction<Msg>(
                         seek_track,
                         accent,
                         false,
-                        on_seek_fraction,
+                        { fraction => on_bar(VideoBarEvent.Seek { fraction: fraction }) },
                     )
                 })
             })
@@ -2685,6 +2726,7 @@ priv fn render_video_player_size_fraction<Msg>(
                 accent,
                 hovered,
                 on_mute,
+                { volume => on_bar(VideoBarEvent.Volume { volume: volume }) },
             )
         }
         v.row("meta", ui.Box {
@@ -2767,12 +2809,14 @@ pub fn render_video_viewer_fraction<Msg>(
     viewport_h: f32,
     dragging: bool,
     move on_close: Option<Msg>,
+    move on_backdrop: Option<Msg>,
     move on_toggle: Option<Msg>,
     move on_toggle_small: Option<Msg>,
     on_seek_fraction: |f32| -> Msg,
     move on_back5: Option<Msg>,
     move on_forward5: Option<Msg>,
     move on_mute: Option<Msg>,
+    on_volume_fraction: |f32| -> Option<Msg>,
 ) {
     if playback.key is .None {
         return
@@ -2904,6 +2948,12 @@ pub fn render_video_viewer_fraction<Msg>(
             justify: .Center
             style: body_st
         }, { mut v =>
+            // El fondo que rodea al cuadro lo cierra con un clic, como el
+            // oraculo (render_video_viewer, viewers.rs:755-762).
+            match on_backdrop {
+                .Some(msg) => v.on_click(move msg),
+                .None => (),
+            }
             v.stack("frame", ui.Box {
                 w: .Fixed { pt: width }
                 h: .Fixed { pt: height }
@@ -3040,6 +3090,7 @@ pub fn render_video_viewer_fraction<Msg>(
                                 vwhite().with_alpha(0.25),
                                 vhex(0x25d366u32, 1.0),
                                 scale,
+                                on_volume_fraction,
                             )
                             v.row("spacer", ui.Box { w: .Fill, h: .Hug }, { mut _v => () })
                             v.text("clock", "$pos_text / $dur_text", clock_st)

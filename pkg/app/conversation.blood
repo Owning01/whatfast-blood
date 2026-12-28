@@ -213,6 +213,8 @@ pub struct PinnedBarInfo {
 pub struct ReplyContext {
     pub sender: str = ""
     pub preview: str = ""
+    /// Miniatura de la foto citada, si la hay (reply_thumbnail del oraculo).
+    pub image: ui.ImageId = ui.ImageId.none()
 }
 
 /// La cita resuelta para una burbuja del hilo.
@@ -221,6 +223,8 @@ pub struct BubbleReplyInfo {
     pub preview: Option<str> = Option<str>.None
     pub status_reply: bool = false
     pub status_mention: bool = false
+    /// Id de GPU de la miniatura de la imagen citada (none si no hay foto).
+    pub reply_image: ui.ImageId = ui.ImageId.none()
 }
 
 /// Una celda de la cuadricula del wallpaper.
@@ -301,6 +305,11 @@ pub struct ConversationState {
     pub album_images: Map<str, ui.ImageId> = Map.new()
     /// Id de GPU del avatar del chat de la cabecera.
     pub header_avatar: ui.ImageId = ui.ImageId.none()
+    /// Fotos de perfil resueltas (chat.id / participante / telefono -> ImageId),
+    /// estampadas por el shell para las menciones y los resultados del buscador.
+    pub avatars: Map<str, ui.ImageId> = Map.new()
+    /// Boton de la foto de la cabecera que esta apretado: (clave, instante ns).
+    pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
     /// Id de GPU de la foto/sticker de cada mensaje, por id de mensaje.
     pub message_images: Map<str, ui.ImageId> = Map.new()
     /// Id de GPU del fondo cuando el modo es Imagen.
@@ -330,10 +339,18 @@ pub struct ConversationState {
     pub video: wf.app.video.VideoPlayback = wf.app.video.VideoPlayback.default()
     /// Claves (chat, mensaje) de videos cuyo archivo se pidio bajar.
     pub video_attempted: Set<str> = Set.new()
+    /// Videos del hilo cuyo archivo ya esta en disco (clave par chat/mensaje).
+    pub video_present: Set<str> = Set.new()
     /// Claves (chat, mensaje) de videos con descarga o reproduccion fallida.
     pub video_failures: Map<str, str> = Map.new()
     /// La barra de tiempo del video se esta arrastrando.
     pub video_dragging: bool = false
+    /// Fotos de respuestas de bot ya descargadas: url -> id de GPU.
+    pub bot_pictures: Map<str, ui.ImageId> = Map.new()
+    /// Urls de fotos de bot que ya no se puedan pedir.
+    pub bot_picture_failures: Set<str> = Set.new()
+    /// Mensajes marcados con estrella (chat -> ids), copia de app.starred.
+    pub starred: Map<str, Set<str>> = Map.new()
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -378,6 +395,10 @@ pub enum ConversationMsg {
     ToggleMembers
     OpenMenu
     OpenInfo
+    /// Pulsacion sobre la foto de la cabecera (oraculo avatar_gesture).
+    AvatarPressed { key: str, at_ns: u64 }
+    AvatarClicked { key: str, at_ns: u64, path: str, name: str, chat_id: str }
+    AvatarPressCancelled
     CallVoice
     CallVideo
     ToggleEmojiPanel
@@ -397,6 +418,8 @@ pub enum ConversationMsg {
     Gif { msg: wf.app.gif_tray.GifMsg }
     Drafts { msg: wf.app.chat_drafts.ChatDraftsMsg }
     Album { msg: wf.app.album.AlbumMsg }
+    /// Mensajes de los Zaps dibujados en el hilo (burbuja o pila).
+    Zap { msg: wf.app.zaps.ZapMsg }
     ScrollToMessage { message_id: str }
     OpenSearch
     CloseSearch
@@ -439,6 +462,15 @@ pub enum ConversationMsg {
 pub enum ConversationAction {
     None
     SendText { text: str, mentioned_jids: Vec<str>, reply_to_message_id: str, reply_to_chat_id: str }
+    /// La bandeja del compositor: fotos primero, archivos despues.
+    SendPendingAttachments {
+        chat_id: str
+        caption: str
+        reply_to_message_id: str
+        reply_to_chat_id: str
+        images: Vec<wf.app.composer_attachments.PendingImage>
+        files: Vec<wf.app.composer_attachments.PendingFile>
+    }
     ScrollTo { message_id: str }
     StartRecording { chat_id: str }
     StopRecording { chat_id: str, discard: bool }
@@ -454,6 +486,11 @@ pub enum ConversationAction {
     ToggleMembers
     OpenConversationMenu
     OpenChatInfo
+    /// Toque corto en la foto de la cabecera: abre el estado o, si no tiene,
+    /// la ficha del chat.
+    OpenStatusOrInfo { chat_id: str }
+    /// Toque largo en la foto de la cabecera: la amplia a pantalla completa.
+    OpenAvatarViewer { path: str, name: str }
     Call { video: bool }
     ChooseImage
     ToggleEmojiPanel
@@ -463,6 +500,7 @@ pub enum ConversationAction {
     Sticker { msg: wf.app.stickers.StickerMsg }
     Gif { msg: wf.app.gif_tray.GifMsg }
     Drafts { msg: wf.app.chat_drafts.ChatDraftsMsg }
+    Zap { msg: wf.app.zaps.ZapMsg }
     CopySelected { message_ids: Vec<str> }
     ForwardSelected { message_ids: Vec<str> }
     DeleteSelected { message_ids: Vec<str> }
@@ -778,6 +816,80 @@ pub fn status_preview(message: wf.protocol.Message, catalog: wf.i18n.Catalog) ->
     }
 }
 
+/// Busca una ruta de imagen en el mapa de rutas subidas.
+priv fn image_id_for_path(
+    images: Map<str, ui.ImageId>,
+    path: str,
+) -> ui.ImageId {
+    if path.is_empty() {
+        return ui.ImageId.none()
+    }
+    match images.lookup_str(path) {
+        Option.Some(id) => if id.is_none() { ui.ImageId.none() } else { id },
+        Option.None => ui.ImageId.none()
+    }
+}
+
+/// Resuelve la miniatura de un mensaje citado (reply_thumbnail del oraculo).
+///
+/// Primero usa el id de GPU que el shell cargo para el mensaje citado
+/// (message_images, por id de mensaje). Si no esta, prueba las rutas de la
+/// foto o el local_path de un adjunto de imagen contra el mapa de rutas
+/// subidas (album_images, copia de app.image_ids).
+pub fn reply_image_for(
+    target: Option<wf.protocol.Message>,
+    images: Map<str, ui.ImageId>,
+    message_images: Map<str, ui.ImageId>,
+) -> ui.ImageId {
+    let out = ui.ImageId.none()
+    match target {
+        Option.Some(message) => {
+            let by_id = match message_images.lookup_str(message.id.clone()) {
+                Option.Some(id) => id,
+                Option.None => ui.ImageId.none()
+            }
+            if !by_id.is_none() {
+                out = by_id
+            }
+            if out.is_none() {
+                match message.content.clone() {
+                    Option.Some(.Image(image)) => {
+                        let row_path = wf.app.album.image_row_path(image.clone())
+                        let viewer_path = wf.app.album.image_viewer_path(image.clone())
+                        let candidates = wf.app.helpers.image_source_candidates(
+                            image.clone(),
+                            row_path,
+                            viewer_path,
+                        )
+                        for i in 0..2u64 {
+                            if out.is_none() {
+                                let found = image_id_for_path(images.clone(), candidates[i].clone())
+                                if !found.is_none() {
+                                    out = found
+                                }
+                            }
+                        }
+                        if out.is_none() {
+                            out = image_id_for_path(images.clone(), image.local_path.clone())
+                        }
+                        if out.is_none() {
+                            out = image_id_for_path(images.clone(), image.thumbnail_path.clone())
+                        }
+                    },
+                    Option.Some(.Attachment(attachment)) => {
+                        if attachment.kind == "image" {
+                            out = image_id_for_path(images.clone(), attachment.local_path.clone())
+                        }
+                    },
+                    _ => ()
+                }
+            }
+        },
+        Option.None => ()
+    }
+    out
+}
+
 /// La barra de respuesta del pie: respuesta privada, estado o mensaje del hilo.
 pub fn reply_context(
     state: ConversationState,
@@ -796,20 +908,34 @@ pub fn reply_context(
     }
     match state.replying_to_message_id.clone() {
         Option.Some(message_id) => {
-            match status_message(store, message_id.clone()) {
+            match status_message(store.clone(), message_id.clone()) {
                 Option.Some(message) => {
+                    let image = reply_image_for(
+                        Option.Some(message.clone()),
+                        state.album_images.clone(),
+                        state.message_images.clone(),
+                    )
                     return Option.Some(ReplyContext {
                         sender: catalog.t("Status")
                         preview: status_preview(message, catalog)
+                        image: image
                     })
                 }
                 Option.None => ()
             }
             match store.message_by_id(chat.id.clone(), message_id.clone()) {
-                Option.Some(message) => Option.Some(ReplyContext {
-                    sender: quoted_author_name(store, chat, message.clone(), catalog)
-                    preview: wf.app.helpers.message_preview(message, catalog)
-                }),
+                Option.Some(message) => {
+                    let image = reply_image_for(
+                        Option.Some(message.clone()),
+                        state.album_images.clone(),
+                        state.message_images.clone(),
+                    )
+                    Option.Some(ReplyContext {
+                        sender: quoted_author_name(store, chat, message.clone(), catalog)
+                        preview: wf.app.helpers.message_preview(message, catalog)
+                        image: image
+                    })
+                },
                 Option.None => Option.Some(ReplyContext {
                     sender: catalog.t("Original message")
                     preview: catalog.t("Message unavailable")
@@ -828,22 +954,29 @@ pub fn answers_a_status(message: wf.protocol.Message) -> bool {
                 && message.reply_to_chat_id.contains("status")))
 }
 
-/// La cita resuelta de una burbuja del hilo (autor, preview y si es estado).
+/// La cita resuelta de una burbuja del hilo (autor, preview, si es estado y
+/// la miniatura de la imagen citada cuando la hay).
 pub fn bubble_reply_info(
     message: wf.protocol.Message,
     store: wf.model.Store,
     chat: wf.protocol.Chat,
     catalog: wf.i18n.Catalog,
+    images: Map<str, ui.ImageId>,
+    message_images: Map<str, ui.ImageId>,
 ) -> BubbleReplyInfo {
     if message.reply_to_message_id.is_empty() && !message.status_mention {
         return BubbleReplyInfo {}
     }
     let status_reply = answers_a_status(message.clone()) || message.status_mention
     if message.status_mention {
+        let target_opt: Option<wf.protocol.Message> = match store.message_by_id(chat.id.clone(), message.reply_to_message_id.clone()) {
+            Option.Some(target) => Option.Some(target),
+            Option.None => status_message(store.clone(), message.reply_to_message_id.clone())
+        }
         let author = if message.from_me {
             catalog.t("Your status")
         } else {
-            match store.message_by_id(chat.id.clone(), message.reply_to_message_id.clone()) {
+            match target_opt.clone() {
                 Option.Some(target) => quoted_author_name(store, chat, target, catalog),
                 Option.None => catalog.t("Status")
             }
@@ -853,30 +986,35 @@ pub fn bubble_reply_info(
             preview: Option.Some("")
             status_reply: true
             status_mention: true
+            reply_image: reply_image_for(target_opt, images, message_images)
         }
     }
     if status_reply {
-        let author = match status_message(store, message.reply_to_message_id.clone()) {
+        let target_opt = status_message(store.clone(), message.reply_to_message_id.clone())
+        let author = match target_opt.clone() {
             Option.Some(target) => quoted_author_name(store, chat.clone(), target, catalog),
             Option.None => catalog.t("Status")
         }
-        let preview = match status_message(store, message.reply_to_message_id.clone()) {
+        let preview = match target_opt.clone() {
             Option.Some(target) => status_preview(target, catalog),
             Option.None => catalog.t("Status unavailable")
         }
+        let reply_image = reply_image_for(target_opt, images, message_images)
         return BubbleReplyInfo {
             author: Option.Some(catalog.t("Status"))
             preview: Option.Some(preview)
             status_reply: true
             status_mention: false
+            reply_image: reply_image
         }
     }
     match store.message_by_id(chat.id.clone(), message.reply_to_message_id.clone()) {
         Option.Some(target) => BubbleReplyInfo {
             author: Option.Some(quoted_author_name(store, chat, target.clone(), catalog))
-            preview: Option.Some(wf.app.helpers.message_preview(target, catalog))
+            preview: Option.Some(wf.app.helpers.message_preview(target.clone(), catalog))
             status_reply: false
             status_mention: false
+            reply_image: reply_image_for(Option.Some(target), images, message_images)
         },
         Option.None => BubbleReplyInfo {
             author: Option.Some(catalog.t("Original message"))
@@ -2484,7 +2622,45 @@ pub fn update(
                 Option.Some(id) => id,
                 Option.None => return ConversationAction.None
             }
-            let _ = chat_id
+            let pending_images_count = wf.app.composer_attachments.PendingImages.len(
+                state.pending_images.clone(),
+            )
+            let pending_files_count = wf.app.composer_attachments.PendingFiles.len(
+                state.pending_files.clone(),
+            )
+            if pending_images_count > 0u64 || pending_files_count > 0u64 {
+                // La bandeja sale con el texto como epigrafe de la primera pieza
+                // y la cita solo en la primera (oraculo send_pending_attachments).
+                let caption = state.text.trim().clone()
+                let reply_to = match state.private_reply.clone() {
+                    Option.Some(private) => private.message_id.clone(),
+                    Option.None => match state.replying_to_message_id.clone() {
+                        Option.Some(id) => id,
+                        Option.None => ""
+                    }
+                }
+                let reply_chat = match state.private_reply.clone() {
+                    Option.Some(private) => private.group_chat_id.clone(),
+                    Option.None => ""
+                }
+                let images = state.pending_images.take_all()
+                let files = state.pending_files.take_all()
+                state.text = ""
+                state.cursor = 0u64
+                state.mentions = []
+                state.replying_to_message_id = Option<str>.None
+                state.private_reply = Option<PrivateReply>.None
+                state.mention_picker = Option<MentionPicker>.None
+                state.composer_link = ComposerLinkPreview {}
+                return ConversationAction.SendPendingAttachments {
+                    chat_id: chat_id
+                    caption: caption
+                    reply_to_message_id: reply_to
+                    reply_to_chat_id: reply_chat
+                    images: images
+                    files: files
+                }
+            }
             let plain = state.text.clone()
             let mentions = state.mentions.clone()
             let wire_and_jids = wf.app.text.encode_mentions(plain, mentions)
@@ -2724,6 +2900,27 @@ pub fn update(
         },
         .OpenMenu => ConversationAction.OpenConversationMenu,
         .OpenInfo => ConversationAction.OpenChatInfo,
+        .AvatarPressed { key, at_ns } => {
+            state.avatar_press = Option<(str, u64)>.Some((key, at_ns))
+            ConversationAction.None
+        },
+        .AvatarPressCancelled => {
+            state.avatar_press = Option<(str, u64)>.None
+            ConversationAction.None
+        },
+        .AvatarClicked { key, at_ns, path, name, chat_id } => {
+            let pressed = state.avatar_press.clone()
+            state.avatar_press = Option<(str, u64)>.None
+            let held = match pressed {
+                .Some(pair) => pair.0 == key && at_ns >= pair.1.saturating_add(wf.app.helpers.AVATAR_HOLD_NS),
+                .None => false,
+            }
+            if held && !path.is_empty() {
+                ConversationAction.OpenAvatarViewer { path: path, name: name }
+            } else {
+                ConversationAction.OpenStatusOrInfo { chat_id: chat_id }
+            }
+        },
         .CallVoice => ConversationAction.Call { video: false },
         .CallVideo => ConversationAction.Call { video: true },
         .ToggleEmojiPanel => {
@@ -2827,6 +3024,7 @@ pub fn update(
         .Attachments { msg } => ConversationAction.Attachments { msg: msg },
         .Sticker { msg } => ConversationAction.Sticker { msg: msg },
         .Gif { msg } => ConversationAction.Gif { msg: msg },
+        .Zap { msg } => ConversationAction.Zap { msg: msg },
         .Drafts { msg } => ConversationAction.Drafts { msg: msg },
         .Album { msg } => {
             match msg.clone() {
@@ -3184,7 +3382,7 @@ pub fn update(
         }
         .Bubble { message_id, hit } => {
             match hit {
-                .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } => {
+                .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoVolume { .. } => {
                     ConversationAction.None
                 }
                 .Click => {
@@ -3757,6 +3955,27 @@ pub fn draw_header(
                 HEADER_AVATAR_SIZE * scale,
                 pal,
             )
+            // La foto de la cabecera abre el estado de la persona, o su ficha
+            // cuando no subio ninguno; mantenerla apretada la amplia.
+            let header_key = "chat-header-avatar:${chat.id}"
+            let header_chat = chat.id.clone()
+            let header_path = chat.avatar_path.clone()
+            let header_name = chat.title.clone()
+            v.on_input(|move ev| match ev.kind {
+                .Down { button: .Left, .. } => .Send(ConversationMsg.AvatarPressed {
+                    key: header_key.clone(),
+                    at_ns: ev.time_ns,
+                }),
+                .Up { button: .Left } => .Send(ConversationMsg.AvatarClicked {
+                    key: header_key.clone(),
+                    at_ns: ev.time_ns,
+                    path: header_path.clone(),
+                    name: header_name.clone(),
+                    chat_id: header_chat.clone(),
+                }),
+                .Cancel => .Send(ConversationMsg.AvatarPressCancelled),
+                _ => .Pass,
+            })
             v.col("header-text", ui.Box {
                 w: .Fill
                 h: .Hug
@@ -4882,11 +5101,18 @@ pub fn draw_mention_picker(
                     style: row_st
                 }, { mut v =>
                     v.on_click(ConversationMsg.MentionPicked { index: index })
+                    let mention_image = match state.avatars.lookup_str(participant.participant_id.clone()) {
+                        Option.Some(id) => id,
+                        Option.None => match state.avatars.lookup_str(participant.phone_number.clone()) {
+                            Option.Some(id) => id,
+                            Option.None => ui.ImageId.none(),
+                        }
+                    }
                     wf.app.helpers.avatar_element(
                         mut v,
                         "av",
                         name.clone(),
-                        ui.ImageId.none(),
+                        mention_image,
                         MENTION_AVATAR_SIZE * scale,
                         pal,
                     )
@@ -5193,6 +5419,21 @@ pub fn draw_reply_bar(
                     state.emoji.clone(),
                 )
             })
+            // La miniatura de la foto citada, a la izquierda de la cruz.
+            if !context.image.is_none() {
+                let side = 38.0 * scale
+                let thumb_st = v.style(ui.Style {
+                    radius: 4.0 * scale
+                    clip_children: true
+                })
+                v.row("reply-image", ui.Box {
+                    w: .Fixed { pt: side }
+                    h: .Fixed { pt: side }
+                    style: thumb_st
+                }, { mut v =>
+                    v.image("reply-image-img", ui.Size { w: side, h: side }, context.image)
+                })
+            }
             tool_button(
                 mut v,
                 "cancel-reply",
@@ -5405,6 +5646,8 @@ pub fn message_bubble_ctx(
         store,
         chat.clone(),
         catalog,
+        state.album_images.clone(),
+        state.message_images.clone(),
     )
     let sender_name = bubble_sender_name(
         state.clone(),
@@ -5429,6 +5672,7 @@ pub fn message_bubble_ctx(
         sender_color: Option<ui.Color>.None
         reply_author: reply.author.clone()
         reply_preview: reply.preview.clone()
+        reply_image: reply.reply_image
         tz_offset_min: state.tz_offset_min
         rich_documents: state.settings.rich_documents
         starts_cluster: starts_cluster
@@ -5452,6 +5696,8 @@ pub fn message_bubble_ctx(
             state.video.clone(),
             (chat.id.clone(), message.id.clone()),
         )
+        bot_pictures: state.bot_pictures.clone()
+        bot_picture_failures: state.bot_picture_failures.clone()
     }
 }
 
@@ -5475,6 +5721,9 @@ pub fn bubble_video_playback(
 pub fn bubble_video_downloading(state: ConversationState, chat_id: str, message_id: str) -> bool {
     let key = wf.app.media_downloads.pair_key(chat_id, message_id)
     if !state.video_attempted.contains(key.clone()) {
+        return false
+    }
+    if state.video_present.contains(key.clone()) {
         return false
     }
     state.video_failures.lookup_str(key).is_none()
@@ -5569,6 +5818,67 @@ priv fn draw_message_bubble(
     )
 }
 
+/// El contexto de dibujo de una burbuja o pila de Zaps en el hilo
+/// (oraculo render/zaps.rs: ZapBubbleCtx con el estado de la conversacion).
+priv fn zap_bubble_ctx(
+    state: ConversationState,
+    chat: wf.protocol.Chat,
+    message: wf.protocol.Message,
+    messages: Vec<wf.protocol.Message>,
+    index: u64,
+    checked: bool,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    bubble_width: f32,
+    catalog: wf.i18n.Catalog,
+) -> wf.app.zaps_render.ZapBubbleCtx {
+    let starts_day = starts_a_day(messages.clone(), index, state.tz_offset_min)
+    let starts_cluster = starts_cluster(messages.clone(), index, state.tz_offset_min)
+    let label = if starts_day {
+        message_day_label(
+            message.timestamp_ms,
+            state.now_ms,
+            state.tz_offset_min,
+            catalog.clone(),
+        )
+    } else {
+        ""
+    }
+    let day_label: Option<str> = if label.is_empty() {
+        Option<str>.None
+    } else {
+        Option<str>.Some(label)
+    }
+    let compact = match state.settings.density {
+        .Compact => true,
+        _ => false,
+    }
+    let selecting = match state.message_selection.clone() {
+        Option.Some(sel) => sel.chat_id == chat.id,
+        Option.None => false,
+    }
+    let starred = wf.model.is_starred(
+        state.starred.clone(),
+        chat.id.clone(),
+        message.id.clone(),
+    )
+    wf.app.zaps_render.ZapBubbleCtx {
+        pal: pal
+        catalog: catalog.clone()
+        scale: scale
+        now_ms: state.now_ms
+        tz_offset_min: state.tz_offset_min
+        bubble_width: bubble_width
+        starts_cluster: starts_cluster
+        compact: compact
+        selecting: selecting
+        checked: checked
+        starred: starred
+        cluster_gap: index > 0u64 && starts_cluster && !starts_day
+        day_label: day_label
+    }
+}
+
 /// Un mensaje suelto: separador de dia si abre dia, aire de cluster y la
 /// burbuja (con casilla si hay seleccion multiple).
 pub fn draw_single_message(
@@ -5589,6 +5899,48 @@ pub fn draw_single_message(
         return
     }
     let message = messages[index].clone()
+    if message.is_zap {
+        let selecting = match state.message_selection.clone() {
+            Option.Some(sel) => sel.chat_id == chat.id,
+            Option.None => false,
+        }
+        let checked = match state.message_selection.clone() {
+            Option.Some(sel) => selecting && MessageSelection.contains(sel, message.id.clone()),
+            Option.None => false,
+        }
+        let zc = zap_bubble_ctx(
+            state.clone(),
+            chat.clone(),
+            message.clone(),
+            messages.clone(),
+            index,
+            checked,
+            pal,
+            scale,
+            bubble_width,
+            catalog.clone(),
+        )
+        let images = state.album_images.clone()
+        let scope_key = "zap-msg-${row_index}"
+        let inner_key = "zap-${index}"
+        v.col("msg-row-${row_index}", ui.Box { w: .Fill, h: .Hug }, { mut v =>
+            v.scope(
+                scope_key,
+                { move m => ConversationMsg.Zap { msg: move m } },
+                { mut child =>
+                    wf.app.zaps_render.render_zap_message(
+                        mut child,
+                        inner_key,
+                        message.clone(),
+                        zc.clone(),
+                        { path => store.media_exists(path.clone()) },
+                        images.clone(),
+                    )
+                },
+            )
+        })
+        return
+    }
     let starts_day = starts_a_day(messages.clone(), index, state.tz_offset_min)
     if starts_day {
         let label = message_day_label(
@@ -5792,7 +6144,7 @@ pub fn draw_album_row(
         let message = messages[idx].clone()
         match message.content.clone() {
             Option.Some(.Image(image)) => {
-                let path = wf.app.album.album_cell_image_path_fs(image.clone())
+                let path = wf.app.album.album_cell_image_path(image.clone(), { path => store.media_exists(path.clone()) })
                 cells.push(wf.app.album.AlbumCellSpec {
                     message_id: message.id.clone()
                     image_path: path
@@ -5958,55 +6310,57 @@ pub fn draw_messages(
                     continue
                 }
                 let first_index = indices[0]
-                let starts_day = starts_a_day(messages.clone(), first_index, state.tz_offset_min)
-                if starts_day {
-                    let first = messages[first_index].clone()
-                    let label = message_day_label(
-                        first.timestamp_ms,
-                        state.now_ms,
-                        state.tz_offset_min,
-                        catalog,
-                    )
-                    if !label.is_empty() {
-                        draw_day_separator(mut v, "day-${di}", label, pal, scale)
-                    }
+                let first = messages[first_index].clone()
+                let mut_checked = false
+                match state.message_selection.clone() {
+                    Option.Some(sel) => {
+                        if sel.chat_id == chat.id && indices.len() > 0u64 {
+                            mut_checked = true
+                            for k in 0..indices.len() {
+                                let idx = indices[k]
+                                if idx >= messages.len() {
+                                    continue
+                                }
+                                if !MessageSelection.contains(sel.clone(), messages[idx].id.clone()) {
+                                    mut_checked = false
+                                }
+                            }
+                        }
+                    },
+                    Option.None => (),
                 }
-                let starts_cluster = starts_cluster(
+                let zc = zap_bubble_ctx(
+                    state.clone(),
+                    chat.clone(),
+                    first.clone(),
                     messages.clone(),
                     first_index,
-                    state.tz_offset_min,
+                    mut_checked,
+                    pal,
+                    scale,
+                    bubble_width,
+                    catalog.clone(),
                 )
-                let gap = cluster_extra_gap(first_index, starts_cluster, starts_day, scale)
+                let images = state.album_images.clone()
                 v.col("zap-pile-${di}", ui.Box {
                     w: .Fill
                     h: .Hug
-                    gap: 2.0 * scale
-                    pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 }
                 }, { mut v =>
-                    for k in 0..indices.len() {
-                        let idx = indices[k]
-                        if idx >= messages.len() {
-                            continue
-                        }
-                        let ctx = message_bubble_ctx(
-                            state.clone(),
-                            store,
-                            chat.clone(),
-                            messages[idx].clone(),
-                            messages.clone(),
-                            idx,
-                            pal,
-                            scale,
-                            bubble_width,
-                            catalog,
-                        )
-                        wf.app.message_view.bubble(
-                            mut v,
-                            "zap-${di}-${k}",
-                            messages[idx].clone(),
-                            ctx,
-                        )
-                    }
+                    v.scope(
+                        "zap-pile-scope-${di}",
+                        { move m => ConversationMsg.Zap { msg: move m } },
+                        { mut child =>
+                            wf.app.zaps_render.render_zap_pile(
+                                mut child,
+                                "zap-${di}",
+                                messages.clone(),
+                                indices.clone(),
+                                zc.clone(),
+                                { path => store.media_exists(path.clone()) },
+                                images.clone(),
+                            )
+                        },
+                    )
                 })
             }
         }
@@ -6349,11 +6703,21 @@ pub fn draw_search_result_row(
                 style: row_st
             }, { mut v =>
                 v.on_click(ConversationMsg.SearchHighlighted { result_index: ri })
+                let contact_image = match state.avatars.lookup_str(contact.contact_jid.clone()) {
+                    Option.Some(id) => id,
+                    Option.None => match state.avatars.lookup_str(contact.phone_number.clone()) {
+                        Option.Some(id) => id,
+                        Option.None => match state.avatars.lookup_str(contact.chat_id.clone()) {
+                            Option.Some(id) => id,
+                            Option.None => ui.ImageId.none(),
+                        }
+                    }
+                }
                 wf.app.helpers.avatar_element(
                     mut v,
                     "av",
                     contact.display_name.clone(),
-                    ui.ImageId.none(),
+                    contact_image,
                     SEARCH_AVATAR_SIZE * scale,
                     pal,
                 )
@@ -6412,11 +6776,18 @@ pub fn draw_search_result_row(
                 style: row_st
             }, { mut v =>
                 v.on_click(ConversationMsg.SearchHighlighted { result_index: ri })
+                let chat_image = match state.avatars.lookup_str(chat.id.clone()) {
+                    Option.Some(id) => id,
+                    Option.None => match state.avatars.lookup_str(chat.phone_number.clone()) {
+                        Option.Some(id) => id,
+                        Option.None => ui.ImageId.none(),
+                    }
+                }
                 wf.app.helpers.avatar_element_of(
                     mut v,
                     "av",
                     chat.title.clone(),
-                    ui.ImageId.none(),
+                    chat_image,
                     SEARCH_AVATAR_SIZE * scale,
                     group,
                     pal,
@@ -6503,11 +6874,15 @@ pub fn draw_search_result_row(
                 style: row_st
             }, { mut v =>
                 v.on_click(ConversationMsg.SearchHighlighted { result_index: ri })
+                let message_image = match state.avatars.lookup_str(message.chat_id.clone()) {
+                    Option.Some(id) => id,
+                    Option.None => ui.ImageId.none(),
+                }
                 wf.app.helpers.avatar_element_of(
                     mut v,
                     "av",
                     message.chat_title.clone(),
-                    ui.ImageId.none(),
+                    message_image,
                     SEARCH_AVATAR_SIZE * scale,
                     group,
                     pal,

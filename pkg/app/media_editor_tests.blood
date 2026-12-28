@@ -255,15 +255,11 @@ test "scales, steps, inverse rotation and carried crop match media_crop" {
     assert wf.app.media_editor.inverse_rotation(wf.core.media_crop.Rotation.Deg270) == wf.core.media_crop.Rotation.Deg90
 
     let carried_opt = wf.app.media_editor.carried_crop(rc(1.0, 0.0, 2.0, 1.0), ps(4.0, 2.0), 90u32)
-    match carried_opt {
-        .Some(carried) => {
+    let .Some(carried) = carried_opt else { assert false; return }
             assert approx(carried.x, 1.0)
             assert approx(carried.y, 1.0)
             assert approx(carried.width, 1.0)
             assert approx(carried.height, 2.0)
-        }
-        .None => assert false,
-    }
     let bad = wf.app.media_editor.carried_crop(rc(1.0, 0.0, 2.0, 1.0), ps(-4.0, 2.0), 90u32)
     assert bad is .None
 }
@@ -900,13 +896,9 @@ test "MediaEditor drags: pen, blur and crop handles with gesture capture" {
         assert wf.app.media_editor.MediaEditor.window_per_picture(editor) == (1.0, 1.0)
         assert approx(wf.app.media_editor.MediaEditor.min_edge(editor), 24.0)
         assert approx(wf.app.media_editor.MediaEditor.handle_radius(editor), 10.0)
-        match wf.app.media_editor.MediaEditor.picture_point(editor, 30.0, 20.0) {
-            .Some(point) => {
+        let .Some(point) = wf.app.media_editor.MediaEditor.picture_point(editor, 30.0, 20.0) else { assert false; return }
                 assert approx(point.0, 30.0)
                 assert approx(point.1, 20.0)
-            }
-            .None => assert false,
-        }
         let scales = wf.app.media_editor.MediaEditor.drawn_size(editor)
         assert approx(scales.width, 250.0) && approx(scales.height, 125.0)
         assert approx(wf.app.media_editor.MediaEditor.overlay_scale_for(editor, editor.items[0u64]), 1.0)
@@ -916,13 +908,9 @@ test "MediaEditor drags: pen, blur and crop handles with gesture capture" {
         let wp = wf.app.media_editor.MediaEditor.window_per_picture(editor)
         assert approx(wp.0, 0.5) && approx(wp.1, 1.0)
         let mapped = wf.app.media_editor.MediaEditor.picture_point(editor, 35.0, 25.0)
-        match mapped {
-            .Some(point) => {
+        let .Some(point) = mapped else { assert false; return }
                 assert approx(point.0, 50.0)
                 assert approx(point.1, 20.0)
-            }
-            .None => assert false,
-        }
         assert approx(wf.app.media_editor.MediaEditor.overlay_scale_for(editor, editor.items[0u64]), 0.5)
 
         // Volver a 1:1 para los gestos.
@@ -1007,10 +995,8 @@ test "MediaEditor drags: pen, blur and crop handles with gesture capture" {
         wf.app.media_editor.MediaEditor.toggle_tool(mut editor, wf.app.media_editor.EditorTool.Crop)
         editor.items[0u64].crop = Option<wf.core.media_crop.CropRect>.None
         wf.app.media_editor.MediaEditor.begin_drag(mut editor, 2.0, 2.0)
-        match editor.drag {
-            .Some(drag) => assert drag.mode == wf.app.media_editor.DragMode.NorthWest,
-            .None => assert false,
-        }
+        let .Some(drag) = editor.drag else { assert false; return }
+        assert drag.mode == wf.app.media_editor.DragMode.NorthWest
         wf.app.media_editor.MediaEditor.move_drag(mut editor, 20.0, 20.0)
         let crop1 = match editor.items[0u64].crop {
             .Some(value) => value,
@@ -1054,10 +1040,8 @@ test "MediaEditor drags: pen, blur and crop handles with gesture capture" {
         editor.items[0u64].crop = Option.Some(rc(10.0, 10.0, 60.0, 30.0))
         editor.active_tool = wf.app.media_editor.EditorTool.None
         wf.app.media_editor.MediaEditor.begin_drag(mut editor, 40.0, 25.0)
-        match editor.drag {
-            .Some(drag) => assert drag.mode == wf.app.media_editor.DragMode.Move,
-            .None => assert false,
-        }
+        let .Some(drag) = editor.drag else { assert false; return }
+        assert drag.mode == wf.app.media_editor.DragMode.Move
         wf.app.media_editor.MediaEditor.move_drag(mut editor, 50.0, 30.0)
         let moved = match editor.items[0u64].crop {
             .Some(value) => value,
@@ -1070,10 +1054,8 @@ test "MediaEditor drags: pen, blur and crop handles with gesture capture" {
         // Agarrar el tirador East y estirar.
         editor.items[0u64].crop = Option.Some(rc(10.0, 10.0, 40.0, 20.0))
         wf.app.media_editor.MediaEditor.begin_drag(mut editor, 50.0, 20.0)
-        match editor.drag {
-            .Some(drag) => assert drag.mode == wf.app.media_editor.DragMode.East,
-            .None => assert false,
-        }
+        let .Some(drag) = editor.drag else { assert false; return }
+        assert drag.mode == wf.app.media_editor.DragMode.East
         wf.app.media_editor.MediaEditor.move_drag(mut editor, 70.0, 20.0)
         let stretched = match editor.items[0u64].crop {
             .Some(value) => value,

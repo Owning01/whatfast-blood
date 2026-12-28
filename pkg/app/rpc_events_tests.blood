@@ -210,16 +210,6 @@ priv fn has_effect(effects: Vec<wf.app.rpc_events.RpcEffect>, tag: str) -> bool 
     false
 }
 
-priv fn effect_count(effects: Vec<wf.app.rpc_events.RpcEffect>, tag: str) -> u64 {
-    let count: u64 = 0u64
-    for i in 0..effects.len() {
-        if effect_tag(effects[i].clone()) == tag {
-            count = count + 1u64
-        }
-    }
-    count
-}
-
 priv fn has_pending_tag(state: wf.app.navigation.NavigationState, name: str) -> bool {
     for i in 0..state.pending.len() {
         if pending_tag(state.pending[i].clone()) == name {
@@ -632,10 +622,8 @@ test "rpc_events: typing indicators add, fallback to name, clear on message and 
     }
     assert map2.keys().len() == 2u64
     assert map2.lookup_str("Beto").is_some()
-    match map2.lookup_str("Beto") {
-        .Some(value) => assert value.recording,
-        .None => assert false
-    }
+    let .Some(value) = map2.lookup_str("Beto") else { assert false; return }
+    assert value.recording
 
     let _ = wf.app.rpc_events.handle_event(mut state, ev(3u64, .MessageUpserted(wf.protocol.MessageUpserted {
         message: Option.Some(wf.protocol.Message {
@@ -720,10 +708,8 @@ test "rpc_events: message upsert notifies, sounds, stores and marks read" {
     assert has_effect(effects, "PlaySound")
     assert has_request(effects, "MarkRead")
     assert open.store.chat_by_id("c1").is_some()
-    match open.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.unread_count == 0u32,
-        .None => assert false
-    }
+    let .Some(chat) = open.store.chat_by_id("c1") else { assert false; return }
+    assert chat.unread_count == 0u32
     assert open.nav.last_mark_read_id == Option<str>.Some("m9")
     assert open.nav.scroll_to_bottom_generation == Option<u64>.Some(open.nav.message_generation)
 
@@ -794,13 +780,9 @@ test "rpc_events: pending chat sync is set by ChatUpserted and cleared by a newe
     let _ = wf.app.rpc_events.handle_event(mut state, ev(1u64, .ChatUpserted(wf.protocol.ChatUpserted {
         chat: Option.Some(direct_chat("c1", "Ana", NOW + 5000i64, 1u32))
     })), false)
-    match state.pending_chat_sync.clone() {
-        .Some(pending) => {
+    let .Some(pending) = state.pending_chat_sync.clone() else { assert false; return }
             assert pending.chat_id == "c1"
             assert pending.timestamp_ms == NOW + 5000i64
-        },
-        .None => assert false
-    }
     assert state.nav.pending_chat_sync_ts == Option<i64>.Some(NOW + 5000i64)
 
     let _ = wf.app.rpc_events.handle_event(mut state, ev(2u64, .MessageUpserted(wf.protocol.MessageUpserted {
@@ -917,15 +899,11 @@ test "rpc_events: chat merged remaps chats, recent list, switcher, drafts and re
     assert state.nav.recent_chat_ids.len() == 2u64
     assert state.nav.recent_chat_ids[0u64] == "new"
     assert state.nav.recent_chat_ids[1u64] == "other"
-    match state.nav.chat_switcher.clone() {
-        .Some(switcher) => {
+    let .Some(switcher) = state.nav.chat_switcher.clone() else { assert false; return }
             assert switcher.chat_ids.len() == 2u64
             assert switcher.chat_ids[0u64] == "new"
             assert switcher.chat_ids[1u64] == "x"
             assert switcher.highlighted == 1u64
-        },
-        .None => assert false
-    }
     assert state.composer.chat_drafts.lookup_str("old").is_none()
     assert state.composer.chat_drafts.lookup_str("new").is_some()
     assert state.nav.chat_drafts.lookup_str("new").is_some()
@@ -956,13 +934,9 @@ test "rpc_events: receipt, reactions and reaction repair events" {
         status: .Read
         timestamp_ms: NOW + 100i64
     })), false)
-    match state.store.message_by_id("c1", "m1") {
-        .Some(message) => {
+    let .Some(message) = state.store.message_by_id("c1", "m1") else { assert false; return }
             assert message.status is .Read
             assert state.composer.store.message_by_id("c1", "m1").is_some()
-        },
-        .None => assert false
-    }
 
     let reaction = wf.protocol.Reaction {
         chat_id: "c1"
@@ -976,18 +950,14 @@ test "rpc_events: receipt, reactions and reaction repair events" {
         reaction: Option<wf.protocol.Reaction>.Some(reaction.clone())
         removed: false
     })), false)
-    match state.store.message_by_id("c1", "m1") {
-        .Some(message) => assert message.reactions.len() == 1u64,
-        .None => assert false
-    }
+    let .Some(message) = state.store.message_by_id("c1", "m1") else { assert false; return }
+    assert message.reactions.len() == 1u64
     let _ = wf.app.rpc_events.handle_event(mut state, ev(3u64, .ReactionUpdated(wf.protocol.ReactionUpdated {
         reaction: Option<wf.protocol.Reaction>.Some(reaction.clone())
         removed: true
     })), false)
-    match state.store.message_by_id("c1", "m1") {
-        .Some(message) => assert message.reactions.len() == 0u64,
-        .None => assert false
-    }
+    let .Some(message) = state.store.message_by_id("c1", "m1") else { assert false; return }
+    assert message.reactions.len() == 0u64
 
     let repaired = wf.app.rpc_events.handle_event(mut state, ev(4u64, .RecentReactionsRepaired(wf.protocol.RecentReactionsRepaired {
         chat_id: "c1"
@@ -1044,20 +1014,16 @@ test "rpc_events: stickers, pin refresh, problem and sync/history domain events"
             chats_processed: 3u64
         })
     })), false)
-    match state.sync_status.clone() {
-        .Some(status) => assert status.revision == 5u64,
-        .None => assert false
-    }
+    let .Some(status) = state.sync_status.clone() else { assert false; return }
+    assert status.revision == 5u64
     let _ = wf.app.rpc_events.handle_event(mut state, ev(7u64, .SyncStatusChanged(wf.protocol.SyncStatusChanged {
         status: Option<wf.protocol.SyncStatus>.Some(wf.protocol.SyncStatus {
             phase: .InitialHistory
             revision: 4u64
         })
     })), false)
-    match state.sync_status.clone() {
-        .Some(status) => assert status.revision == 5u64,
-        .None => assert false
-    }
+    let .Some(status) = state.sync_status.clone() else { assert false; return }
+    assert status.revision == 5u64
 
     let _ = wf.app.rpc_events.handle_event(mut state, ev(8u64, .HistoryCoverageChanged(wf.protocol.HistoryCoverageChanged {
         coverage: Option<wf.protocol.HistoryCoverage>.Some(wf.protocol.HistoryCoverage {
@@ -1066,20 +1032,16 @@ test "rpc_events: stickers, pin refresh, problem and sync/history domain events"
             local_message_count: 10u64
         })
     })), false)
-    match state.history_coverage.lookup_str("c1") {
-        .Some(coverage) => assert coverage.revision == 2u64,
-        .None => assert false
-    }
+    let .Some(coverage) = state.history_coverage.lookup_str("c1") else { assert false; return }
+    assert coverage.revision == 2u64
     let _ = wf.app.rpc_events.handle_event(mut state, ev(9u64, .HistoryCoverageChanged(wf.protocol.HistoryCoverageChanged {
         coverage: Option<wf.protocol.HistoryCoverage>.Some(wf.protocol.HistoryCoverage {
             chat_id: "c1"
             revision: 1u64
         })
     })), false)
-    match state.history_coverage.lookup_str("c1") {
-        .Some(coverage) => assert coverage.revision == 2u64,
-        .None => assert false
-    }
+    let .Some(coverage) = state.history_coverage.lookup_str("c1") else { assert false; return }
+    assert coverage.revision == 2u64
 }
 
 test "rpc_events: connection changed drains outbox, asks auth, repairs reactions and marks read" {
@@ -1187,15 +1149,11 @@ test "rpc_events: calls offer, active gating, audio decode, video keyframes and 
     }
     assert title_ok
     assert body_ok
-    match state.call.clone() {
-        .Some(call) => {
+    let .Some(call) = state.call.clone() else { assert false; return }
             assert call.call_id == "call1"
             assert call.phase == "incoming"
             assert call.incoming
             assert call.video
-        },
-        .None => assert false
-    }
 
     let second = wf.app.rpc_events.handle_event(mut state, ev(2u64, .CallOffer(wf.protocol.CallOffer {
         call_id: "call2"
@@ -1203,10 +1161,8 @@ test "rpc_events: calls offer, active gating, audio decode, video keyframes and 
         video: false
     })), false)
     assert second.len() == 0u64
-    match state.call.clone() {
-        .Some(call) => assert call.call_id == "call1",
-        .None => assert false
-    }
+    let .Some(call) = state.call.clone() else { assert false; return }
+    assert call.call_id == "call1"
 
     let no_audio = wf.app.rpc_events.handle_event(mut state, ev(3u64, .CallAudioOut(wf.protocol.CallAudio {
         call_id: "call1"
@@ -1226,10 +1182,8 @@ test "rpc_events: calls offer, active gating, audio decode, video keyframes and 
     assert state.call_audio_id == Option<str>.Some("call1")
     assert state.call_video_id == Option<str>.Some("call1")
     assert !state.call_video_decoder_open
-    match state.call.clone() {
-        .Some(call) => assert call.phase == "active",
-        .None => assert false
-    }
+    let .Some(call) = state.call.clone() else { assert false; return }
+    assert call.phase == "active"
 
     let repeated = wf.app.rpc_events.handle_event(mut state, ev(5u64, .CallUpdate(wf.protocol.CallUpdate {
         call_id: "call1"
@@ -1446,20 +1400,14 @@ test "rpc_events: send failures restore drafts and return images and files" {
     assert effects.len() == 0u64
     assert text_state.composer.text == "hola"
     assert text_state.composer.replying_to_message_id == Option<str>.Some("r1")
-    match text_state.composer.chat_drafts.lookup_str("c1") {
-        .Some(draft) => {
+    let .Some(draft) = text_state.composer.chat_drafts.lookup_str("c1") else { assert false; return }
             assert draft.text == "hola"
             assert draft.reply_to_message_id == Option<str>.Some("r1")
             assert draft.mentions.len() == 1u64
             assert draft.mentions[0u64].display_name == "Ana"
             assert draft.mentions[0u64].jid == "111@s.whatsapp.net"
-        },
-        .None => assert false
-    }
-    match text_state.nav.chat_drafts.lookup_str("c1") {
-        .Some(draft) => assert draft.text == "hola",
-        .None => assert false
-    }
+    let .Some(draft) = text_state.nav.chat_drafts.lookup_str("c1") else { assert false; return }
+    assert draft.text == "hola"
     assert text_state.nav.toast_error == Option<str>.Some(text_state.catalog.t(wf.app.rpc_events.TEXT_SOMETHING_WRONG))
 
     let image_state = fresh()
@@ -1484,10 +1432,8 @@ test "rpc_events: send failures restore drafts and return images and files" {
         }
     }
     assert image_state.composer.text == "foto"
-    match image_state.composer.chat_drafts.lookup_str("c1") {
-        .Some(draft) => assert draft.text == "foto",
-        .None => assert false
-    }
+    let .Some(draft) = image_state.composer.chat_drafts.lookup_str("c1") else { assert false; return }
+    assert draft.text == "foto"
 
     let file_state = fresh()
     file_state.store.upsert_chat(direct_chat("c1", "Ana", NOW, 0u32))
@@ -1513,10 +1459,8 @@ test "rpc_events: send failures restore drafts and return images and files" {
             _ => ()
         }
     }
-    match file_state.composer.chat_drafts.lookup_str("c1") {
-        .Some(draft) => assert draft.text == "nota",
-        .None => assert false
-    }
+    let .Some(draft) = file_state.composer.chat_drafts.lookup_str("c1") else { assert false; return }
+    assert draft.text == "nota"
 
     let sticker = fresh()
     let _ = wf.app.rpc_events.handle_response(
@@ -1546,13 +1490,9 @@ test "rpc_events: send failures restore drafts and return images and files" {
         err_res("err", "no", true),
         false,
     )
-    match zap.zap_composer.clone() {
-        .Some(composer) => {
+    let .Some(composer) = zap.zap_composer.clone() else { assert false; return }
             assert !composer.pending
             assert composer.error == Option<str>.Some(zap.catalog.t(wf.app.rpc_events.TEXT_ZAP_SEND_FAILED))
-        },
-        .None => assert false
-    }
 }
 
 test "rpc_events: error routing for quick ask, automations, link preview, chat info, mention and avatars" {
@@ -1629,13 +1569,9 @@ test "rpc_events: error routing for quick ask, automations, link preview, chat i
         false,
     )
     assert effects.len() == 0u64
-    match info.nav.chat_info.clone() {
-        .Some(state) => {
+    let .Some(state) = info.nav.chat_info.clone() else { assert false; return }
             assert !state.loading
             assert state.error == Option<str>.Some(info.catalog.t(wf.app.rpc_events.TEXT_CHAT_INFO_FAILED))
-        },
-        .None => assert false
-    }
 
     let mention = fresh()
     let _ = mention.nav.mention_directory_pending.insert("c1")
@@ -1843,10 +1779,8 @@ test "rpc_events: media errors, attachment failure and read rollback" {
         err_res("x", "bad", false),
         false,
     )
-    match unread.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.unread_count == 4u32,
-        .None => assert false
-    }
+    let .Some(chat) = unread.store.chat_by_id("c1") else { assert false; return }
+    assert chat.unread_count == 4u32
     assert unread.nav.last_mark_read_id.is_none()
 
     let retry_read = fresh()
@@ -1861,10 +1795,8 @@ test "rpc_events: media errors, attachment failure and read rollback" {
     )
     assert retry_read.nav.last_mark_read_id.is_none()
     assert retry_read.nav.mark_read_retry_at == Option<i64>.Some(NOW + wf.app.rpc_events.MARK_READ_RETRY_MS)
-    match retry_read.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.unread_count == 0u32,
-        .None => assert false
-    }
+    let .Some(chat) = retry_read.store.chat_by_id("c1") else { assert false; return }
+    assert chat.unread_count == 0u32
 }
 
 test "rpc_events: optimistic chat changes roll back and message delete restores" {
@@ -1876,10 +1808,8 @@ test "rpc_events: optimistic chat changes roll back and message delete restores"
         err_res("x", "bad", false),
         false,
     )
-    match pin.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.pinned,
-        .None => assert false
-    }
+    let .Some(chat) = pin.store.chat_by_id("c1") else { assert false; return }
+    assert chat.pinned
     assert pin.nav.toast_error == Option<str>.Some(pin.catalog.t(wf.app.rpc_events.TEXT_PIN_FAILED))
 
     let archive = fresh()
@@ -1890,10 +1820,8 @@ test "rpc_events: optimistic chat changes roll back and message delete restores"
         err_res("x", "bad", false),
         false,
     )
-    match archive.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.archived,
-        .None => assert false
-    }
+    let .Some(chat) = archive.store.chat_by_id("c1") else { assert false; return }
+    assert chat.archived
     assert archive.nav.toast_error == Option<str>.Some(archive.catalog.t(wf.app.rpc_events.TEXT_ARCHIVE_FAILED))
 
     let mute = fresh()
@@ -1908,13 +1836,9 @@ test "rpc_events: optimistic chat changes roll back and message delete restores"
         err_res("x", "bad", false),
         false,
     )
-    match mute.store.chat_by_id("c1") {
-        .Some(chat) => {
+    let .Some(chat) = mute.store.chat_by_id("c1") else { assert false; return }
             assert chat.muted
             assert chat.mute_until_ms == 1234i64
-        },
-        .None => assert false
-    }
     assert mute.nav.toast_error == Option<str>.Some(mute.catalog.t(wf.app.rpc_events.TEXT_MUTE_FAILED))
 
     let block = fresh()
@@ -1925,10 +1849,8 @@ test "rpc_events: optimistic chat changes roll back and message delete restores"
         err_res("x", "bad", false),
         false,
     )
-    match block.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.blocked,
-        .None => assert false
-    }
+    let .Some(chat) = block.store.chat_by_id("c1") else { assert false; return }
+    assert chat.blocked
     assert block.nav.toast_error == Option<str>.Some(block.catalog.t(wf.app.rpc_events.TEXT_BLOCK_FAILED))
 
     let clear = fresh()
@@ -1990,20 +1912,12 @@ test "rpc_events: optimistic chat changes roll back and message delete restores"
         err_res("x", "bad", false),
         false,
     )
-    match edit.composer.chat_drafts.lookup_str("c1") {
-        .Some(draft) => {
+    let .Some(draft) = edit.composer.chat_drafts.lookup_str("c1") else { assert false; return }
             assert draft.text == "nuevo"
             assert draft.editing_message_id == Option<str>.Some("m1")
-        },
-        .None => assert false
-    }
-    match edit.nav.chat_drafts.lookup_str("c1") {
-        .Some(draft) => {
+    let .Some(draft) = edit.nav.chat_drafts.lookup_str("c1") else { assert false; return }
             assert draft.text == "nuevo"
             assert draft.editing_message_id == Option<str>.Some("m1")
-        },
-        .None => assert false
-    }
     assert edit.nav.toast_error == Option<str>.Some(edit.catalog.t(wf.app.rpc_events.TEXT_EDIT_FAILED))
 }
 
@@ -2073,10 +1987,8 @@ test "rpc_events: older history, reconnect, flags, call failures, logout and fal
         err_res("x", "bad", false),
         false,
     )
-    match flags.nav.chat_info.clone() {
-        .Some(state) => assert !state.media_loading,
-        .None => assert false
-    }
+    let .Some(state) = flags.nav.chat_info.clone() else { assert false; return }
+    assert !state.media_loading
 
     let call = fresh()
     call.call = Option<wf.app.rpc_events.CallState>.Some(wf.app.rpc_events.CallState {
@@ -2297,10 +2209,8 @@ test "rpc_events: hello, auth, chats and avatars success routing" {
         })),
         false,
     )
-    match avatar_missing.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.avatar_path == "",
-        .None => assert false
-    }
+    let .Some(chat) = avatar_missing.store.chat_by_id("c1") else { assert false; return }
+    assert chat.avatar_path == ""
     assert avatar_missing.avatar_retries.lookup_str("c1").is_none()
     assert avatar_missing.avatar_attempted.contains_str("c1")
     assert has_effect(effects, "ScheduleAvatarRefresh")
@@ -2329,10 +2239,8 @@ test "rpc_events: hello, auth, chats and avatars success routing" {
     )
     assert effects.len() == 0u64
     assert !avatar_ok.avatar_attempted.contains_str("c1")
-    match avatar_ok.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.avatar_path == "new.png",
-        .None => assert false
-    }
+    let .Some(chat) = avatar_ok.store.chat_by_id("c1") else { assert false; return }
+    assert chat.avatar_path == "new.png"
 
     let participant = fresh()
     let _ = participant.avatar_retries.insert("participant:p1", 1u8)
@@ -2371,10 +2279,8 @@ test "rpc_events: hello, auth, chats and avatars success routing" {
         false,
     )
     assert effects.len() == 0u64
-    match mismatch_resp.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.avatar_path == "",
-        .None => assert false
-    }
+    let .Some(chat) = mismatch_resp.store.chat_by_id("c1") else { assert false; return }
+    assert chat.avatar_path == ""
 }
 // ---------------------------------------------------------------------------
 // Notificaciones y sonidos
@@ -3402,18 +3308,14 @@ test "rpc_events: sync status, history domain state, integrity and forgotten ava
         revision: 5u64
         chats_processed: 3u64
     })
-    match state.sync_status.clone() {
-        .Some(status) => assert status.revision == 5u64,
-        .None => assert false
-    }
+    let .Some(status) = state.sync_status.clone() else { assert false; return }
+    assert status.revision == 5u64
     assert !wf.app.rpc_events.apply_sync_status(mut state, wf.protocol.SyncStatus {
         phase: .InitialHistory
         revision: 4u64
     })
-    match state.sync_status.clone() {
-        .Some(status) => assert status.revision == 5u64,
-        .None => assert false
-    }
+    let .Some(status) = state.sync_status.clone() else { assert false; return }
+    assert status.revision == 5u64
     assert wf.app.rpc_events.apply_sync_status(mut state, wf.protocol.SyncStatus {
         phase: .Complete
         revision: 5u64
@@ -3440,36 +3342,24 @@ test "rpc_events: sync status, history domain state, integrity and forgotten ava
         revision: 3u64
         local_message_count: 12u64
     })
-    match state.history_coverage.lookup_str("c1") {
-        .Some(coverage) => {
+    let .Some(coverage) = state.history_coverage.lookup_str("c1") else { assert false; return }
             assert coverage.revision == 3u64
             assert coverage.local_message_count == 12u64
-        },
-        .None => assert false
-    }
     wf.app.rpc_events.set_history_overview(mut state, wf.protocol.HistoryOverview {
         local_message_count: 99u64
         chats_with_messages: 7u64
     })
-    match state.history_overview.clone() {
-        .Some(overview) => {
+    let .Some(overview) = state.history_overview.clone() else { assert false; return }
             assert overview.local_message_count == 99u64
             assert overview.chats_with_messages == 7u64
-        },
-        .None => assert false
-    }
     wf.app.rpc_events.set_integrity_status(mut state, wf.protocol.IntegrityStatus {
         database_ok: true
         detail: "ok"
         pending_inbound: 2u64
     })
-    match state.integrity_status.clone() {
-        .Some(status) => {
+    let .Some(status) = state.integrity_status.clone() else { assert false; return }
             assert status.database_ok
             assert status.pending_inbound == 2u64
-        },
-        .None => assert false
-    }
 
     let avatars = fresh()
     avatars.store.upsert_chat(wf.protocol.Chat {
@@ -3483,15 +3373,11 @@ test "rpc_events: sync status, history domain state, integrity and forgotten ava
     avatars.store.upsert_message(mut_message)
     let _ = avatars.avatar_attempted.insert("c1")
     wf.app.rpc_events.forget_avatars(mut avatars)
-    match avatars.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.avatar_path == "",
-        .None => assert false
-    }
+    let .Some(chat) = avatars.store.chat_by_id("c1") else { assert false; return }
+    assert chat.avatar_path == ""
     assert avatars.participant_avatars.keys().len() == 0u64
-    match avatars.store.message_by_id("c1", "m1") {
-        .Some(message) => assert message.sender_avatar_path == "",
-        .None => assert false
-    }
+    let .Some(message) = avatars.store.message_by_id("c1", "m1") else { assert false; return }
+    assert message.sender_avatar_path == ""
 
     let progress = fresh()
     wf.app.rpc_events.apply_sync_progress(mut progress, 2u64, 10u64, false)
@@ -3895,10 +3781,8 @@ test "rpc_events: image, sound, reaction and repair success responses" {
         false,
     )
     assert reaction.composer.latest_reaction_intents.lookup_str(reaction_key.clone()).is_none()
-    match reaction.store.message_by_id("c1", "m1") {
-        .Some(message) => assert message.reactions.len() == 1u64,
-        .None => assert false
-    }
+    let .Some(message) = reaction.store.message_by_id("c1", "m1") else { assert false; return }
+    assert message.reactions.len() == 1u64
     let _ = reaction.composer.latest_reaction_intents.insert(reaction_key.clone(), "client2")
     let _ = wf.app.rpc_events.handle_response(
         mut reaction,
@@ -3922,10 +3806,8 @@ test "rpc_events: image, sound, reaction and repair success responses" {
         })),
         false,
     )
-    match reaction.store.message_by_id("c1", "m1") {
-        .Some(message) => assert message.reactions.len() == 0u64,
-        .None => assert false
-    }
+    let .Some(message) = reaction.store.message_by_id("c1", "m1") else { assert false; return }
+    assert message.reactions.len() == 0u64
     assert reaction.nav.pending.len() == 0u64
 
     // RepairRecentReactions success schedules the 601 s retry.
@@ -4218,10 +4100,8 @@ test "rpc_events: vote poll, shutdown, agent ask and automations responses" {
     assert ask.composer.quick_ask.pending.is_none()
     assert ask.composer.text == "respuesta"
     assert ask.composer.drafts_dirty
-    match ask.nav.chat_drafts.lookup_str("c1") {
-        .Some(draft) => assert draft.text == "respuesta",
-        .None => assert false
-    }
+    let .Some(draft) = ask.nav.chat_drafts.lookup_str("c1") else { assert false; return }
+    assert draft.text == "respuesta"
     let ask_none = fresh()
     let _ = wf.app.rpc_events.handle_response(
         mut ask_none,
@@ -4340,10 +4220,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         })),
         false,
     )
-    match sync.sync_status.clone() {
-        .Some(status) => assert status.revision == 3u64,
-        .None => assert false
-    }
+    let .Some(status) = sync.sync_status.clone() else { assert false; return }
+    assert status.revision == 3u64
     let sync_none = sync.clone()
     let _ = wf.app.rpc_events.handle_response(
         mut sync_none,
@@ -4351,10 +4229,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         ok_res(wf.protocol.RpcResponse_Result.SyncStatus(wf.protocol.SyncStatusResponse {})),
         false,
     )
-    match sync_none.sync_status.clone() {
-        .Some(status) => assert status.revision == 3u64,
-        .None => assert false
-    }
+    let .Some(status) = sync_none.sync_status.clone() else { assert false; return }
+    assert status.revision == 3u64
     let _ = wf.app.rpc_events.handle_response(
         mut sync,
         wf.app.rpc.PendingRequest.SyncStatus,
@@ -4379,10 +4255,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         })),
         false,
     )
-    match older.history_coverage.lookup_str("c1") {
-        .Some(coverage) => assert coverage.revision == 2u64,
-        .None => assert false
-    }
+    let .Some(coverage) = older.history_coverage.lookup_str("c1") else { assert false; return }
+    assert coverage.revision == 2u64
     let _ = wf.app.rpc_events.handle_response(
         mut older,
         wf.app.rpc.PendingRequest.HistoryCoverage { chat_id: "c1" },
@@ -4394,10 +4268,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         })),
         false,
     )
-    match older.history_coverage.lookup_str("c1") {
-        .Some(coverage) => assert coverage.revision == 4u64,
-        .None => assert false
-    }
+    let .Some(coverage) = older.history_coverage.lookup_str("c1") else { assert false; return }
+    assert coverage.revision == 4u64
     let _ = wf.app.rpc_events.handle_response(
         mut older,
         wf.app.rpc.PendingRequest.HistoryOverview,
@@ -4409,10 +4281,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         })),
         false,
     )
-    match older.history_overview.clone() {
-        .Some(overview) => assert overview.local_message_count == 9u64,
-        .None => assert false
-    }
+    let .Some(overview) = older.history_overview.clone() else { assert false; return }
+    assert overview.local_message_count == 9u64
 
     let integrity = fresh()
     integrity.integrity_checking = true
@@ -4428,10 +4298,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         false,
     )
     assert !integrity.integrity_checking
-    match integrity.integrity_status.clone() {
-        .Some(status) => assert status.database_ok,
-        .None => assert false
-    }
+    let .Some(status) = integrity.integrity_status.clone() else { assert false; return }
+    assert status.database_ok
 
     let repair = fresh()
     repair.integrity_checking = true
@@ -4446,10 +4314,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         false,
     )
     assert !repair.integrity_checking
-    match repair.integrity_status.clone() {
-        .Some(status) => assert status.detail == "fixed",
-        .None => assert false
-    }
+    let .Some(status) = repair.integrity_status.clone() else { assert false; return }
+    assert status.detail == "fixed"
     assert has_request(effects, "Chats")
     assert has_request(effects, "OpenMessageWindow")
 
@@ -4463,10 +4329,8 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         })),
         false,
     )
-    match storage.storage_usage.clone() {
-        .Some(usage) => assert usage.total_bytes == 123u64,
-        .None => assert false
-    }
+    let .Some(usage) = storage.storage_usage.clone() else { assert false; return }
+    assert usage.total_bytes == 123u64
 
     let clear = fresh()
     clear.store.upsert_chat(wf.protocol.Chat {
@@ -4491,14 +4355,10 @@ test "rpc_events: sync, history, integrity, cache, reconnect and logout success 
         false,
     )
     assert !clear.storage_clearing
-    match clear.storage_usage.clone() {
-        .Some(usage) => assert usage.total_bytes == 0u64,
-        .None => assert false
-    }
-    match clear.store.chat_by_id("c1") {
-        .Some(chat) => assert chat.avatar_path == "",
-        .None => assert false
-    }
+    let .Some(usage) = clear.storage_usage.clone() else { assert false; return }
+    assert usage.total_bytes == 0u64
+    let .Some(chat) = clear.store.chat_by_id("c1") else { assert false; return }
+    assert chat.avatar_path == ""
     assert clear.participant_avatars.keys().len() == 0u64
     assert !clear.avatar_attempted.contains_str("c1")
     assert !clear.participant_avatar_attempted.contains_str("p1")
@@ -4776,14 +4636,10 @@ test "rpc_events: call place, call accept, create group, statuses, clear and del
         ok_res(wf.protocol.RpcResponse_Result.CallPlace(wf.protocol.CallPlaceResponse { call_id: "call1" })),
         false,
     )
-    match placing.call.clone() {
-        .Some(call) => {
+    let .Some(call) = placing.call.clone() else { assert false; return }
             assert call.call_id == "call1"
             assert call.phase == "dialing"
             assert call.video
-        },
-        .None => assert false
-    }
     let orphan = fresh()
     let effects = wf.app.rpc_events.handle_response(
         mut orphan,
@@ -4815,10 +4671,8 @@ test "rpc_events: call place, call accept, create group, statuses, clear and del
         ok_res(wf.protocol.RpcResponse_Result.CallAccept(wf.protocol.CallAcceptResponse {})),
         false,
     )
-    match accept.call.clone() {
-        .Some(call) => assert call.phase == "connecting",
-        .None => assert false
-    }
+    let .Some(call) = accept.call.clone() else { assert false; return }
+    assert call.phase == "connecting"
     let no_call = fresh()
     let effects = wf.app.rpc_events.handle_response(
         mut no_call,
@@ -4860,10 +4714,8 @@ test "rpc_events: call place, call accept, create group, statuses, clear and del
         ok_res(wf.protocol.RpcResponse_Result.CreateGroup(wf.protocol.CreateGroupResponse {})),
         false,
     )
-    match group_fail.overlays.create_group.clone() {
-        .Some(state) => assert !state.pending,
-        .None => assert false
-    }
+    let .Some(state) = group_fail.overlays.create_group.clone() else { assert false; return }
+    assert !state.pending
     assert group_fail.nav.toast_error == Option<str>.Some(group_fail.catalog.t(wf.app.rpc_events.TEXT_GROUP_CREATE_FAILED))
     assert effects.len() == 0u64
 

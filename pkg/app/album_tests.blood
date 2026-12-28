@@ -5,22 +5,6 @@ namespace wf.app.album_tests
 // album y Zaps), reacciones sumadas, rejilla y medida, mensajes del album y
 // smoke render de la burbuja y sus celdas en ui.View.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    std.f32.abs(a - b) < 0.001
-}
-
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
-priv fn pal_dark() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-dark")
-}
-
-priv fn pal_light() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-light")
-}
-
 priv fn photo_msg(
     id: str,
     sender: str,
@@ -175,8 +159,8 @@ test "album: constants and colors match the oracle" {
     assert wf.app.album.album_own_reaction_color(true) == ui.Color.srgb(0x16u8, 0x4eu8, 0x3du8, 1.0)
     assert wf.app.album.album_own_reaction_color(false) == ui.Color.srgb(0xd9u8, 0xfdu8, 0xd3u8, 1.0)
 
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
     assert wf.app.album.album_status_color(wf.app.helpers.StatusGlyph.Read, dark.clone())
         == wf.app.message_view.status_color(wf.app.helpers.StatusGlyph.Read, dark.clone(), dark.fg_muted)
     assert wf.app.album.album_status_color(wf.app.helpers.StatusGlyph.Failed, dark.clone()) == dark.danger
@@ -672,20 +656,14 @@ test "album: album ids, display index, Zap stacks and continue rules" {
     list.push(photo_msg("m2", sender, false, base + 3000i64, ""))
     list.push(text_msg("t3", base + 4_000_000i64, "separado"))
     let idx0 = wf.app.album.display_index_for_message(list.clone(), "m0", now, 0)
-    match idx0 {
-        .Some(v) => assert v == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = idx0 else { assert false; return }
+    assert v == 0u64
     let idx2 = wf.app.album.display_index_for_message(list.clone(), "m2", now, 0)
-    match idx2 {
-        .Some(v) => assert v == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = idx2 else { assert false; return }
+    assert v == 0u64
     let idx3 = wf.app.album.display_index_for_message(list.clone(), "t3", now, 0)
-    match idx3 {
-        .Some(v) => assert v == 1u64,
-        .None => assert false,
-    }
+    let .Some(v) = idx3 else { assert false; return }
+    assert v == 1u64
     let idx_none = wf.app.album.display_index_for_message(list, "nope", now, 0)
     assert idx_none is .None
 
@@ -710,10 +688,8 @@ test "album: album ids, display index, Zap stacks and continue rules" {
     assert zap_ids[0u64] == "z0"
     assert zap_ids[2u64] == "z2"
     let zap_idx = wf.app.album.display_index_for_message(zaps.clone(), "z2", now, 0)
-    match zap_idx {
-        .Some(v) => assert v == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = zap_idx else { assert false; return }
+    assert v == 0u64
 
     // Un solo Zap activo queda suelto.
     let lone_zap: Vec<wf.protocol.Message> = []
@@ -820,24 +796,20 @@ test "album: aggregated reactions keep first message id and from_me" {
     assert wf.app.album.album_group_incoming(false, true) == true
     assert wf.app.album.album_group_incoming(true, true) == false
     assert wf.app.album.album_group_incoming(false, false) == false
-    assert wf.app.album.album_download_label(4u64, cat())
-        == cat().t_args("Download all ({n})", [("n", "4")])
+    assert wf.app.album.album_download_label(4u64, wf.app.test_support.cat())
+        == wf.app.test_support.cat().t_args("Download all ({n})", [("n", "4")])
 }
 
 test "album: reply meta resolves target or falls back like the oracle" {
     let base = base_ts()
-    let c = cat()
+    let c = wf.app.test_support.cat()
 
     assert wf.app.album.album_reply_meta("", Option<wf.protocol.Message>.None, c.clone()) is .None
 
     let missing = wf.app.album.album_reply_meta("r1", Option<wf.protocol.Message>.None, c.clone())
-    match missing {
-        .Some(meta) => {
+    let .Some(meta) = missing else { assert false; return }
             assert meta.sender == c.t("Original message")
             assert meta.preview == c.t("Message unavailable")
-        },
-        .None => assert false,
-    }
 
     let own = photo_msg("r1", "me@s.whatsapp.net", true, base, "hola")
     let own_meta = wf.app.album.album_reply_meta(
@@ -845,13 +817,9 @@ test "album: reply meta resolves target or falls back like the oracle" {
         Option<wf.protocol.Message>.Some(own.clone()),
         c.clone(),
     )
-    match own_meta {
-        .Some(meta) => {
+    let .Some(meta) = own_meta else { assert false; return }
             assert meta.sender == c.t("You")
             assert meta.preview == wf.app.helpers.message_preview(own.clone(), c.clone())
-        },
-        .None => assert false,
-    }
 
     let named = photo_msg("r1", "ana@s.whatsapp.net", false, base, "hola")
     named.sender_name = "  Ana Pérez  ".clone()
@@ -860,13 +828,9 @@ test "album: reply meta resolves target or falls back like the oracle" {
         Option<wf.protocol.Message>.Some(named.clone()),
         c.clone(),
     )
-    match named_meta {
-        .Some(meta) => {
+    let .Some(meta) = named_meta else { assert false; return }
             assert meta.sender == "Ana Pérez"
             assert meta.preview == wf.app.helpers.message_preview(named.clone(), c.clone())
-        },
-        .None => assert false,
-    }
 
     let phone_only = photo_msg("r1", "ana@s.whatsapp.net", false, base, "hola")
     phone_only.sender_name = "".clone()
@@ -876,10 +840,8 @@ test "album: reply meta resolves target or falls back like the oracle" {
         Option<wf.protocol.Message>.Some(phone_only.clone()),
         c.clone(),
     )
-    match phone_meta {
-        .Some(meta) => assert meta.sender == wf.core.phone.format("+54 9 11 5555-1234"),
-        .None => assert false,
-    }
+    let .Some(meta) = phone_meta else { assert false; return }
+    assert meta.sender == wf.core.phone.format("+54 9 11 5555-1234")
 
     let jid_only = photo_msg("r1", "ana@s.whatsapp.net", false, base, "hola")
     jid_only.sender_name = "".clone()
@@ -888,10 +850,8 @@ test "album: reply meta resolves target or falls back like the oracle" {
         Option<wf.protocol.Message>.Some(jid_only.clone()),
         c.clone(),
     )
-    match jid_meta {
-        .Some(meta) => assert meta.sender == wf.core.phone.jid_user("ana@s.whatsapp.net"),
-        .None => assert false,
-    }
+    let .Some(meta) = jid_meta else { assert false; return }
+    assert meta.sender == wf.core.phone.jid_user("ana@s.whatsapp.net")
 
     let nobody = photo_msg("r1", "", false, base, "hola")
     nobody.sender_name = "".clone()
@@ -900,10 +860,8 @@ test "album: reply meta resolves target or falls back like the oracle" {
         Option<wf.protocol.Message>.Some(nobody),
         c.clone(),
     )
-    match nobody_meta {
-        .Some(meta) => assert meta.sender == c.t("Unknown contact"),
-        .None => assert false,
-    }
+    let .Some(meta) = nobody_meta else { assert false; return }
+    assert meta.sender == c.t("Unknown contact")
 }
 
 // ---------------------------------------------------------------------------
@@ -911,52 +869,46 @@ test "album: reply meta resolves target or falls back like the oracle" {
 // ---------------------------------------------------------------------------
 
 test "album: widths, grid height, padding, top gap and overlay label" {
-    assert approx(wf.app.album.album_width(400.0, 1.0), 336.0)
-    assert approx(wf.app.album.album_width(300.0, 1.0), 300.0)
-    assert approx(wf.app.album.album_width(400.0, 1.25), 400.0)
-    assert approx(wf.app.album.album_width(700.0, 1.25), 420.0)
-    assert approx(wf.app.album.album_width(0.0, 1.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.album.album_width(400.0, 1.0), 336.0)
+    assert wf.app.test_support.approx(wf.app.album.album_width(300.0, 1.0), 300.0)
+    assert wf.app.test_support.approx(wf.app.album.album_width(400.0, 1.25), 400.0)
+    assert wf.app.test_support.approx(wf.app.album.album_width(700.0, 1.25), 420.0)
+    assert wf.app.test_support.approx(wf.app.album.album_width(0.0, 1.0), 0.0)
 
-    assert approx(wf.app.album.album_caption_width(400.0, 1.0), 320.0)
-    assert approx(wf.app.album.album_caption_width(300.0, 1.0), 284.0)
-    assert approx(wf.app.album.album_caption_width(70.0, 1.0), 60.0)
-    assert approx(wf.app.album.album_caption_width(700.0, 1.25), 400.0)
-    assert approx(wf.app.album.album_caption_width(64.0, 1.0), 60.0)
+    assert wf.app.test_support.approx(wf.app.album.album_caption_width(400.0, 1.0), 320.0)
+    assert wf.app.test_support.approx(wf.app.album.album_caption_width(300.0, 1.0), 284.0)
+    assert wf.app.test_support.approx(wf.app.album.album_caption_width(70.0, 1.0), 60.0)
+    assert wf.app.test_support.approx(wf.app.album.album_caption_width(700.0, 1.25), 400.0)
+    assert wf.app.test_support.approx(wf.app.album.album_caption_width(64.0, 1.0), 60.0)
 
-    assert approx(wf.app.album.album_grid_height(3u64, 1.0), 311.0)
-    assert approx(wf.app.album.album_grid_height(4u64, 1.0), 315.0)
-    assert approx(wf.app.album.album_grid_height(5u64, 1.0), 315.0)
-    assert approx(wf.app.album.album_grid_height(3u64, 1.25), 388.75)
-    assert approx(wf.app.album.album_grid_height(4u64, 0.8), 252.0)
+    assert wf.app.test_support.approx(wf.app.album.album_grid_height(3u64, 1.0), 311.0)
+    assert wf.app.test_support.approx(wf.app.album.album_grid_height(4u64, 1.0), 315.0)
+    assert wf.app.test_support.approx(wf.app.album.album_grid_height(5u64, 1.0), 315.0)
+    assert wf.app.test_support.approx(wf.app.album.album_grid_height(3u64, 1.25), 388.75)
+    assert wf.app.test_support.approx(wf.app.album.album_grid_height(4u64, 0.8), 252.0)
 
-    assert approx(wf.app.album.album_vertical_padding(true, false, 1.0), 10.0)
-    assert approx(wf.app.album.album_vertical_padding(false, false, 1.0), 7.0)
-    assert approx(wf.app.album.album_vertical_padding(true, true, 1.0), 6.0)
-    assert approx(wf.app.album.album_vertical_padding(false, true, 1.0), 4.0)
-    assert approx(wf.app.album.album_vertical_padding(true, false, 1.25), 12.5)
-    assert approx(wf.app.album.album_vertical_padding(false, true, 1.25), 5.0)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(true, false, 1.0), 10.0)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(false, false, 1.0), 7.0)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(true, true, 1.0), 6.0)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(false, true, 1.0), 4.0)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(true, false, 1.25), 12.5)
+    assert wf.app.test_support.approx(wf.app.album.album_vertical_padding(false, true, 1.25), 5.0)
 
-    assert approx(wf.app.album.album_top_gap(0u64, true, false, 1.0), 0.0)
-    assert approx(wf.app.album.album_top_gap(1u64, true, false, 1.0), 10.0)
-    assert approx(wf.app.album.album_top_gap(1u64, true, true, 1.0), 0.0)
-    assert approx(wf.app.album.album_top_gap(1u64, false, false, 1.0), 0.0)
-    assert approx(wf.app.album.album_top_gap(2u64, true, false, 1.25), 12.5)
+    assert wf.app.test_support.approx(wf.app.album.album_top_gap(0u64, true, false, 1.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.album.album_top_gap(1u64, true, false, 1.0), 10.0)
+    assert wf.app.test_support.approx(wf.app.album.album_top_gap(1u64, true, true, 1.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.album.album_top_gap(1u64, false, false, 1.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.album.album_top_gap(2u64, true, false, 1.25), 12.5)
 
     assert wf.app.album.album_overlay_label(0u64) is .None
     assert wf.app.album.album_overlay_label(3u64) is .None
     assert wf.app.album.album_overlay_label(4u64) is .None
-    match wf.app.album.album_overlay_label(5u64) {
-        .Some(label) => assert label == "+1",
-        .None => assert false,
-    }
-    match wf.app.album.album_overlay_label(6u64) {
-        .Some(label) => assert label == "+2",
-        .None => assert false,
-    }
-    match wf.app.album.album_overlay_label(10u64) {
-        .Some(label) => assert label == "+6",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.album.album_overlay_label(5u64) else { assert false; return }
+    assert label == "+1"
+    let .Some(label) = wf.app.album.album_overlay_label(6u64) else { assert false; return }
+    assert label == "+2"
+    let .Some(label) = wf.app.album.album_overlay_label(10u64) else { assert false; return }
+    assert label == "+6"
 }
 
 test "album: cell boxes for three and four or more photos" {
@@ -969,45 +921,45 @@ test "album: cell boxes for three and four or more photos" {
     assert three[0u64].position == 0u64
     assert three[0u64].row == 0u64
     assert three[0u64].column == 0u64
-    assert approx(three[0u64].x, 0.0)
-    assert approx(three[0u64].y, 0.0)
-    assert approx(three[0u64].w, 336.0)
-    assert approx(three[0u64].h, 172.0)
+    assert wf.app.test_support.approx(three[0u64].x, 0.0)
+    assert wf.app.test_support.approx(three[0u64].y, 0.0)
+    assert wf.app.test_support.approx(three[0u64].w, 336.0)
+    assert wf.app.test_support.approx(three[0u64].h, 172.0)
     assert three[0u64].overlay is .None
     assert three[1u64].position == 1u64
     assert three[1u64].row == 1u64
     assert three[1u64].column == 0u64
-    assert approx(three[1u64].x, 0.0)
-    assert approx(three[1u64].y, 175.0)
-    assert approx(three[1u64].w, 166.5)
-    assert approx(three[1u64].h, 136.0)
+    assert wf.app.test_support.approx(three[1u64].x, 0.0)
+    assert wf.app.test_support.approx(three[1u64].y, 175.0)
+    assert wf.app.test_support.approx(three[1u64].w, 166.5)
+    assert wf.app.test_support.approx(three[1u64].h, 136.0)
     assert three[1u64].overlay is .None
     assert three[2u64].position == 2u64
     assert three[2u64].row == 1u64
     assert three[2u64].column == 1u64
-    assert approx(three[2u64].x, 169.5)
-    assert approx(three[2u64].y, 175.0)
-    assert approx(three[2u64].w, 166.5)
-    assert approx(three[2u64].h, 136.0)
+    assert wf.app.test_support.approx(three[2u64].x, 169.5)
+    assert wf.app.test_support.approx(three[2u64].y, 175.0)
+    assert wf.app.test_support.approx(three[2u64].w, 166.5)
+    assert wf.app.test_support.approx(three[2u64].h, 136.0)
     assert three[2u64].overlay is .None
 
     // Cuatro fotos: 2x2 de 156 de alto, sin etiqueta "+N".
     let four = wf.app.album.album_cell_boxes(4u64, 400.0, 1.0)
     assert four.len() == 4u64
-    assert approx(four[0u64].x, 0.0)
-    assert approx(four[0u64].y, 0.0)
-    assert approx(four[0u64].w, 166.5)
-    assert approx(four[0u64].h, 156.0)
-    assert approx(four[1u64].x, 169.5)
-    assert approx(four[1u64].y, 0.0)
-    assert approx(four[1u64].w, 166.5)
-    assert approx(four[1u64].h, 156.0)
-    assert approx(four[2u64].x, 0.0)
-    assert approx(four[2u64].y, 159.0)
-    assert approx(four[2u64].h, 156.0)
-    assert approx(four[3u64].x, 169.5)
-    assert approx(four[3u64].y, 159.0)
-    assert approx(four[3u64].h, 156.0)
+    assert wf.app.test_support.approx(four[0u64].x, 0.0)
+    assert wf.app.test_support.approx(four[0u64].y, 0.0)
+    assert wf.app.test_support.approx(four[0u64].w, 166.5)
+    assert wf.app.test_support.approx(four[0u64].h, 156.0)
+    assert wf.app.test_support.approx(four[1u64].x, 169.5)
+    assert wf.app.test_support.approx(four[1u64].y, 0.0)
+    assert wf.app.test_support.approx(four[1u64].w, 166.5)
+    assert wf.app.test_support.approx(four[1u64].h, 156.0)
+    assert wf.app.test_support.approx(four[2u64].x, 0.0)
+    assert wf.app.test_support.approx(four[2u64].y, 159.0)
+    assert wf.app.test_support.approx(four[2u64].h, 156.0)
+    assert wf.app.test_support.approx(four[3u64].x, 169.5)
+    assert wf.app.test_support.approx(four[3u64].y, 159.0)
+    assert wf.app.test_support.approx(four[3u64].h, 156.0)
     for box in four {
         assert box.overlay is .None
     }
@@ -1018,49 +970,47 @@ test "album: cell boxes for three and four or more photos" {
     assert seven[0u64].overlay is .None
     assert seven[1u64].overlay is .None
     assert seven[2u64].overlay is .None
-    match seven[3u64].overlay {
-        .Some(label) => assert label == "+3",
-        .None => assert false,
-    }
+    let .Some(label) = seven[3u64].overlay else { assert false; return }
+    assert label == "+3"
 
     // Escala 1.25 y burbuja angosta.
     let scaled = wf.app.album.album_cell_boxes(4u64, 700.0, 1.25)
     // album_width = min(700, 420) = 420; gap 3.75; celda (420-3.75)/2 = 208.125
-    assert approx(scaled[0u64].w, 208.125)
-    assert approx(scaled[0u64].h, 195.0)
-    assert approx(scaled[1u64].x, 211.875)
-    assert approx(scaled[2u64].y, 198.75)
+    assert wf.app.test_support.approx(scaled[0u64].w, 208.125)
+    assert wf.app.test_support.approx(scaled[0u64].h, 195.0)
+    assert wf.app.test_support.approx(scaled[1u64].x, 211.875)
+    assert wf.app.test_support.approx(scaled[2u64].y, 198.75)
     let narrow = wf.app.album.album_cell_boxes(3u64, 200.0, 1.0)
-    assert approx(narrow[0u64].w, 200.0)
-    assert approx(narrow[1u64].w, 98.5)
-    assert approx(narrow[2u64].x, 101.5)
+    assert wf.app.test_support.approx(narrow[0u64].w, 200.0)
+    assert wf.app.test_support.approx(narrow[1u64].w, 98.5)
+    assert wf.app.test_support.approx(narrow[2u64].x, 101.5)
 }
 
 test "album: measure_album_height matches the oracle block sum" {
     // Dos bloques base (rejilla y pie), 3 bloques de gap, padding 10*2.
     let base = wf.app.album.measure_album_height(3u64, 1.0, false, false, 0.0, 0u64, true, false)
-    assert approx(base, 311.0 + 28.0 + 4.0 + 20.0)
+    assert wf.app.test_support.approx(base, 311.0 + 28.0 + 4.0 + 20.0)
 
     // Sin padding inicial (no abre cluster): 7*2.
     let cont = wf.app.album.measure_album_height(3u64, 1.0, false, false, 0.0, 0u64, false, false)
-    assert approx(cont, 311.0 + 28.0 + 4.0 + 14.0)
+    assert wf.app.test_support.approx(cont, 311.0 + 28.0 + 4.0 + 14.0)
 
     // Todos los bloques: cabecera, cita, leyenda, reacciones.
     let full = wf.app.album.measure_album_height(4u64, 1.0, true, true, 40.0, 2u64, false, false)
-    assert approx(full, 523.0)
+    assert wf.app.test_support.approx(full, 523.0)
 
     // Densidad compacta con 3 fotos y cluster inicial.
     let compact = wf.app.album.measure_album_height(3u64, 1.0, true, true, 10.0, 1u64, true, true)
-    assert approx(compact, 487.0)
+    assert wf.app.test_support.approx(compact, 487.0)
 
     // Escala 1.25 sin bloques extra.
     let scaled = wf.app.album.measure_album_height(4u64, 1.25, false, false, 0.0, 0u64, true, false)
-    assert approx(scaled, 458.75)
+    assert wf.app.test_support.approx(scaled, 458.75)
 
     // Un caption de alto 0 no suma bloque aunque exista como parametro.
     let no_caption = wf.app.album.measure_album_height(4u64, 1.0, false, false, 0.0, 1u64, true, false)
     // grid 315 + footer 28 + reactions 30 (3 bloques) => gaps 2*4=8 + padding 20
-    assert approx(no_caption, 315.0 + 28.0 + 30.0 + 8.0 + 20.0)
+    assert wf.app.test_support.approx(no_caption, 315.0 + 28.0 + 30.0 + 8.0 + 20.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,8 +1061,8 @@ test "album: update maps every AlbumMsg to its AlbumAction" {
     match menu {
         .OpenMessageMenu { message_id, x, y } => {
             assert message_id == "m2"
-            assert approx(x, 120.5)
-            assert approx(y, 80.25)
+            assert wf.app.test_support.approx(x, 120.5)
+            assert wf.app.test_support.approx(y, 80.25)
         },
         _ => assert false,
     }
@@ -1185,8 +1135,8 @@ priv fn reaction_item(emoji: str, count: u32, from_me: bool, message_id: str) ->
 }
 
 test "album: render_album_cell placeholder, badge, overlay and selection" {
-    let c = cat();
-    let dark = pal_dark();
+    let c = wf.app.test_support.cat();
+    let dark = wf.app.test_support.pal_dark();
     let empty_selection: Vec<str> = []
 
     // Celda vacia: un rect de relleno.
@@ -1301,7 +1251,7 @@ test "album: render_album_cell placeholder, badge, overlay and selection" {
         ui.ImageId.none(),
         false,
         empty_selection,
-        pal_light(),
+        wf.app.test_support.pal_light(),
         1.25,
         c.clone(),
     )
@@ -1309,8 +1259,8 @@ test "album: render_album_cell placeholder, badge, overlay and selection" {
 }
 
 test "album: render_album_grid three photos and 2x2 with overlay" {
-    let c = cat();
-    let dark = pal_dark();
+    let c = wf.app.test_support.cat();
+    let dark = wf.app.test_support.pal_dark();
     let images: Map<str, ui.ImageId> = Map.new();
     let none_selection: Vec<str> = []
 
@@ -1400,9 +1350,9 @@ test "album: render_album_grid three photos and 2x2 with overlay" {
 }
 
 test "album: render_photo_album bubble, header, reply, caption, footer, reactions and selection" {
-    let c = cat();
-    let dark = pal_dark();
-    let light = pal_light();
+    let c = wf.app.test_support.cat();
+    let dark = wf.app.test_support.pal_dark();
+    let light = wf.app.test_support.pal_light();
     let images: Map<str, ui.ImageId> = Map.new();
 
     // Album minimo de 3 fotos: rejilla, pie y nada mas.

@@ -115,6 +115,8 @@ priv fn action_tag(action: wf.app.sidebar.SidebarAction) -> str {
         .Toast { message } => "Toast:${message}"
         .LoadChats { cursor } => "LoadChats:${cursor}"
         .OpenArchived => "OpenArchived"
+        .OpenStatus { .. } => "OpenStatus"
+        .OpenAvatarViewer { .. } => "OpenAvatarViewer"
     }
 }
 
@@ -597,14 +599,10 @@ test "sidebar: update handles search, selection, context, menus, sounds and swit
     assert state.sound_menu.is_none()
     let _ = wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.OpenChatMenu { chat_id: "c7", x: 11.0, y: 22.0 }, cat.clone())
     let _ = wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.ChatMenuAction { action: wf.app.sidebar.ChatMenuAction.Sound, chat_id: "c7" }, cat.clone())
-    match state.sound_menu.clone() {
-        .Some(menu) => {
+    let .Some(menu) = state.sound_menu.clone() else { assert false; return }
             assert menu.chat_id == "c7"
             assert near(menu.position_x, 11.0)
             assert near(menu.position_y, 22.0)
-        },
-        .None => assert false
-    }
     let _ = wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.ChatMenuAction { action: wf.app.sidebar.ChatMenuAction.Block, chat_id: "c7" }, cat.clone())
     assert blocked_of(store.clone(), "c7")
     assert action_tag(wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.ChatMenuAction { action: wf.app.sidebar.ChatMenuAction.Clear, chat_id: "c7" }, cat.clone())) == "ClearChat:c7"
@@ -623,13 +621,9 @@ test "sidebar: update handles search, selection, context, menus, sounds and swit
     // Cambiador de chats.
     let sw_ids: Vec<str> = ["c4", "c2", "c1"]
     let _ = wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.SetSwitcher { chat_ids: sw_ids.clone(), highlighted: 9u64 }, cat.clone())
-    match state.switcher.clone() {
-        .Some(sw) => {
+    let .Some(sw) = state.switcher.clone() else { assert false; return }
             assert sw.chat_ids.len() == 3u64
             assert sw.highlighted == 2u64
-        },
-        .None => assert false
-    }
     assert action_tag(wf.app.sidebar.update(mut state, mut store, wf.app.sidebar.SidebarMsg.ChooseSwitcher { chat_id: "c2" }, cat.clone())) == "OpenChat:c2"
     assert state.switcher.is_none()
     assert store.selected_chat_id == Option<str>.Some("c2")
@@ -1286,5 +1280,153 @@ test "sidebar: wheel and scrollbar drag move the chat list in a real scene" {
             sidebar_scene_on,
         )
         assert near(app.state.chat_list_scroll, 0.0)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vista de archivados: misma lista virtual y barra que los chats
+// ---------------------------------------------------------------------------
+
+priv fn many_archived_store(n: u64) -> wf.model.Store {
+    let store = wf.model.Store.new()
+    for i in 0..n {
+        store.upsert_chat(wf.protocol.Chat {
+            id: "a${i}"
+            kind: .Direct
+            title: "Archivado ${i}"
+            last_message_preview: "Mensaje ${i}"
+            last_message_timestamp_ms: BASE_MS - i.to_i64() * 1000i64
+            archived: true
+        })
+    }
+    store
+}
+
+priv struct ArchiveScene {
+    state: wf.app.sidebar.SidebarState
+    store: wf.model.Store
+    pal: wf.app.theme.Palette
+    catalog: wf.i18n.Catalog
+    avatars: Map<str, ui.ImageId>
+}
+
+priv fn archive_scene_draw(s: ArchiveScene, mut v: ui.View<wf.app.sidebar.SidebarMsg>) {
+    v.row("root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        v.scope(
+            "archive-scope",
+            { move m => sidebar_scene_wrap(move m) },
+            { mut child =>
+                wf.app.sidebar.draw_archived(
+                    mut child,
+                    s.state,
+                    s.store,
+                    s.avatars,
+                    s.pal,
+                    s.catalog,
+                )
+            },
+        )
+    })
+}
+
+priv fn archive_scene_on(
+    mut s: ArchiveScene,
+    move msg: wf.app.sidebar.SidebarMsg,
+    move cmds: ui.Cmds<wf.app.sidebar.SidebarMsg>,
+) -> ui.Cmds<wf.app.sidebar.SidebarMsg> {
+    let _ = wf.app.sidebar.update(mut s.state, mut s.store, move msg, s.catalog)
+    cmds
+}
+
+priv fn archived_stack_id() -> ui.Id {
+    ui.Id.root()
+        .child("root")
+        .child("archive-scope")
+        .child("archived-column")
+        .child("archived-main")
+        .child("archived-chat-stack")
+}
+
+priv fn archived_list_id() -> ui.Id {
+    archived_stack_id().child("archived-chat-list")
+}
+
+priv fn archived_bar_id() -> ui.Id {
+    archived_stack_id()
+        .child("archived-chat-bar-lane")
+        .child("archived-chat-scrollbar")
+}
+
+test "sidebar: archived view draws the virtual list and scrollbar" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let st = seed_state()
+        st.view = wf.app.navrail.SidebarView.Archived
+        st.filter = wf.app.sidebar.SidebarFilter.Archived
+        st.chat_list_view_h = 600.0
+        let store = many_archived_store(100u64)
+        let app = ArchiveScene {
+            state: st.clone()
+            store: store.clone()
+            pal: wf.app.theme.palette_for_id("whatsapp-dark")
+            catalog: wf.i18n.Catalog.fallback()
+            avatars: Map.new()
+        }
+        let w = ui.Scene.open<wf.app.sidebar.SidebarMsg>(512u64, 384.0, 700.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, archive_scene_draw)
+        let list_rect = scene_rect(w, archived_list_id())
+        assert list_rect.h > 100.0
+        assert list_rect.h < 700.0
+        // La ventana con 600 de alto dibuja hasta la fila 13; la 14 no.
+        let r0 = scene_rect(w, archived_list_id().child("chat-row-0"))
+        assert r0.h > 0.0
+        let _ = scene_rect(w, archived_list_id().child("chat-row-13"))
+        assert w.rect_of(archived_list_id().child("chat-row-14")) is Option.None
+        // La barra ocupa el carril de 16 px al borde derecho de la lista.
+        let bar_rect = scene_rect(w, archived_bar_id())
+        assert near(bar_rect.w, 16.0)
+        assert near(bar_rect.h, list_rect.h)
+        assert near(bar_rect.x + bar_rect.w, list_rect.x + list_rect.w)
+        // La rueda sobre la lista mueve el offset de los archivados.
+        let cx = list_rect.x + list_rect.w * 0.4
+        let cy = list_rect.y + 60.0
+        let content = wf.app.sidebar.chat_list_content_for(st.clone(), 100u64, false)
+        assert near(wf.app.sidebar.chat_list_content_h(st.clone(), store.clone()), content)
+        w.input_with(
+            mut app,
+            ui.Input.Wheel { x: cx, y: cy, dy: 135.8 },
+            archive_scene_draw,
+            archive_scene_on,
+        )
+        assert near(app.state.chat_list_scroll, 135.8)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, archive_scene_draw)
+        let win = wf.app.sidebar.chat_list_window(app.state.clone(), content, 100u64, 600.0)
+        assert win.anchor == 1u64
+        let _ = scene_rect(w, archived_list_id().child("chat-row-${win.end - 1u64}"))
+    }
+}
+
+test "sidebar: empty archived view still draws list and scrollbar" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let st = seed_state()
+        st.view = wf.app.navrail.SidebarView.Archived
+        st.filter = wf.app.sidebar.SidebarFilter.Archived
+        st.chat_list_view_h = 600.0
+        let app = ArchiveScene {
+            state: st
+            store: wf.model.Store.new()
+            pal: wf.app.theme.palette_for_id("whatsapp-light")
+            catalog: wf.i18n.Catalog.fallback()
+            avatars: Map.new()
+        }
+        let w = ui.Scene.open<wf.app.sidebar.SidebarMsg>(512u64, 384.0, 700.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, archive_scene_draw)
+        let list_rect = scene_rect(w, archived_list_id())
+        assert list_rect.h > 0.0
+        let bar_rect = scene_rect(w, archived_bar_id())
+        assert near(bar_rect.w, 16.0)
     }
 }

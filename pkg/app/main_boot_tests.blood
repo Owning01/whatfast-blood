@@ -49,10 +49,8 @@ test "main_boot: second instance queues the link and shows the running window" {
     let busy = wf.app.main_boot.plan_second_instance(false, Option<str>.Some("whatsapp://send?text=hola".clone()))
     assert busy.show_running
     assert busy.exit_code is .Some(1i32)
-    match busy.queued_link {
-        .Some(link) => assert link == "whatsapp://send?text=hola",
-        .None => assert false,
-    }
+    let .Some(link) = busy.queued_link else { assert false; return }
+    assert link == "whatsapp://send?text=hola"
     let busy_no_link = wf.app.main_boot.plan_second_instance(false, Option<str>.None)
     assert busy_no_link.show_running
     assert busy_no_link.queued_link is .None

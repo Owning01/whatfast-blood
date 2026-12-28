@@ -1,24 +1,8 @@
 namespace wf.app.state_tests
 
-priv fn approx(a: f32, b: f32) -> bool {
-    std.f32.abs(a - b) < 0.001
-}
-
 priv fn isolate(dir: str) needs { std.sys.Env.TestControl } {
     std.sys.Env.Test.set("WHATFAST_CONFIG_DIR", dir.clone())
     std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
-}
-
-priv fn msg(id: str, chat_id: str, from_me: bool, text: str) -> wf.protocol.Message {
-    wf.protocol.Message {
-        id: id.clone()
-        chat_id: chat_id.clone()
-        sender_id: if from_me { "me" } else { "ana" }
-        sender_name: if from_me { "Me" } else { "Ana" }
-        from_me: from_me
-        timestamp_ms: 1000i64
-        content: .Some(.Text(wf.protocol.TextContent { text: text.clone() }))
-    }
 }
 
 priv fn chat(id: str, title: str, unread: u32) -> wf.protocol.Chat {
@@ -52,7 +36,7 @@ test "state.new: settings, custom themes, drafts and defaults" {
         let state = wf.app.state.new()
         assert state.settings.language == "es"
         assert wf.i18n.locale(state.catalog) == wf.i18n.Locale.Es
-        assert approx(state.ui_scale, 1.3)
+        assert wf.app.test_support.approx(state.ui_scale, 1.3)
         assert state.density == wf.model.Density.Comfortable
         assert state.enter_to_send
         assert state.split_view == false
@@ -70,15 +54,11 @@ test "state.new: settings, custom themes, drafts and defaults" {
         assert state.custom_themes[0].id == "midnight"
         assert wf.app.state.active_theme(state).id == "whatsapp-light"
         assert state.nav.chat_drafts.len() == 1u64
-        match state.nav.chat_drafts.lookup_str("c1") {
-            .Some(draft) => {
+        let .Some(draft) = state.nav.chat_drafts.lookup_str("c1") else { assert false; return }
                 assert draft.text == "hola"
                 assert draft.reply_to_message_id == Option<str>.Some("m9")
                 assert draft.mentions.len() == 1u64
                 assert draft.mentions[0].display_name == "Ana"
-            }
-            .None => assert false
-        }
         assert !state.nav.drafts_dirty
         assert state.update_phase == wf.app.state.UpdatePhase.Idle
         assert state.nav_rail.unread == 0u32
@@ -108,24 +88,24 @@ test "state.new: unknown language falls back to English and a hash locks" {
 
 test "smooth scroll: impulse, clamp, friction, stop and generation" {
     let scroll = wf.app.state.SmoothScrollState.new()
-    assert approx(scroll.velocity_y, 0.0)
+    assert wf.app.test_support.approx(scroll.velocity_y, 0.0)
     let first = scroll.push_wheel(10.0, 1000i64)
     assert first is .Some(_)
     let generation = match first { .Some(v) => v, .None => 0u64 }
     assert generation == 1u64
     assert scroll.running
-    assert approx(scroll.velocity_y, wf.app.state.SMOOTH_SCROLL_IMPULSE)
+    assert wf.app.test_support.approx(scroll.velocity_y, wf.app.state.SMOOTH_SCROLL_IMPULSE)
     // Mientras corre, otro giro solo suma impulso (hasta el tope).
     let again = scroll.push_wheel(10.0, 1100i64)
     assert again is .None
-    assert approx(scroll.velocity_y, 1800.0)
+    assert wf.app.test_support.approx(scroll.velocity_y, 1800.0)
     let _ = scroll.push_wheel(10.0, 1150i64)
-    assert approx(scroll.velocity_y, 2700.0)
+    assert wf.app.test_support.approx(scroll.velocity_y, 2700.0)
     let _ = scroll.push_wheel(10.0, 1200i64)
-    assert approx(scroll.velocity_y, wf.app.state.SMOOTH_SCROLL_MAX_VELOCITY)
+    assert wf.app.test_support.approx(scroll.velocity_y, wf.app.state.SMOOTH_SCROLL_MAX_VELOCITY)
     // Fuera de la ventana de reset arranca de cero con el nuevo impulso.
     let _ = scroll.push_wheel(-10.0, 1500i64)
-    assert approx(scroll.velocity_y, -wf.app.state.SMOOTH_SCROLL_IMPULSE)
+    assert wf.app.test_support.approx(scroll.velocity_y, -wf.app.state.SMOOTH_SCROLL_IMPULSE)
 
     let animated = wf.app.state.SmoothScrollState.new()
     let generation2 = match animated.push_wheel(100.0, 0i64) {
@@ -134,10 +114,8 @@ test "smooth scroll: impulse, clamp, friction, stop and generation" {
     }
     assert generation2 == 1u64
     let moved = animated.advance(generation2, 0.016)
-    match moved {
-        .Some(distance) => assert approx(distance, 900.0 * 0.016),
-        .None => assert false,
-    }
+    let .Some(distance) = moved else { assert false; return }
+    assert wf.app.test_support.approx(distance, 900.0 * 0.016)
     assert animated.velocity_y < 900.0
     assert animated.running
     // Una generacion vieja ya no avanza.
@@ -146,7 +124,7 @@ test "smooth scroll: impulse, clamp, friction, stop and generation" {
     animated.velocity_y = 10.0
     assert animated.advance(generation2, 0.016).is_none()
     assert !animated.running
-    assert approx(animated.velocity_y, 0.0)
+    assert wf.app.test_support.approx(animated.velocity_y, 0.0)
     assert animated.generation == generation2 + 1u64
     // Un delta cero no arranca animacion.
     let idle = wf.app.state.SmoothScrollState.new()
@@ -199,7 +177,7 @@ test "smooth scroll input: lines animate, battery saver jumps and pixels stop" {
             2000i64,
         )
         assert jumped.changed
-        assert approx(jumped.offset_y, -500.0)
+        assert wf.app.test_support.approx(jumped.offset_y, -500.0)
         assert jumped.generation.is_none()
         let clamped = wf.app.state.handle_smooth_scroll_input(
             mut state,
@@ -208,7 +186,7 @@ test "smooth scroll input: lines animate, battery saver jumps and pixels stop" {
             2010i64,
         )
         assert !clamped.changed
-        assert approx(clamped.offset_y, -500.0)
+        assert wf.app.test_support.approx(clamped.offset_y, -500.0)
 
         // Sin maximo, el primer cuadro detiene la animacion.
         state.battery_saver = false
@@ -237,18 +215,16 @@ test "mark_read deduplicates, expires, restores unread and retries" {
         state.store.set_chats([chat("c1", "Ana", 3u32)])
         state.store.select_chat("c1")
         state.store.set_messages("c1", [
-            msg("m1", "c1", true, "hola"),
-            msg("m2", "c1", false, "respuesta"),
-            msg("m3", "c1", true, "ok"),
+            wf.app.test_support.msg("m1", "c1", true, "hola"),
+            wf.app.test_support.msg("m2", "c1", false, "respuesta"),
+            wf.app.test_support.msg("m3", "c1", true, "ok"),
         ])
 
         let effects = wf.app.state.mark_read(mut state, 1000i64)
         assert effects.len() == 1u64
         assert state.nav.last_mark_read_id == Option<str>.Some("m2")
-        match state.store.chat_by_id("c1") {
-            .Some(c) => assert c.unread_count == 0u32,
-            .None => assert false,
-        }
+        let .Some(c) = state.store.chat_by_id("c1") else { assert false; return }
+        assert c.unread_count == 0u32
         let pending = wf.app.rpc.PendingRequest.MarkRead { chat_id: "c1", previous_unread: 3u32 }
         assert wf.app.state.has_inflight(state, pending)
         match effects[0] {
@@ -287,7 +263,7 @@ test "expire_stalled_requests rolls back state, expires toast and typing" {
         let state = wf.app.state.new()
         state.store.set_chats([chat("c1", "Ana", 0u32)])
         state.store.select_chat("c1")
-        state.store.set_messages("c1", [msg("m1", "c1", false, "hola")])
+        state.store.set_messages("c1", [wf.app.test_support.msg("m1", "c1", false, "hola")])
 
         // ChatInfo en vuelo: vence a los 30 s y marca error.
         state.nav.chat_info = Option<wf.app.chat_info.ChatInfoState>.Some(
@@ -295,13 +271,9 @@ test "expire_stalled_requests rolls back state, expires toast and typing" {
         )
         let _ = wf.app.state.track_request(mut state, wf.app.rpc.PendingRequest.ChatInfo { chat_id: "c1" }, 1000i64)
         let _ = wf.app.state.expire_stalled_requests(mut state, 1000i64 + 30_000i64)
-        match state.nav.chat_info.clone() {
-            .Some(info) => {
+        let .Some(info) = state.nav.chat_info.clone() else { assert false; return }
                 assert !info.loading
                 assert info.error == Option<str>.Some("Loading chat info timed out. Try again.")
-            }
-            .None => assert false
-        }
         // El toast de error se borra solo a los 8 s sin cambios.
         state.nav.toast_error = Option<str>.Some("algo fallo".clone())
         let _ = wf.app.state.expire_stalled_requests(mut state, 50_000i64)
@@ -317,17 +289,15 @@ test "expire_stalled_requests rolls back state, expires toast and typing" {
             32_000i64,
         )
         let _ = wf.app.state.expire_stalled_requests(mut state, 32_000i64 + 60_000i64)
-        match state.store.chat_by_id("c1") {
-            .Some(c) => assert !c.pinned,
-            .None => assert false,
-        }
+        let .Some(c) = state.store.chat_by_id("c1") else { assert false; return }
+        assert !c.pinned
         assert state.nav.toast_error == Option<str>.Some("Pinning the chat timed out. Try again.")
 
         // Mensaje borrado sin respuesta: vuelve al store.
         let _ = state.store.delete_message("c1", "m1")
         state.pending_message_deletes.insert(
             wf.app.navigation.pair_key("c1", "m1"),
-            msg("m1", "c1", false, "hola"),
+            wf.app.test_support.msg("m1", "c1", false, "hola"),
         )
         let _ = wf.app.state.track_request(
             mut state,
@@ -350,14 +320,10 @@ test "expire_stalled_requests rolls back state, expires toast and typing" {
             152_000i64,
         )
         let _ = wf.app.state.expire_stalled_requests(mut state, 152_000i64 + 60_000i64)
-        match state.nav.chat_drafts.lookup_str("c1") {
-            .Some(draft) => {
+        let .Some(draft) = state.nav.chat_drafts.lookup_str("c1") else { assert false; return }
                 assert draft.text == "texto perdido"
                 assert draft.reply_to_message_id == Option<str>.Some("m1")
                 assert draft.mentions.len() == 1u64
-            }
-            .None => assert false,
-        }
         assert state.nav.toast_error == Option<str>.Some("Sending timed out. Your draft was restored; try again.")
 
         // Indicadores de escribiendo vencidos se limpian.
@@ -387,7 +353,7 @@ test "status helpers, typing, signal_typing, font size, bubble width and active 
         let group = wf.protocol.StatusGroup {
             sender_id: "ana"
             sender_name: "Ana"
-            messages: [msg("s1", "status@broadcast", false, "estado")]
+            messages: [wf.app.test_support.msg("s1", "status@broadcast", false, "estado")]
         }
         state.store.set_statuses([group])
         assert wf.app.state.is_status_message(state, "s1")
@@ -413,10 +379,8 @@ test "status helpers, typing, signal_typing, font size, bubble width and active 
             expires_at_ms: 5000i64
         })
         state.typing_indicators.insert("g1", typing)
-        match wf.app.state.typing_label(state, "g1", true, 1000i64) {
-            .Some(label) => assert label == "Ana Pérez is typing…",
-            .None => assert false,
-        }
+        let .Some(label) = wf.app.state.typing_label(state, "g1", true, 1000i64) else { assert false; return }
+        assert label == "Ana Pérez is typing…"
         assert wf.app.state.typing_label(state, "g1", true, 5000i64).is_none()
 
         // signal_typing: solo conectado, re-señaliza a los 8 s, y apaga.
@@ -435,13 +399,13 @@ test "status helpers, typing, signal_typing, font size, bubble width and active 
 
         // Medidas: tamano base por escala y tope de burbuja.
         state.settings.message_font_scale = 1.2
-        assert approx(wf.app.state.message_font_size(state), wf.app.theme.BASE_UI_FONT_SIZE * 1.2)
-        assert approx(wf.app.state.bubble_max_width(state), 560.0)
+        assert wf.app.test_support.approx(wf.app.state.message_font_size(state), wf.app.theme.BASE_UI_FONT_SIZE * 1.2)
+        assert wf.app.test_support.approx(wf.app.state.bubble_max_width(state), 560.0)
         state.settings.bubble_width = 0.6
         state.message_wrap_width = 536.0
-        assert approx(wf.app.state.bubble_max_width(state), 536.0 * 0.6)
+        assert wf.app.test_support.approx(wf.app.state.bubble_max_width(state), 536.0 * 0.6)
         state.message_wrap_width = 100.0
-        assert approx(wf.app.state.bubble_max_width(state), 320.0)
+        assert wf.app.test_support.approx(wf.app.state.bubble_max_width(state), 320.0)
 
         // Tema activo: custom tiene prioridad y un id desconocido cae a whatsapp-dark.
         let custom = wf.core.theme.default_theme()

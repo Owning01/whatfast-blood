@@ -160,7 +160,7 @@ priv fn extension_lower(path: str) -> str {
     std.text.lower(path[start..path.len()].clone())
 }
 
-priv fn hex_of_digest(bytes: [u8], count: u64) -> str {
+pub fn hex_of_digest(bytes: [u8], count: u64) -> str {
     let hex = "0123456789abcdef"
     let out = ""
     let limit = if count < bytes.len { count } else { bytes.len }

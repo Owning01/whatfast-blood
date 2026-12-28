@@ -95,7 +95,8 @@ pub const PREVIEW_MAX_CHARS: u64 = 96u64
 ///
 /// `sender_name` es el nombre ya resuelto por el llamador (directorio o chat)
 /// cuando el mensaje no lo trae; `reply_author` y `reply_preview` son el autor
-/// y el texto del mensaje citado (el oraculo los busca en el store).
+/// y el texto del mensaje citado (el oraculo los busca en el store), y
+/// `reply_image` es la miniatura de la foto citada cuando la hay.
 pub struct BubbleCtx {
     pub pal: wf.app.theme.Palette
     pub catalog: wf.i18n.Catalog
@@ -108,6 +109,8 @@ pub struct BubbleCtx {
     pub sender_color: Option<ui.Color> = .None
     pub reply_author: Option<str> = .None
     pub reply_preview: Option<str> = .None
+    /// Id de GPU de la miniatura de la imagen citada (none si no hay foto).
+    pub reply_image: ui.ImageId = ui.ImageId.none()
     pub tz_offset_min: i32 = 0i32
     pub rich_documents: bool = true
     pub starts_cluster: bool = true
@@ -130,6 +133,10 @@ pub struct BubbleCtx {
     pub video_downloading: bool = false
     /// La barra de tiempo del reproductor se esta arrastrando.
     pub video_dragging: bool = false
+    /// Fotos de respuestas de bot ya descargadas: url -> id de GPU.
+    pub bot_pictures: Map<str, ui.ImageId> = Map.new()
+    /// Urls de fotos de bot que ya no se pueden pedir (enlace vencido).
+    pub bot_picture_failures: Set<str> = Set.new()
 }
 
 /// La escala saneada del contexto: una escala no positiva vale 1.
@@ -1321,6 +1328,8 @@ pub enum BubbleHit {
     VideoMute
     /// Arrastre en la barra de tiempo del video (fraccion 0..1).
     VideoSeek { fraction: f32 }
+    /// Arrastre en la barra de volumen del video (0..1).
+    VideoVolume { volume: f32 }
 }
 
 /// Traduce un evento de entrada de la burbuja al mensaje del dueno.
@@ -1618,7 +1627,14 @@ priv fn quote_block<Msg>(
     let bar_st = v.style(ui.Style { bg: .Some(pal.quote_bar), radius: 0.0 })
     let author_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.accent))
     let preview_st = v.style(wf.app.theme.text_style(14.0 * scale, meta_fg))
-    let bar_h = if preview.is_empty() { 28.0 * scale } else { 44.0 * scale }
+    let has_thumb = !ctx.reply_image.is_none()
+    let bar_h = if has_thumb {
+        54.0 * scale
+    } else if preview.is_empty() {
+        28.0 * scale
+    } else {
+        44.0 * scale
+    }
     let max_w = text_width(ctx)
     v.row("${key}-row", ui.Box {
         w: .Fill
@@ -1653,6 +1669,28 @@ priv fn quote_block<Msg>(
                 wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview.clone(), preview_st, 14.0 * scale, ctx.emoji.clone())
             }
         })
+        // Miniatura cuadrada de 38 px con radio 4 (reply_thumbnail del
+        // oraculo): va a la derecha del texto de la cita.
+        if has_thumb {
+            let side = 38.0 * scale
+            let thumb_st = v.style(ui.Style {
+                radius: 4.0 * scale
+                clip_children: true
+            })
+            v.row("${key}-thumb-wrap", ui.Box {
+                w: .Hug
+                h: .Hug
+                pad: ui.Insets { left: 8.0 * scale, top: 0.0, right: 12.0 * scale, bottom: 0.0 }
+            }, { mut v =>
+                v.row("${key}-thumb", ui.Box {
+                    w: .Fixed { pt: side }
+                    h: .Fixed { pt: side }
+                    style: thumb_st
+                }, { mut v =>
+                    v.image("${key}-thumb-img", ui.Size { w: side, h: side }, ctx.reply_image)
+                })
+            })
+        }
     })
 }
 
@@ -1850,7 +1888,10 @@ priv fn video_block<Msg>(
         on_hit(BubbleHit.VideoPlay),
         on_hit(BubbleHit.VideoSave),
         on_hit(BubbleHit.VideoExpand),
-        { fraction => on_hit(BubbleHit.VideoSeek { fraction: fraction }) },
+        { action => match action {
+            .Seek { fraction } => on_hit(BubbleHit.VideoSeek { fraction: fraction }),
+            .Volume { volume } => on_hit(BubbleHit.VideoVolume { volume: volume }),
+        } },
         on_hit(BubbleHit.VideoMute),
     )
 }
@@ -2204,7 +2245,13 @@ priv fn bot_block<Msg>(
     let side = bot_pictures_side(count, text_width(ctx), scale)
     v.row("${key}-pics", ui.Box { w: .Fill, h: .Hug, gap: 4.0 * scale }, { mut v =>
         for i in 0..count {
-            bot_picture_tile(mut v, "${key}-pic-${i}", side, ctx, meta_fg)
+            let picture = bot.pictures[i].clone()
+            let image_id: Option<ui.ImageId> = match ctx.bot_pictures.lookup_str(picture.url.clone()) {
+                .Some(id) => if !id.is_none() { Option<ui.ImageId>.Some(id) } else { Option<ui.ImageId>.None },
+                .None => Option<ui.ImageId>.None,
+            }
+            let gone = ctx.bot_picture_failures.contains(picture.url.clone())
+            bot_picture_tile(mut v, "${key}-pic-${i}", side, image_id, gone, ctx, meta_fg)
         }
     })
 }
@@ -2213,11 +2260,13 @@ priv fn bot_picture_tile<Msg>(
     mut v: ui.View<Msg>,
     key: str,
     side: f32,
+    image_id: Option<ui.ImageId>,
+    gone: bool,
     ctx: BubbleCtx,
     meta_fg: ui.Color,
 ) {
     let scale = effective_scale(ctx)
-    let st = v.style(ui.Style { bg: .Some(ctx.pal.bg_elevated), radius: 8.0 * scale })
+    let st = v.style(ui.Style { bg: .Some(ctx.pal.bg_elevated), radius: 8.0 * scale, clip_children: true })
     v.row("${key}-tile", ui.Box {
         w: .Fixed { pt: side }
         h: .Fixed { pt: side }
@@ -2225,7 +2274,15 @@ priv fn bot_picture_tile<Msg>(
         justify: .Center
         style: st
     }, { mut v =>
-        wf.app.uix.icon_view(mut v, "${key}-ic", 18.0 * scale, .Image, meta_fg, 1.6)
+        match image_id {
+            .Some(id) => {
+                v.image("img", ui.Size { w: side, h: side }, id)
+            },
+            .None => {
+                let icon = if gone { wf.app.icons.Icon.Image } else { wf.app.icons.Icon.Download }
+                wf.app.uix.icon_view(mut v, "${key}-ic", 18.0 * scale, icon, meta_fg, 1.6)
+            },
+        }
     })
 }
 

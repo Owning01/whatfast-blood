@@ -2,6 +2,7 @@ namespace wf.app.w3_f3_tests
 
 // Regresiones de W3-F3: etiquetas completas (sin truncados por medicion),
 // subtitulos y descripciones con wrap real, y el aviso del demo traducido.
+// Un solo catalogo y un solo test para no releer los locales por escenario.
 
 priv fn es_catalog() -> wf.i18n.Catalog needs { std.sys.Fs } {
     let out = wf.i18n.load_from_dir("pkg/i18n/locales")
@@ -33,19 +34,20 @@ priv fn decl_has_exact(decl: ui.engine.Decl, want: str) -> bool {
     found
 }
 
-test "w3-f3: agents renders complete labels, subtitle and localized notice" {
+test "w3-f3: labels, shortcuts, dialogs and localized copy render complete" {
     let cat = wf.i18n.Catalog.fallback()
     provide { std.sys.SystemFs } { cat = es_catalog() }
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        // Agents: etiquetas completas, subtitulo y aviso traducido.
         assert cat.t("Agent connected") == "Agente conectado"
-        let app = demo_app(cat.clone())
-        let _ = app.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app)
-        wf.app.visual_demo.apply_screen(mut app, "agents")
-        assert app.screens.agents.state.notice == Option<str>.Some("Agente conectado".clone())
-        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app, mut v)
-        let d = v.decl
+        let app_agents = demo_app(cat.clone())
+        let _ = app_agents.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_agents)
+        wf.app.visual_demo.apply_screen(mut app_agents, "agents")
+        assert app_agents.screens.agents.state.notice == Option<str>.Some("Agente conectado".clone())
+        let v_agents = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_agents, mut v_agents)
+        let d = v_agents.decl
         let subtitle = cat.t("Connect an AI harness to this WhatsApp account with one click.")
         assert subtitle == "Conectá un harness de IA a esta cuenta de WhatsApp con un clic."
         assert decl_has_exact(d, subtitle)
@@ -61,71 +63,61 @@ test "w3-f3: agents renders complete labels, subtitle and localized notice" {
         assert !decl_has_exact(d, "Elegir archivo de configuraci…")
         assert !decl_has_exact(d, "Escribir el servidor de nu…")
         assert !decl_has_exact(d, "Guardar permi…")
-        app.close()
-    }
-}
+        app_agents.close()
 
-test "w3-f3: command palette keeps the whole shortcut and settings Reset label" {
-    let cat = wf.i18n.Catalog.fallback()
-    provide { std.sys.SystemFs } { cat = es_catalog() }
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
-        let app = demo_app(cat.clone())
-        let _ = app.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app)
-        wf.app.visual_demo.apply_screen(mut app, "command-palette")
-        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app, mut v)
-        assert decl_has_exact(v.decl, "Ctrl+Shift+D")
-        assert !decl_has_exact(v.decl, "Ctrl+Shift…")
-        app.close()
+        // Command palette: atajo completo; ajustes: etiqueta Reset completa.
+        let app_palette = demo_app(cat.clone())
+        let _ = app_palette.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_palette)
+        wf.app.visual_demo.apply_screen(mut app_palette, "command-palette")
+        let v_palette = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_palette, mut v_palette)
+        assert decl_has_exact(v_palette.decl, "Ctrl+Shift+D")
+        assert !decl_has_exact(v_palette.decl, "Ctrl+Shift…")
+        app_palette.close()
 
-        let app2 = demo_app(cat.clone())
-        let _ = app2.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app2)
-        wf.app.visual_demo.apply_screen(mut app2, "settings")
-        let v2 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app2, mut v2)
-        assert decl_has_exact(v2.decl, "Restablecer")
-        assert !decl_has_exact(v2.decl, "Restable…")
-        app2.close()
-    }
-}
+        let app_settings = demo_app(cat.clone())
+        let _ = app_settings.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_settings)
+        wf.app.visual_demo.apply_screen(mut app_settings, "settings")
+        let v_settings = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_settings, mut v_settings)
+        assert decl_has_exact(v_settings.decl, "Restablecer")
+        assert !decl_has_exact(v_settings.decl, "Restable…")
+        app_settings.close()
 
-test "w3-f3: dialogs render the full PIN description and group/logout copy" {
-    let cat = wf.i18n.Catalog.fallback()
-    provide { std.sys.SystemFs } { cat = es_catalog() }
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
-        let app = demo_app(cat.clone())
-        let _ = app.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app)
-        wf.app.visual_demo.apply_screen(mut app, "pin-dialog")
-        let v = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app, mut v)
+        // Dialogos: descripcion completa del PIN y copias de grupo/logout.
+        let app_pin = demo_app(cat.clone())
+        let _ = app_pin.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_pin)
+        wf.app.visual_demo.apply_screen(mut app_pin, "pin-dialog")
+        let v_pin = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_pin, mut v_pin)
         let pin_desc = cat.t("Ask for a PIN of 4 to 8 digits when the app starts.")
         assert pin_desc == "Pide un PIN de 4 a 8 dígitos cuando arranca la aplicación."
-        assert decl_has_exact(v.decl, pin_desc)
-        assert !decl_has_exact(v.decl, "Pide un PIN de 4 a 8 dígitos cuando arranca la")
-        app.close()
+        assert decl_has_exact(v_pin.decl, pin_desc)
+        assert !decl_has_exact(v_pin.decl, "Pide un PIN de 4 a 8 dígitos cuando arranca la")
+        app_pin.close()
 
-        let app2 = demo_app(cat.clone())
-        let _ = app2.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app2)
-        wf.app.visual_demo.apply_screen(mut app2, "create-group")
-        let v2 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app2, mut v2)
-        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_NEW_GROUP))
-        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_NO_DIRECT_CHAT))
-        assert decl_has_exact(v2.decl, cat.t(wf.app.overlays.TEXT_CREATE_GROUP))
-        app2.close()
+        let app_group = demo_app(cat.clone())
+        let _ = app_group.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_group)
+        wf.app.visual_demo.apply_screen(mut app_group, "create-group")
+        let v_group = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_group, mut v_group)
+        assert decl_has_exact(v_group.decl, cat.t(wf.app.overlays.TEXT_NEW_GROUP))
+        assert decl_has_exact(v_group.decl, cat.t(wf.app.overlays.TEXT_NO_DIRECT_CHAT))
+        assert decl_has_exact(v_group.decl, cat.t(wf.app.overlays.TEXT_CREATE_GROUP))
+        app_group.close()
 
-        let app3 = demo_app(cat.clone())
-        let _ = app3.bootstrap()
-        wf.app.visual_demo.seed_demo(mut app3)
-        wf.app.visual_demo.apply_screen(mut app3, "confirm-logout")
-        let v3 = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
-        wf.app.shell.draw(app3, mut v3)
-        assert decl_has_exact(v3.decl, cat.t(wf.app.overlays.TEXT_LOGOUT_DESC))
-        assert decl_has_exact(v3.decl, cat.t(wf.app.overlays.TEXT_LOGOUT))
-        app3.close()
+        let app_logout = demo_app(cat.clone())
+        let _ = app_logout.bootstrap()
+        wf.app.visual_demo.seed_demo(mut app_logout)
+        wf.app.visual_demo.apply_screen(mut app_logout, "confirm-logout")
+        let v_logout = ui.View.new<wf.app.shell.Msg>(4096u64, 1280.0, 800.0)
+        wf.app.shell.draw(app_logout, mut v_logout)
+        assert decl_has_exact(v_logout.decl, cat.t(wf.app.overlays.TEXT_LOGOUT_DESC))
+        assert decl_has_exact(v_logout.decl, cat.t(wf.app.overlays.TEXT_LOGOUT))
+        app_logout.close()
     }
 }

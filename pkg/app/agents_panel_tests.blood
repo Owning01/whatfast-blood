@@ -3,10 +3,6 @@ namespace wf.app.agents_panel_tests
 // Tests de wf.app.agents_panel: constantes, funciones puras, update, los
 // adaptadores de agents.db, la bandeja de borradores y smoke render de ui.View.
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn codex_spec() -> wf.agents.spec.ClientSpec {
     wf.agents.by_id("codex") ?? wf.agents.all()[0].clone()
 }
@@ -203,7 +199,7 @@ test "agents_panel: constants, preview, confidence, labels and filters" {
     assert wf.app.agents_panel.chat_list_height(1.5) == 270.0
     assert wf.app.agents_panel.tick_size(2.0) == 30.0
 
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let codex = codex_spec()
     assert wf.app.agents_panel.agent_name(codex.id.clone()) == codex.name.clone()
     assert wf.app.agents_panel.agent_name("no-such-agent") == "no-such-agent"
@@ -348,7 +344,7 @@ test "agents_panel: constants, preview, confidence, labels and filters" {
 
 test "agents_panel: time_label writes Today and Yesterday at HH:MM" {
     provide { wf.platform.WinPlatform } {
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let ts = 1_700_000_000_000i64
         let now = ts + 3_600_000i64
         let off = wf.platform.local_time.local_offset_minutes(ts)
@@ -371,7 +367,7 @@ test "agents_panel: time_label writes Today and Yesterday at HH:MM" {
 }
 
 test "agents_panel: select, state helpers and update guards" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let panel = sample_panel()
     // state helpers
     assert panel.state.connected.len() == 2u64
@@ -541,7 +537,7 @@ test "agents_panel: select, state helpers and update guards" {
 }
 
 test "agents_panel: save validates fields and builds the grant" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     // build_grant for another id returns the prudent default without touching the fields.
     let mismatch = sample_panel()
     mismatch.per_hour_field = "not-a-number".clone()
@@ -624,7 +620,7 @@ test "agents_panel: save validates fields and builds the grant" {
 }
 
 test "agents_panel: update forwards external actions" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let panel = sample_panel()
     match wf.app.agents_panel.update(
         mut panel,
@@ -690,7 +686,7 @@ test "agents_panel: reload reads clients, agents, drafts and audit from the prof
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         seed_env(dir.clone())
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let path = wf.app.agents_panel.database_path()
         assert path == std.path.join(dir.clone(), "agents.db")
 
@@ -719,14 +715,10 @@ test "agents_panel: reload reads clients, agents, drafts and audit from the prof
         assert !panel.state.loading
         assert panel.state.clients.len() == specs.len()
         assert panel.state.connected.len() == 2u64
-        match panel.state.client("codex") {
-            .Some(row) => assert row.connected,
-            .None => assert false
-        }
-        match panel.state.client("pi") {
-            .Some(row) => assert !row.connected,
-            .None => assert false
-        }
+        let .Some(row) = panel.state.client("codex") else { assert false; return }
+        assert row.connected
+        let .Some(row) = panel.state.client("pi") else { assert false; return }
+        assert !row.connected
         assert panel.state.selected == Option.Some("codex")
         assert panel.state.edit.scope == .Draft
         assert panel.state.edit.per_hour == 30u16
@@ -772,14 +764,10 @@ test "agents_panel: reload reads clients, agents, drafts and audit from the prof
         revoke_agent(path.clone(), "codex".clone(), 400i64)?
         panel.state.selected = Option.Some("ghost".clone())
         panel.reload(c.clone())
-        match panel.state.selected.clone() {
-            .Some(id) => assert id != "ghost" && wf.agents.by_id(id).is_some(),
-            .None => assert false
-        }
-        match panel.state.client("codex") {
-            .Some(row) => assert !row.connected,
-            .None => assert false
-        }
+        let .Some(id) = panel.state.selected.clone() else { assert false; return }
+        assert id != "ghost" && wf.agents.by_id(id).is_some()
+        let .Some(row) = panel.state.client("codex") else { assert false; return }
+        assert !row.connected
     }
 }
 
@@ -789,7 +777,7 @@ test "agents_panel: mark_sending, responses, fail_send and discard_draft" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         seed_env(dir.clone())
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let path = wf.app.agents_panel.database_path()
         let (d1, d2, d3, d4, d5) = seed_five_drafts(path.clone())?
 
@@ -939,7 +927,7 @@ test "agents_panel: save_grant persists the edited permissions" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         seed_env(dir.clone())
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let path = wf.app.agents_panel.database_path()
         seed_agent(path.clone(), "codex".clone(), wf.auto.Grant.default(), "tok".clone(), 100i64)?
         let panel = wf.app.agents_panel.AgentsPanel.new()
@@ -999,7 +987,7 @@ test "agents_panel: connect, write_server, apply_picked_config and disconnect" {
         let dir = std.r#test.TempDir.path(tmp)
         seed_env(dir.clone())
         let cursor = cursor_spec()
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let path = wf.app.agents_panel.database_path()
         // Cursor's default config lives at ~/.cursor/mcp.json; make its folder first.
         std.sys.Fs.make_dir_all(std.path.join(dir.clone(), ".cursor"))?
@@ -1021,14 +1009,10 @@ test "agents_panel: connect, write_server, apply_picked_config and disconnect" {
         assert panel.state.notice.is_some()
         assert panel.state.is_connected(cursor.id.clone())
         assert panel.state.selected == Option.Some(cursor.id.clone())
-        match panel.state.client(cursor.id.clone()) {
-            .Some(row) => {
+        let .Some(row) = panel.state.client(cursor.id.clone()) else { assert false; return }
                 assert row.connected
                 assert row.installed
                 assert row.config_path.is_some()
-            },
-            .None => assert false
-        }
 
         let agents = agents_at(path.clone())?
         assert agents.len() == 1u64
@@ -1067,10 +1051,8 @@ test "agents_panel: connect, write_server, apply_picked_config and disconnect" {
 
         // Reload sees the saved file as the config path.
         panel.reload(c.clone())
-        match panel.state.client(cursor.id.clone()) {
-            .Some(row) => assert row.config_path == Option.Some(picked.clone()),
-            .None => assert false
-        }
+        let .Some(row) = panel.state.client(cursor.id.clone()) else { assert false; return }
+        assert row.config_path == Option.Some(picked.clone())
 
         // A directory as the picked file fails writing the configuration.
         panel.apply_picked_config(cursor.id.clone(), dir.clone(), c.clone())
@@ -1109,7 +1091,7 @@ test "agents_panel: actions report an unreadable program path" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         seed_env(dir.clone())
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let cursor = cursor_spec()
         let panel = wf.app.agents_panel.AgentsPanel.new()
         panel.connect(cursor.id.clone(), c.clone())
@@ -1137,7 +1119,7 @@ test "agents_panel: profile open failures surface localized errors" {
         let blocked = std.path.join(dir.clone(), "blocked")
         std.sys.Fs.write(blocked.clone(), std.bytes.of_str("x"))?
         std.sys.Env.Test.set("WHATFAST_DATA_DIR", blocked)
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let open_err = c.t_args(
             "The drawer of the agents could not be opened: {error}",
             [("error", c.t("Try again."))],
@@ -1179,10 +1161,8 @@ test "agents_panel: profile open failures surface localized errors" {
         let cursor = cursor_spec()
         panel.connect(cursor.id.clone(), c.clone())
         // Token may fail or DB open fails; either way an error with user_error is reported.
-        match panel.state.error.clone() {
-            .Some(message) => assert message.contains("Try again."),
-            .None => assert false
-        }
+        let .Some(message) = panel.state.error.clone() else { assert false; return }
+        assert message.contains("Try again.")
         panel.disconnect(cursor.id.clone(), c.clone())
         // Disconnect on a blocked profile reports the open error.
         assert panel.state.error.is_some()
@@ -1191,7 +1171,7 @@ test "agents_panel: profile open failures surface localized errors" {
 
 test "agents_panel: draw renders list, permissions, audit, drafts and empty states" {
     provide { wf.platform.WinPlatform } {
-        let c = cat()
+        let c = wf.app.test_support.cat()
         let dark = wf.app.theme.palette_for_id("whatsapp-dark")
         let light = wf.app.theme.palette_for_id("whatsapp-light")
         let store = wf.model.Store.new()

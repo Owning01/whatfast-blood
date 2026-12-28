@@ -2174,7 +2174,7 @@ priv fn draw_panel(
     let root_w: ui.Sizing = if fill { .Fill } else { .Fixed { pt: width } }
     v.col("settings-root", ui.Box {
         w: root_w
-        h: .Hug
+        h: .Fill
         gap: 12.0
         pad: ui.Insets { left: 20.0, top: 20.0, right: 20.0, bottom: 24.0 }
         style: root_st
@@ -2182,7 +2182,23 @@ priv fn draw_panel(
         draw_header(mut v, framed.clone(), catalog.clone(), pal, theme)
         wf.app.uix.divider_h(mut v, "settings-header-div", pal.border)
         draw_search(mut v, framed.clone(), catalog.clone(), pal, theme)
-        draw_sections(mut v, framed, catalog, pal, theme)
+        // El cuerpo scrollea dentro de la columna (oraculo:
+        // render/settings.rs id("settings-sections") flex_1 min_h_0
+        // overflow_y_scroll track_scroll): la raiz y el area scrolleable
+        // ocupan el alto disponible para que la rueda alcance todo.
+        v.col("settings-scroll-wrap", ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 0.0
+        }, { mut v =>
+            v.scroll("settings-sections", ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: 0.0
+            }, { mut v =>
+                draw_sections(mut v, framed, catalog, pal, theme)
+            })
+        })
     }
 }
 

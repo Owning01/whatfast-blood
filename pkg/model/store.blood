@@ -77,6 +77,8 @@ pub struct Store {
     pub chat_index: Map<str, u64>
     /// Composite key (chat id + message id) -> index in the chat thread.
     pub message_index: Map<str, u64>
+    /// Rutas de media que no estan en el disco (oraculo media_presence).
+    pub media_missing: Set<str> = Set.new()
 }
 
 /// An empty store.
@@ -100,6 +102,33 @@ pub fn Store.new() -> Store {
 /// The default store, the same as [[Store.new]].
 pub fn Store.default() -> Store {
     Store.new()
+}
+
+/// Whether a media path is on the disk. Paths the model never resolved count
+/// as present, like Store::media_exists in whatfast-model.
+pub fn Store.media_exists(store: Store, path: str) -> bool {
+    if path.is_empty() {
+        return false
+    }
+    !store.media_missing.contains(path.clone())
+}
+
+/// Keeps the presence of a media path (the shell resolves it on the disk when
+/// a message or a download enters the model, never while painting).
+pub fn Store.note_media_presence(mut store: Store, path: str, exists: bool) {
+    if path.is_empty() {
+        return
+    }
+    if exists {
+        let _ = store.media_missing.remove(path.clone())
+    } else {
+        let _ = store.media_missing.insert(path.clone())
+    }
+}
+
+/// Clears every resolved presence (logout, clear media cache).
+pub fn Store.forget_media_presence(mut store: Store) {
+    store.media_missing = Set.new()
 }
 
 /// An empty store, dropping every chat, message and account field.

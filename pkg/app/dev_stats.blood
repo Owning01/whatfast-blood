@@ -420,7 +420,8 @@ pub fn draw(
         border: .Some(pal.border)
         border_w: 1.0
         radius: 8.0 * scale
-        pad: ui.Insets.all(8.0 * scale)
+        pad: ui.Insets { left: 8.0 * scale, top: 8.0 * scale, right: 8.0 * scale, bottom: 12.0 * scale }
+        clip_children: true
     })
     let log_line_st = v.style(wf.app.theme.mono_style(11.0 * scale, pal.fg))
     let empty_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
@@ -503,20 +504,28 @@ pub fn draw(
                 gap: 4.0 * scale
             }, { mut v =>
                 v.text("logs-label", catalog.t(KEY_RECENT_LOG), section_st)
-                v.col("dev-stats-logs", ui.Box {
+                // La caja de 220 fija el alto y la lista scrollea adentro
+                // (oraculo dev_stats.rs: overflow_y_scroll en dev-stats-logs).
+                v.col("dev-stats-logs-wrap", ui.Box {
                     w: .Fill
                     h: .Fixed { pt: LOG_HEIGHT * scale }
-                    gap: 4.0 * scale
-                    style: log_st
+                    gap: 0.0
                 }, { mut v =>
-                    if snap.log_tail.is_empty() {
-                        v.text("empty", empty_text, empty_st)
-                    } else {
-                        for i in 0..snap.log_tail.len() {
-                            let line = snap.log_tail[i].clone()
-                            v.text("line-${i}", line, log_line_st)
+                    v.scroll("dev-stats-log", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        gap: 4.0 * scale
+                        style: log_st
+                    }, { mut v =>
+                        if snap.log_tail.is_empty() {
+                            v.text("empty", empty_text, empty_st)
+                        } else {
+                            for i in 0..snap.log_tail.len() {
+                                let line = snap.log_tail[i].clone()
+                                v.text("line-${i}", line, log_line_st)
+                            }
                         }
-                    }
+                    })
                 })
             })
         })

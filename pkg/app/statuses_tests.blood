@@ -4,10 +4,6 @@ namespace wf.app.statuses_tests
 // expiracion, navegacion del visor, tick, editor de estados, respuestas,
 // borrado, mute/galeria, uploads, helpers y smoke de render en ui.View.
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn base_ms() -> i64 {
     1_700_000_000_000i64
 }
@@ -278,10 +274,8 @@ test "statuses: should_request retry timing and RequestStatuses" {
         _ => assert false,
     }
     assert !state.loading
-    match state.error.clone() {
-        .Some(text) => assert text == "boom",
-        .None => assert false,
-    }
+    let .Some(text) = state.error.clone() else { assert false; return }
+    assert text == "boom"
     let sampled = sample_state()
     match wf.app.statuses.update(mut state, wf.app.statuses.StatusMsg.StatusesLoaded { groups: sampled.groups.clone() }, now + 1400i64) {
         .None => (),
@@ -367,10 +361,8 @@ test "statuses: ring segments, geometry, avatar label and sender label" {
     assert wf.app.statuses.has_unseen(strip.clone(), g.clone())
     // A lower mark never moves the seen time backward.
     wf.app.statuses.mark_seen(mut strip, "alice@s.whatsapp.net", b + 1500i64)
-    match strip.seen.lookup_str("alice@s.whatsapp.net") {
-        .Some(mark) => assert mark == b + 2500i64,
-        .None => assert false,
-    }
+    let .Some(mark) = strip.seen.lookup_str("alice@s.whatsapp.net") else { assert false; return }
+    assert mark == b + 2500i64
     wf.app.statuses.mark_seen(mut strip, "alice@s.whatsapp.net", b + 4000i64)
     assert !wf.app.statuses.has_unseen(strip, g)
 
@@ -407,13 +399,9 @@ test "statuses: expiry uses expires_at_ms or 24 hours and prune drops empty grou
     let _ = open_remote(mut mut_state, 0u64, "alice@s.whatsapp.net", b + 5000i64)
     wf.app.statuses.update(mut mut_state, wf.app.statuses.StatusMsg.PruneExpired, b + 86_402_500i64)
     assert mut_state.groups.len() == 2u64
-    match mut_state.strip.viewer {
-        .Some(viewer) => {
+    let .Some(viewer) = mut_state.strip.viewer else { assert false; return }
             assert viewer.group_index == 0u64
             assert viewer.message_index == 0u64
-        },
-        .None => assert false,
-    }
     wf.app.statuses.update(mut mut_state, wf.app.statuses.StatusMsg.PruneExpired, b + 86_500_000i64)
     assert mut_state.groups.len() == 0u64
     assert mut_state.strip.viewer.is_none()
@@ -479,22 +467,16 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => {
+    let .Some(v) = st.strip.viewer else { assert false; return }
             assert v.group_index == 0u64
             assert v.message_index == 0u64
-        },
-        .None => assert false,
-    }
     assert st.strip.generation == 1u64
     assert st.strip.transition_id == 1u64
     assert st.strip.transition_forward
     assert st.seen_dirty
     assert st.strip.started_at_ms == Option<i64>.Some(now)
-    match st.strip.seen.lookup_str("alice@s.whatsapp.net") {
-        .Some(mark) => assert mark == b + 2000i64,
-        .None => assert false,
-    }
+    let .Some(mark) = st.strip.seen.lookup_str("alice@s.whatsapp.net") else { assert false; return }
+    assert mark == b + 2000i64
 
     // Forward inside the same group keeps transition_id.
     st.seen_dirty = false
@@ -502,13 +484,9 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .None => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => {
+    let .Some(v) = st.strip.viewer else { assert false; return }
             assert v.group_index == 0u64
             assert v.message_index == 1u64
-        },
-        .None => assert false,
-    }
     assert st.strip.transition_id == 1u64
     assert st.strip.generation == 2u64
     assert st.strip.started_at_ms == Option<i64>.Some(now + 100i64)
@@ -518,13 +496,9 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => {
+    let .Some(v) = st.strip.viewer else { assert false; return }
             assert v.group_index == 1u64
             assert v.message_index == 0u64
-        },
-        .None => assert false,
-    }
     assert st.strip.transition_id == 2u64
     assert st.strip.transition_forward
     assert wf.app.statuses.has_seen(st.strip.clone(), "bob@s.whatsapp.net")
@@ -536,27 +510,19 @@ test "statuses: viewer initial index, navigation across groups and close" {
         _ => assert false,
     }
     assert st.seen_dirty
-    match st.strip.viewer {
-        .Some(v) => {
+    let .Some(v) = st.strip.viewer else { assert false; return }
             assert v.group_index == 0u64
             assert v.message_index == 1u64
-        },
-        .None => assert false,
-    }
     assert st.strip.transition_id == 3u64
     assert !st.strip.transition_forward
 
     // Backward twice reaches the start and clamps there.
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.MoveViewer { forward: false }, now + 310i64)
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.MoveViewer { forward: false }, now + 320i64)
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
 
     // Forward to the end closes the viewer.
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.MoveViewer { forward: true }, now + 330i64)
@@ -578,19 +544,15 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st2.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st2.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64 && v.message_index == 0u64
     wf.app.statuses.update(mut st2, wf.app.statuses.StatusMsg.CloseViewer, now + 10i64)
     assert st2.strip.viewer.is_none()
     wf.app.statuses.update(mut st2, wf.app.statuses.StatusMsg.ReplyDraftChanged { text: "borrador" }, now + 20i64)
     wf.app.statuses.update(mut st2, wf.app.statuses.StatusMsg.OpenStatusMessage { message_id: "nope" }, now + 30i64)
     assert st2.strip.viewer.is_none()
-    match st2.toast.clone() {
-        .Some(key) => assert key == wf.app.statuses.TEXT_STATUS_UNAVAILABLE,
-        .None => assert false,
-    }
+    let .Some(key) = st2.toast.clone() else { assert false; return }
+    assert key == wf.app.statuses.TEXT_STATUS_UNAVAILABLE
 
     // OpenStatusOfChat finds the group by jid or phone.
     let st3 = sample_state()
@@ -602,10 +564,8 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st3.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64,
-        .None => assert false,
-    }
+    let .Some(v) = st3.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64
     let st4 = sample_state()
     match wf.app.statuses.update(
         mut st4,
@@ -615,10 +575,8 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st4.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st4.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64
     let st5 = sample_state()
     match wf.app.statuses.update(
         mut st5,
@@ -636,10 +594,8 @@ test "statuses: viewer initial index, navigation across groups and close" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st6.strip.viewer {
-        .Some(v) => assert v.group_index == 2u64,
-        .None => assert false,
-    }
+    let .Some(v) = st6.strip.viewer else { assert false; return }
+    assert v.group_index == 2u64
     let st7 = wf.app.statuses.StatusState.new()
     match wf.app.statuses.update(mut st7, wf.app.statuses.StatusMsg.OpenOwnStatus, now) {
         .ChoosePhoto => (),
@@ -669,19 +625,15 @@ test "statuses: tick advance, pause while replying and video statuses" {
         .None => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
     // At 7 s it advances to the second message of Alice.
     match wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.Tick, now + 7000i64) {
         .StopVideo => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 1u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 1u64
     assert st.strip.started_at_ms == Option<i64>.Some(now + 7000i64)
 
     // Next step crosses to Bob: marks him seen and returns SaveSeen.
@@ -689,10 +641,8 @@ test "statuses: tick advance, pause while replying and video statuses" {
         .SaveSeen => (),
         _ => assert false,
     }
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64 && v.message_index == 0u64
     assert wf.app.statuses.has_seen(st.strip.clone(), "bob@s.whatsapp.net")
     assert st.strip.transition_id == 2u64
     assert st.strip.transition_forward
@@ -701,10 +651,8 @@ test "statuses: tick advance, pause while replying and video statuses" {
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.ReplyDraftChanged { text: "hola" }, now + 14500i64)
     assert st.strip.reply_active
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.Tick, now + 22000i64)
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64 && v.message_index == 0u64
     assert st.strip.elapsed_ms > 0u64
     assert st.strip.started_at_ms.is_none()
     // The confirm dialog also freezes the timer.
@@ -712,10 +660,8 @@ test "statuses: tick advance, pause while replying and video statuses" {
     st.strip.reply_active = false
     st.confirm_delete = Option<str>.Some("bob-photo")
     wf.app.statuses.update(mut st, wf.app.statuses.StatusMsg.Tick, now + 30000i64)
-    match st.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = st.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64 && v.message_index == 0u64
     st.confirm_delete = Option<str>.None
 
     // TogglePause freezes and resumes manually.
@@ -757,10 +703,8 @@ test "statuses: tick advance, pause while replying and video statuses" {
     let vout = wf.app.statuses.tick_generation(mut vst, vgen, now + 60_000i64)
     assert vout.keep_running
     assert !vout.changed
-    match vst.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = vst.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
     assert vst.strip.started_at_ms.is_none()
 }
 
@@ -904,8 +848,7 @@ test "statuses: text, photo and video editor publish locally" {
         _ => assert false,
     }
     let photo = wf.app.statuses.find_status_message(state.groups.clone(), "local-status-1700000006000")
-    match photo {
-        .Some(found) => {
+    let .Some(found) = photo else { assert false; return }
             let pmsg = state.groups[found.0].messages[found.2].clone()
             match pmsg.content.clone() {
                 .Some(.Image(img)) => {
@@ -916,9 +859,6 @@ test "statuses: text, photo and video editor publish locally" {
                 },
                 _ => assert false,
             }
-        },
-        .None => assert false,
-    }
 
     // Video with basename fallback and explicit name.
     match wf.app.statuses.update(
@@ -929,8 +869,7 @@ test "statuses: text, photo and video editor publish locally" {
         .Published { message_id } => assert message_id == "local-status-1700000007000",
         _ => assert false,
     }
-    match wf.app.statuses.find_status_message(state.groups.clone(), "local-status-1700000007000") {
-        .Some(found) => {
+    let .Some(found) = wf.app.statuses.find_status_message(state.groups.clone(), "local-status-1700000007000") else { assert false; return }
             let vmsg = state.groups[found.0].messages[found.2].clone()
             match vmsg.content.clone() {
                 .Some(.Attachment(att)) => {
@@ -941,9 +880,6 @@ test "statuses: text, photo and video editor publish locally" {
                 },
                 _ => assert false,
             }
-        },
-        .None => assert false,
-    }
     match wf.app.statuses.update(
         mut state,
         wf.app.statuses.StatusMsg.PublishVideo { path: "D:\\otro.mov", file_name: "custom.mov" },
@@ -1019,10 +955,8 @@ test "statuses: replies validate connection, length and local statuses" {
         .None => (),
         _ => assert false,
     }
-    match state.toast.clone() {
-        .Some(key) => assert key == wf.app.statuses.TEXT_RECONNECT,
-        .None => assert false,
-    }
+    let .Some(key) = state.toast.clone() else { assert false; return }
+    assert key == wf.app.statuses.TEXT_RECONNECT
     assert state.reply_draft == "hola"
     assert state.strip.reply_active
     state.connected = true
@@ -1038,13 +972,9 @@ test "statuses: replies validate connection, length and local statuses" {
         .None => (),
         _ => assert false,
     }
-    match state.toast.clone() {
-        .Some(message) => {
+    let .Some(message) = state.toast.clone() else { assert false; return }
             assert message.starts_with("Message is too long (")
             assert message.contains("of 65536 bytes)")
-        },
-        .None => assert false,
-    }
     assert state.reply_draft.len() == big.len()
 
     // Custom statuses chat id is used as reply_to_chat_id.
@@ -1101,10 +1031,8 @@ test "statuses: delete confirmation, local vs remote and viewer adjustments" {
     assert state.groups.len() == 3u64
 
     wf.app.statuses.update(mut state, wf.app.statuses.StatusMsg.RequestDelete { message_id: "bob-photo" }, now + 2i64)
-    match state.confirm_delete.clone() {
-        .Some(id) => assert id == "bob-photo",
-        .None => assert false,
-    }
+    let .Some(id) = state.confirm_delete.clone() else { assert false; return }
+    assert id == "bob-photo"
     wf.app.statuses.update(mut state, wf.app.statuses.StatusMsg.CancelDelete, now + 3i64)
     assert state.confirm_delete.is_none()
     assert state.groups.len() == 3u64
@@ -1116,15 +1044,11 @@ test "statuses: delete confirmation, local vs remote and viewer adjustments" {
     }
     assert state.confirm_delete.is_none()
     assert state.groups.len() == 2u64
-    match state.toast.clone() {
-        .Some(key) => assert key == wf.app.statuses.TEXT_STATUS_DELETED,
-        .None => assert false,
-    }
+    let .Some(key) = state.toast.clone() else { assert false; return }
+    assert key == wf.app.statuses.TEXT_STATUS_DELETED
     // The viewer was on Bob (now removed): it clamps to the last group.
-    match state.strip.viewer {
-        .Some(v) => assert v.group_index == 1u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.strip.viewer else { assert false; return }
+    assert v.group_index == 1u64
 
     // Local status: no remote delete action.
     let st2 = wf.app.statuses.StatusState.new()
@@ -1168,10 +1092,8 @@ test "statuses: mute, gallery flag and settings sync" {
     }
     assert state.muted_senders.len() == 1u64
     assert state.muted_senders.contains("alice@s.whatsapp.net")
-    match state.toast.clone() {
-        .Some(key) => assert key == wf.app.statuses.TEXT_MUTED_TOAST,
-        .None => assert false,
-    }
+    let .Some(key) = state.toast.clone() else { assert false; return }
+    assert key == wf.app.statuses.TEXT_MUTED_TOAST
     match wf.app.statuses.update(
         mut state,
         wf.app.statuses.StatusMsg.MuteSender { sender_id: "alice@s.whatsapp.net" },
@@ -1222,7 +1144,7 @@ test "statuses: mute, gallery flag and settings sync" {
         dark,
         1.0,
         0i32,
-        cat(),
+        wf.app.test_support.cat(),
         Map.new(),
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
@@ -1245,13 +1167,13 @@ test "statuses: upload mapping, labels and retry" {
     let pending = msg.clone()
     pending.status = wf.protocol.MessageStatus.Pending
     assert wf.app.statuses.upload_state_of(pending.clone()) == wf.app.statuses.StatusUpload.Pending
-    assert wf.app.statuses.upload_label(pending.clone(), cat()) == "Pending"
+    assert wf.app.statuses.upload_label(pending.clone(), wf.app.test_support.cat()) == "Pending"
     assert !wf.app.statuses.upload_is_retryable(pending.clone())
 
     let failed = msg.clone()
     failed.status = wf.protocol.MessageStatus.Failed
     assert wf.app.statuses.upload_state_of(failed.clone()) == wf.app.statuses.StatusUpload.Failed
-    assert wf.app.statuses.upload_label(failed.clone(), cat()) == "Failed"
+    assert wf.app.statuses.upload_label(failed.clone(), wf.app.test_support.cat()) == "Failed"
     assert wf.app.statuses.upload_is_retryable(failed.clone())
 
     let delivered = msg.clone()
@@ -1290,7 +1212,7 @@ test "statuses: upload mapping, labels and retry" {
         .Pending => (),
         _ => assert false,
     }
-    assert wf.app.statuses.upload_label(retried, cat()) == "Pending"
+    assert wf.app.statuses.upload_label(retried, wf.app.test_support.cat()) == "Pending"
     match wf.app.statuses.update(
         mut state,
         wf.app.statuses.StatusMsg.RetryUpload { message_id: "missing" },
@@ -1319,20 +1241,12 @@ test "statuses: geometry, time labels and helper functions" {
     assert box2.1 == 440.0
 
     assert wf.app.statuses.status_photo_box(0u32, 100u32, 1.0, 800.0, 640.0).is_none()
-    match wf.app.statuses.status_photo_box(1600u32, 800u32, 1.0, 800.0, 640.0) {
-        .Some(size) => {
+    let .Some(size) = wf.app.statuses.status_photo_box(1600u32, 800u32, 1.0, 800.0, 640.0) else { assert false; return }
             assert size.0 == 800.0
             assert size.1 == 400.0
-        },
-        .None => assert false,
-    }
-    match wf.app.statuses.status_photo_box(400u32, 800u32, 1.0, 800.0, 640.0) {
-        .Some(size) => {
+    let .Some(size) = wf.app.statuses.status_photo_box(400u32, 800u32, 1.0, 800.0, 640.0) else { assert false; return }
             assert size.0 == 320.0
             assert size.1 == 640.0
-        },
-        .None => assert false,
-    }
     let fallback = wf.app.statuses.status_photo_draw_size(0u32, 0u32, 1.0, 800.0, 640.0)
     assert fallback.0 == 480.0
     assert fallback.1 == 480.0
@@ -1358,16 +1272,12 @@ test "statuses: geometry, time labels and helper functions" {
     }
 
     let img_msg = photo_msg("p1", "bob@s.whatsapp.net", "Bob", "cap", "C:\\cache\\p.jpg", b)
-    match wf.app.statuses.message_image_path(img_msg) {
-        .Some(path) => assert path == "C:\\cache\\p.jpg",
-        .None => assert false,
-    }
+    let .Some(path) = wf.app.statuses.message_image_path(img_msg) else { assert false; return }
+    assert path == "C:\\cache\\p.jpg"
     let thumb_only = img_msg.clone()
     thumb_only.content = .Some(.Image(wf.protocol.ImageContent { thumbnail_path: "t.jpg" }))
-    match wf.app.statuses.message_image_path(thumb_only) {
-        .Some(path) => assert path == "t.jpg",
-        .None => assert false,
-    }
+    let .Some(path) = wf.app.statuses.message_image_path(thumb_only) else { assert false; return }
+    assert path == "t.jpg"
     let no_img = img_msg.clone()
     no_img.content = .Some(.Image(wf.protocol.ImageContent {}))
     assert wf.app.statuses.message_image_path(no_img).is_none()
@@ -1379,37 +1289,25 @@ test "statuses: geometry, time labels and helper functions" {
     let own_flags = state.groups[0u64].clone()
     own_flags.messages[0u64].from_me = true
     assert wf.app.statuses.group_is_own(own_flags)
-    match wf.app.statuses.own_group_index(state.groups.clone()) {
-        .Some(idx) => assert idx == 2u64,
-        .None => assert false,
-    }
+    let .Some(idx) = wf.app.statuses.own_group_index(state.groups.clone()) else { assert false; return }
+    assert idx == 2u64
     assert wf.app.statuses.own_group_index([]).is_none()
-    match wf.app.statuses.last_message(state.groups[0u64].clone()) {
-        .Some(m) => assert m.id == "alice-2",
-        .None => assert false,
-    }
+    let .Some(m) = wf.app.statuses.last_message(state.groups[0u64].clone()) else { assert false; return }
+    assert m.id == "alice-2"
     assert wf.app.statuses.last_message(group("x", "X", "", [])).is_none()
-    match wf.app.statuses.group_of_chat(state.groups.clone(), wf.protocol.Chat { transport_jid: "bob@s.whatsapp.net" }) {
-        .Some(g) => assert g.sender_id == "bob@s.whatsapp.net",
-        .None => assert false,
-    }
-    match wf.app.statuses.group_of_chat(state.groups.clone(), wf.protocol.Chat { phone_number: "+549111" }) {
-        .Some(g) => assert g.sender_id == "alice@s.whatsapp.net",
-        .None => assert false,
-    }
+    let .Some(g) = wf.app.statuses.group_of_chat(state.groups.clone(), wf.protocol.Chat { transport_jid: "bob@s.whatsapp.net" }) else { assert false; return }
+    assert g.sender_id == "bob@s.whatsapp.net"
+    let .Some(g) = wf.app.statuses.group_of_chat(state.groups.clone(), wf.protocol.Chat { phone_number: "+549111" }) else { assert false; return }
+    assert g.sender_id == "alice@s.whatsapp.net"
     assert wf.app.statuses.group_of_chat(state.groups.clone(), wf.protocol.Chat { transport_jid: "no" }).is_none()
     assert wf.app.statuses.has_unseen_status(state.clone(), wf.protocol.Chat { transport_jid: "bob@s.whatsapp.net" })
     assert !wf.app.statuses.has_unseen_status(state.clone(), wf.protocol.Chat { transport_jid: "no" })
-    match wf.app.statuses.status_segments_for_chat(state.clone(), wf.protocol.Chat { transport_jid: "alice@s.whatsapp.net" }) {
-        .Some(segs) => {
+    let .Some(segs) = wf.app.statuses.status_segments_for_chat(state.clone(), wf.protocol.Chat { transport_jid: "alice@s.whatsapp.net" }) else { assert false; return }
             assert segs.len() == 2u64
             match segs[0u64] {
                 .Unseen => (),
                 .Seen => assert false,
             }
-        },
-        .None => assert false,
-    }
     assert wf.app.statuses.status_segments_for_chat(state.clone(), wf.protocol.Chat { transport_jid: "no" }).is_none()
     let marked = state.clone()
     wf.app.statuses.mark_seen(mut marked.strip, "bob@s.whatsapp.net", b + 3000i64)
@@ -1427,26 +1325,20 @@ test "statuses: geometry, time labels and helper functions" {
     assert wf.app.statuses.viewer_is_video(vstate.groups.clone(), wf.app.statuses.StatusViewer { group_index: 0u64, message_index: 0u64 })
     assert !wf.app.statuses.viewer_is_video(vstate.groups.clone(), wf.app.statuses.StatusViewer { group_index: 5u64, message_index: 0u64 })
 
-    match wf.app.statuses.find_status_message(state.groups.clone(), "alice-2") {
-        .Some(found) => {
+    let .Some(found) = wf.app.statuses.find_status_message(state.groups.clone(), "alice-2") else { assert false; return }
             assert found.0 == 0u64
             assert found.1 == "alice@s.whatsapp.net"
             assert found.2 == 1u64
-        },
-        .None => assert false,
-    }
     assert wf.app.statuses.find_status_message(state.groups.clone(), "nope").is_none()
-    match wf.app.statuses.group_index_of_sender(state.groups.clone(), "alice@s.whatsapp.net") {
-        .Some(idx) => assert idx == 0u64,
-        .None => assert false,
-    }
+    let .Some(idx) = wf.app.statuses.group_index_of_sender(state.groups.clone(), "alice@s.whatsapp.net") else { assert false; return }
+    assert idx == 0u64
     assert wf.app.statuses.group_index_of_sender(state.groups.clone(), "nope").is_none()
 
     assert wf.app.statuses.status_hour_at(b, 0i32) == "22:13"
     assert wf.app.statuses.status_hour_at(b, 60i32) == "23:13"
     assert wf.app.statuses.status_hour_at(b, -300i32) == "17:13"
     assert wf.app.statuses.status_hour(b, 0i32) == "22:13"
-    let c = cat()
+    let c = wf.app.test_support.cat()
     assert wf.app.statuses.status_time(b, b + 1000i64, 0i32, c.clone()) == "Today at 22:13"
     let tomorrow = b + 86_400_000i64
     let label = wf.app.statuses.status_time(b, tomorrow, 0i32, c.clone())
@@ -1477,7 +1369,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
     let now = b + 5000i64
     let dark = wf.app.theme.palette_for_id("whatsapp-dark")
     let light = wf.app.theme.palette_for_id("whatsapp-light")
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let state = sample_state()
     let images: Map<str, ui.ImageId> = Map.new()
     images.insert("bob-photo", ui.ImageId.none())
@@ -1923,10 +1815,8 @@ test "statuses: status video player state play pause seek expand mute and tick" 
     assert key.0 == "status@broadcast"
     assert key.1 == "vid-1"
     let attachment = wf.app.statuses.status_attachment_of(state.groups.clone(), "vid-1")
-    match attachment {
-        .Some(att) => assert att.duration_seconds == 12u32,
-        .None => assert false,
-    }
+    let .Some(att) = attachment else { assert false; return }
+    assert att.duration_seconds == 12u32
     assert wf.app.statuses.status_video_path(state.groups.clone(), "vid-1") == "C:\\cache\\clip.mp4"
     assert wf.app.statuses.status_video_duration(state.groups.clone(), "vid-1") == 12.0
     assert wf.app.statuses.status_attachment_of(state.groups.clone(), "nope").is_none()
@@ -1943,13 +1833,9 @@ test "statuses: status video player state play pause seek expand mute and tick" 
         },
         _ => assert false,
     }
-    match state.video.playback.key.clone() {
-        .Some(pair) => {
+    let .Some(pair) = state.video.playback.key.clone() else { assert false; return }
             assert pair.0 == "status@broadcast"
             assert pair.1 == "vid-1"
-        },
-        .None => assert false,
-    }
     assert state.video.playback.active
     assert state.video.playback.playing
     assert state.video.playback.muted
@@ -1969,10 +1855,8 @@ test "statuses: status video player state play pause seek expand mute and tick" 
     assert !step.video_finished
     assert state.video.playback.position > 0.99 && state.video.playback.position < 1.01
     // The viewer never auto-advances for a video.
-    match state.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
     let step2 = wf.app.statuses.tick(mut state, t1 + 500i64)
     assert step2.changed
     assert state.video.playback.position > 1.49 && state.video.playback.position < 1.51
@@ -2082,10 +1966,8 @@ test "statuses: status video player state play pause seek expand mute and tick" 
     assert !state.video.playback.playing
     assert !state.video.playback.active
     // The viewer stays open on the finished video; the next tick clears it.
-    match state.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
     let after = wf.app.statuses.tick(mut state, t1 + 10_600i64)
     assert after.keep_running
     assert !after.video_finished
@@ -2183,10 +2065,8 @@ test "statuses: pure tick prunes expired statuses and flags the refresh" {
         _ => assert false,
     }
     assert state.strip.requested_at_ms == Option<i64>.Some(b)
-    match wf.app.statuses.refresh_due_at_ms(state.clone()) {
-        .Some(at) => assert at == b + 45_000i64,
-        .None => assert false,
-    }
+    let .Some(at) = wf.app.statuses.refresh_due_at_ms(state.clone()) else { assert false; return }
+    assert at == b + 45_000i64
     assert !wf.app.statuses.should_refresh(state.clone(), b + 44_999i64)
     assert wf.app.statuses.should_refresh(state.clone(), b + 45_000i64)
     // A tick before 45 s does not flag the refresh.
@@ -2249,10 +2129,8 @@ test "statuses: pure tick prunes expired statuses and flags the refresh" {
     assert after_exp.changed
     assert exp_state.groups.len() == 2u64
     assert exp_state.groups[0u64].sender_id == "bob@s.whatsapp.net"
-    match exp_state.strip.viewer {
-        .Some(v) => assert v.group_index == 0u64 && v.message_index == 0u64,
-        .None => assert false,
-    }
+    let .Some(v) = exp_state.strip.viewer else { assert false; return }
+    assert v.group_index == 0u64 && v.message_index == 0u64
 
     // When the open status expires and nothing is left, the viewer closes and
     // the host is asked to stop the video.

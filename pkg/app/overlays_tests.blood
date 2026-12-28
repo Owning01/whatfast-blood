@@ -4,14 +4,6 @@ namespace wf.app.overlays_tests
 // QR helpers, confirmations, pairing/lock/PIN/create-group transitions and
 // smoke renders in dark, light and scaled views.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.001
-}
-
 priv fn en_catalog() -> wf.i18n.Catalog needs { std.sys.Fs } {
     wf.i18n.load_from_dir("pkg/i18n/locales")
 }
@@ -118,12 +110,12 @@ test "overlays: constants, colors and dialog sizes match the oracle" {
     assert wf.app.overlays.normalized_scale(2.0) == 1.5
 
     assert wf.app.overlays.dialog_width(1.0, 1000.0) == 380.0
-    assert approx(wf.app.overlays.dialog_width(1.0, 300.0), 276.0)
+    assert wf.app.test_support.approx(wf.app.overlays.dialog_width(1.0, 300.0), 276.0)
     assert wf.app.overlays.dialog_width(1.25, 1000.0) == 475.0
-    assert approx(wf.app.overlays.dialog_width(1.25, 400.0), 368.0)
+    assert wf.app.test_support.approx(wf.app.overlays.dialog_width(1.25, 400.0), 368.0)
     assert wf.app.overlays.dialog_width(1.0, 0.0) == 380.0
     assert wf.app.overlays.create_group_width(1.0, 1000.0) == 440.0
-    assert approx(wf.app.overlays.create_group_width(1.0, 300.0), 276.0)
+    assert wf.app.test_support.approx(wf.app.overlays.create_group_width(1.0, 300.0), 276.0)
     assert wf.app.overlays.create_group_width(1.5, 1000.0) == 660.0
     assert wf.app.overlays.create_group_max_height(1.0) == 560.0
     assert wf.app.overlays.create_group_max_height(1.25) == 700.0
@@ -378,10 +370,8 @@ test "overlays: pairing transitions and deterministic QR helpers" {
         assert state.pairing.qr_code == "qr-1"
         assert state.pairing.qr_expires_at_ms == 1000i64
         assert wf.app.overlays.qr_code(state.pairing.clone()) == "qr-1"
-        match wf.app.overlays.qr_payload(state.pairing.clone()) {
-            .Some(code) => assert code == "qr-1",
-            .None => assert false,
-        }
+        let .Some(code) = wf.app.overlays.qr_payload(state.pairing.clone()) else { assert false; return }
+        assert code == "qr-1"
         assert !wf.app.overlays.qr_expired(state.pairing.clone(), 999i64)
         assert wf.app.overlays.qr_expired(state.pairing.clone(), 1000i64)
         assert wf.app.overlays.qr_expired(state.pairing.clone(), 2000i64)
@@ -633,10 +623,8 @@ test "overlays: app lock key handling, digits, backspace, escape and unlock" {
         assert wrong_handled
         assert state.locked
         assert state.pin_buffer.is_empty()
-        match state.lock_error.clone() {
-            .Some(message) => assert message == "Wrong PIN. Try again.",
-            .None => assert false,
-        }
+        let .Some(message) = state.lock_error.clone() else { assert false; return }
+        assert message == "Wrong PIN. Try again."
     
         // Unlock button with an invalid buffer keeps the lock and clears it.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.LockKey { key: "9" }, cat.clone())
@@ -690,45 +678,33 @@ test "overlays: pin dialog validation, enable and disable" {
         assert state.pin_dialog.is_none()
     
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.OpenPinDialog { mode: wf.app.overlays.PinDialogMode.Enable }, cat.clone())
-        match state.pin_dialog.clone() {
-            .Some(dialog) => {
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
                 assert dialog.mode == wf.app.overlays.PinDialogMode.Enable
                 assert dialog.pin.is_empty()
                 assert dialog.repeat.is_empty()
                 assert dialog.error.is_none()
-            }
-            .None => assert false,
-        }
     
         // Too short -> length error, dialog stays open.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangePin { text: "123" }, cat.clone())
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitPinDialog, cat.clone()))
-        match state.pin_dialog.clone() {
-            .Some(dialog) => {
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
                 assert dialog.pin == "123"
                 match dialog.error.clone() {
                     .Some(message) => assert message == "The PIN needs 4 to 8 digits",
                     .None => assert false,
                 }
-            }
-            .None => assert false,
-        }
     
         // Valid PINs that differ -> mismatch error, dialog stays open.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangePin { text: " 1234 " }, cat.clone())
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangePinRepeat { text: "1235" }, cat.clone())
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitPinDialog, cat.clone()))
-        match state.pin_dialog.clone() {
-            .Some(dialog) => {
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
                 assert dialog.pin == " 1234 "
                 assert dialog.repeat == "1235"
                 match dialog.error.clone() {
                     .Some(message) => assert message == "The two PINs are not the same",
                     .None => assert false,
                 }
-            }
-            .None => assert false,
-        }
     
         // Matching trimmed PINs -> EnableAppLock with the trimmed PIN.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangePinRepeat { text: " 1234 " }, cat.clone())
@@ -752,16 +728,12 @@ test "overlays: pin dialog validation, enable and disable" {
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.OpenPinDialog { mode: wf.app.overlays.PinDialogMode.Disable }, cat.clone())
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangePin { text: "0000" }, cat.clone())
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitPinDialog, cat.clone()))
-        match state.pin_dialog.clone() {
-            .Some(dialog) => {
+        let .Some(dialog) = state.pin_dialog.clone() else { assert false; return }
                 assert dialog.mode == wf.app.overlays.PinDialogMode.Disable
                 match dialog.error.clone() {
                     .Some(message) => assert message == "Wrong PIN. Try again.",
                     .None => assert false,
                 }
-            }
-            .None => assert false,
-        }
         assert state.lock_hash == hash
         assert state.locked
     
@@ -789,51 +761,33 @@ test "overlays: create group dialog, submit, response and failure" {
         assert state.create_group.is_none()
     
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.OpenCreateGroup, cat.clone())
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.name.is_empty()
                 assert group.filter.is_empty()
                 assert group.selected.len() == 0u64
                 assert !group.pending
-            }
-            .None => assert false,
-        }
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangeGroupName { text: " Team " }, cat.clone())
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangeGroupFilter { text: "an" }, cat.clone())
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.name == " Team "
                 assert group.filter == "an"
-            }
-            .None => assert false,
-        }
     
         // No participants: submit does nothing.
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitCreateGroup, cat.clone()))
-        match state.create_group.clone() {
-            .Some(group) => assert !group.pending,
-            .None => assert false,
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert !group.pending
     
         // Toggle participants on and off.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "a@s" }, cat.clone())
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "b@s" }, cat.clone())
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.selected.len() == 2u64
                 assert group.selected[0u64].clone() == "a@s"
                 assert group.selected[1u64].clone() == "b@s"
-            }
-            .None => assert false,
-        }
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "a@s" }, cat.clone())
-        match state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = state.create_group.clone() else { assert false; return }
                 assert group.selected.len() == 1u64
                 assert group.selected[0u64].clone() == "b@s"
-            }
-            .None => assert false,
-        }
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "a@s" }, cat.clone())
     
         // Valid submit trims the name, marks pending and emits the request.
@@ -847,10 +801,8 @@ test "overlays: create group dialog, submit, response and failure" {
             }
             _ => assert false,
         }
-        match state.create_group.clone() {
-            .Some(group) => assert group.pending,
-            .None => assert false,
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert group.pending
         // While pending, a second submit is ignored.
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitCreateGroup, cat.clone()))
     
@@ -860,20 +812,16 @@ test "overlays: create group dialog, submit, response and failure" {
             .CreateGroupFailed { message } => assert message == "The group could not be created",
             _ => assert false,
         }
-        match state.create_group.clone() {
-            .Some(group) => assert !group.pending,
-            .None => assert false,
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert !group.pending
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitCreateGroup, cat.clone())
         let transport_failed = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.CreateGroupFailed, cat.clone())
         match transport_failed {
             .CreateGroupFailed { message } => assert message == "The group could not be created",
             _ => assert false,
         }
-        match state.create_group.clone() {
-            .Some(group) => assert !group.pending,
-            .None => assert false,
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert !group.pending
     
         // A successful response closes the dialog and returns the created chat.
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitCreateGroup, cat.clone())
@@ -893,10 +841,8 @@ test "overlays: create group dialog, submit, response and failure" {
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ChangeGroupName { text: "   " }, cat.clone())
         let _ = wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.ToggleGroupParticipant { jid: "a@s" }, cat.clone())
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.SubmitCreateGroup, cat.clone()))
-        match state.create_group.clone() {
-            .Some(group) => assert !group.pending,
-            .None => assert false,
-        }
+        let .Some(group) = state.create_group.clone() else { assert false; return }
+        assert !group.pending
         assert is_none_action(wf.app.overlays.update(mut state, wf.app.overlays.OverlaysMsg.CloseCreateGroup, cat.clone()))
         assert state.create_group.is_none()
     }
@@ -1229,13 +1175,9 @@ test "overlays: pin dialog, create group and combined overlay renders" {
     
         // Pending switches the fields to disabled boxes and updates labels.
         let pending_state = group_state.clone()
-        match pending_state.create_group.clone() {
-            .Some(group) => {
+        let .Some(group) = pending_state.create_group.clone() else { assert false; return }
                 group.pending = true
                 pending_state.create_group = Option.Some(group)
-            }
-            .None => assert false,
-        }
         let v7 = ui.View.new<wf.app.overlays.OverlaysMsg>(8192u64, 1000.0, 760.0)
         wf.app.overlays.draw_create_group(pending_state, chats.clone(), true, 1.0, dark.clone(), cat.clone(), mut v7)
         assert v7.node_count() > 20u64

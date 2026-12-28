@@ -3,14 +3,8 @@ namespace wf.app.tokens_tests
 // Tests de wf.app.tokens: constantes, normalizacion de escala, metricas,
 // parseo de colores y sombras, resolucion de temas y mapeo a la interfaz.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 { diff = -diff }
-    diff < 0.0001
-}
-
 priv fn rgba_near(a: wf.app.tokens.Rgba, b: wf.app.tokens.Rgba) -> bool {
-    approx(a.r, b.r) && approx(a.g, b.g) && approx(a.b, b.b) && approx(a.a, b.a)
+    wf.app.test_support.approx_tight(a.r, b.r) && wf.app.test_support.approx_tight(a.g, b.g) && wf.app.test_support.approx_tight(a.b, b.b) && wf.app.test_support.approx_tight(a.a, b.a)
 }
 
 priv fn color_of(mapped: Map<str, wf.app.tokens.Rgba>, key: str) -> wf.app.tokens.Rgba {
@@ -38,13 +32,13 @@ test "tokens: design constants match the oracle" {
 test "tokens: normalized_ui_scale clamps, rounds to tenths and handles NaN" {
     assert wf.app.tokens.normalized_ui_scale(1.0) == 1.0
     assert wf.app.tokens.normalized_ui_scale(1.5) == 1.5
-    assert approx(wf.app.tokens.normalized_ui_scale(0.4), 1.0)
-    assert approx(wf.app.tokens.normalized_ui_scale(-2.0), 1.0)
-    assert approx(wf.app.tokens.normalized_ui_scale(3.0), 1.5)
-    assert approx(wf.app.tokens.normalized_ui_scale(1.24), 1.2)
-    assert approx(wf.app.tokens.normalized_ui_scale(1.26), 1.3)
-    assert approx(wf.app.tokens.normalized_ui_scale(std.f32.NAN), 1.0)
-    assert approx(wf.app.tokens.normalized_ui_scale(std.f32.INFINITY), 1.5)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(0.4), 1.0)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(-2.0), 1.0)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(3.0), 1.5)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(1.24), 1.2)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(1.26), 1.3)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(std.f32.NAN), 1.0)
+    assert wf.app.test_support.approx_tight(wf.app.tokens.normalized_ui_scale(std.f32.INFINITY), 1.5)
 }
 
 test "tokens: font sizes and radii scale like the oracle" {
@@ -53,7 +47,7 @@ test "tokens: font sizes and radii scale like the oracle" {
     assert one.mono_font_size == 13.0
     let mid = wf.app.tokens.font_sizes(1.25)
     assert mid.font_size == 20.0
-    assert approx(mid.mono_font_size, 16.25)
+    assert wf.app.test_support.approx_tight(mid.mono_font_size, 16.25)
 
     let modern = wf.app.tokens.RadiusSpec.for_style(wf.core.theme.ThemeVisualStyle.Modern)
     assert modern.sm == 6.0
@@ -86,16 +80,16 @@ test "tokens: font sizes and radii scale like the oracle" {
 test "tokens: metrics normalize the scale and multiply every length" {
     let m = wf.app.tokens.Metrics.new(1.24, wf.core.theme.ThemeVisualStyle.Modern)
     assert m.scale == 1.2
-    assert approx(m.radii.sm, 7.2)
-    assert approx(m.radii.md, 9.6)
-    assert approx(m.radii.lg, 14.4)
+    assert wf.app.test_support.approx_tight(m.radii.sm, 7.2)
+    assert wf.app.test_support.approx_tight(m.radii.md, 9.6)
+    assert wf.app.test_support.approx_tight(m.radii.lg, 14.4)
     assert m.radii.full == 999.0
-    assert approx(m.titlebar_height, 45.6)
-    assert approx(m.header_height, 67.2)
-    assert approx(m.composer_height, 72.0)
-    assert approx(m.nav_rail_width, 67.2)
-    assert approx(m.chat_list_width, 360.0)
-    assert approx(m.chat_list_min_width, 312.0)
+    assert wf.app.test_support.approx_tight(m.titlebar_height, 45.6)
+    assert wf.app.test_support.approx_tight(m.header_height, 67.2)
+    assert wf.app.test_support.approx_tight(m.composer_height, 72.0)
+    assert wf.app.test_support.approx_tight(m.nav_rail_width, 67.2)
+    assert wf.app.test_support.approx_tight(m.chat_list_width, 360.0)
+    assert wf.app.test_support.approx_tight(m.chat_list_min_width, 312.0)
 
     let clamped = wf.app.tokens.Metrics.new(9.0, wf.core.theme.ThemeVisualStyle.Skeuomorphic)
     assert clamped.scale == 1.5
@@ -124,13 +118,13 @@ test "tokens: parse_color accepts hex forms, rgb/rgba and percentages" {
     let slash = wf.app.tokens.parse_color("rgb(0 255 0 / 50%)") ?? six
     assert rgba_near(slash, wf.app.tokens.Rgba.srgb_u8(0u8, 255u8, 0u8, 0.5))
     let pct = wf.app.tokens.parse_color("rgba(100%, 0%, 50%, 25%)") ?? six
-    assert approx(pct.r, 1.0)
-    assert approx(pct.g, 0.0)
-    assert approx(pct.b, 0.5)
-    assert approx(pct.a, 0.25)
+    assert wf.app.test_support.approx_tight(pct.r, 1.0)
+    assert wf.app.test_support.approx_tight(pct.g, 0.0)
+    assert wf.app.test_support.approx_tight(pct.b, 0.5)
+    assert wf.app.test_support.approx_tight(pct.a, 0.25)
     let clamped = wf.app.tokens.parse_color("rgb(300, -5, 0)") ?? six
-    assert approx(clamped.r, 1.0)
-    assert approx(clamped.g, 0.0)
+    assert wf.app.test_support.approx_tight(clamped.r, 1.0)
+    assert wf.app.test_support.approx_tight(clamped.g, 0.0)
     assert wf.app.tokens.parse_color("nope") is .None
     assert wf.app.tokens.parse_color("rgba(1, 2)") is .None
     assert wf.app.tokens.parse_color("rgb(1, 2, 3, 4, 5)") is .None
@@ -246,12 +240,12 @@ test "tokens: apply_theme, accessibility and scale return the derived values" {
     let applied = wf.app.tokens.apply_theme(dark, 1.25)
     assert applied.mode_dark
     // 1.25 se normaliza a 1.3 antes de calcular las medidas y las fuentes.
-    assert approx(applied.metrics.scale, 1.3)
+    assert wf.app.test_support.approx_tight(applied.metrics.scale, 1.3)
     assert applied.radius == applied.metrics.radii.sm
     assert applied.radius_lg == applied.metrics.radii.lg
     assert applied.font_size == applied.fonts.font_size
-    assert approx(applied.font_size, 16.0 * 1.3)
-    assert approx(applied.mono_font_size, 13.0 * 1.3)
+    assert wf.app.test_support.approx_tight(applied.font_size, 16.0 * 1.3)
+    assert wf.app.test_support.approx_tight(applied.mono_font_size, 13.0 * 1.3)
     assert applied.scrollbar_show_always
     let light = wf.app.tokens.app_theme(wf.core.theme.ThemeAppearance.Light)
     let applied_light = wf.app.tokens.apply_theme(light, 1.0)
@@ -262,19 +256,19 @@ test "tokens: apply_theme, accessibility and scale return the derived values" {
     assert !off.applied
     let on_dark = wf.app.tokens.apply_accessibility_colors(true, true, fg)
     assert on_dark.applied
-    assert approx(on_dark.muted_foreground.a, 0.92)
-    assert approx(on_dark.border.a, 0.45)
+    assert wf.app.test_support.approx_tight(on_dark.muted_foreground.a, 0.92)
+    assert wf.app.test_support.approx_tight(on_dark.border.a, 0.45)
     assert rgba_near(on_dark.ring, wf.app.tokens.Rgba.srgb_u8(0x38u8, 0xbdu8, 0xf8u8, 1.0))
     let on_light = wf.app.tokens.apply_accessibility_colors(true, false, fg)
     assert on_light.applied
-    assert approx(on_light.border.a, 0.55)
+    assert wf.app.test_support.approx_tight(on_light.border.a, 0.55)
     assert rgba_near(on_light.ring, wf.app.tokens.Rgba.srgb_u8(0x00u8, 0x52u8, 0xccu8, 1.0))
 
     let scaled = wf.app.tokens.apply_theme_scale(1.25)
     assert scaled.scale == 1.3
     assert scaled.rem == scaled.fonts.font_size
-    assert approx(scaled.fonts.font_size, 16.0 * 1.3)
-    assert approx(scaled.fonts.mono_font_size, 13.0 * 1.3)
+    assert wf.app.test_support.approx_tight(scaled.fonts.font_size, 16.0 * 1.3)
+    assert wf.app.test_support.approx_tight(scaled.fonts.mono_font_size, 13.0 * 1.3)
     let clamped = wf.app.tokens.apply_theme_scale(9.0)
     assert clamped.scale == 1.5
     assert clamped.rem == 24.0
@@ -284,6 +278,6 @@ test "tokens: Rgba helpers convert to ui.Color and multiply alpha" {
     let c = wf.app.tokens.Rgba.srgb_u8(0x38u8, 0xbdu8, 0xf8u8, 1.0)
     assert c.to_ui() == ui.Color.srgb(0x38u8, 0xbdu8, 0xf8u8, 1.0)
     let dim = c.opacity(0.5)
-    assert approx(dim.a, 0.5)
+    assert wf.app.test_support.approx_tight(dim.a, 0.5)
     assert dim.r == c.r
 }

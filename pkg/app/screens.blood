@@ -606,6 +606,13 @@ pub struct ScreenContext {
     pub group_is_group: bool
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Estado vivo de la lista de archivados: comparte los campos
+    /// chat_list_* del SidebarState del host (el oraculo usa el mismo
+    /// chat_scroll para chats y archivados).
+    pub archive_scroll: f32 = 0.0
+    pub archive_view_h: f32 = 0.0
+    pub archive_bar_drag: bool = false
+    pub archive_bar_grab: f32 = 0.0
 }
 
 /// Un contexto por defecto: catalogo fallback, tema oscuro, escala 1.0.
@@ -692,6 +699,8 @@ pub enum ScreenMsg {
     Emoji { msg: wf.app.emoji_panel.EmojiMsg }
     Member { msg: wf.app.members.MemberMsg }
     DevStats { msg: wf.app.dev_stats.Msg }
+    /// Mensajes de la lista de archivados (fila, rueda y barra de scroll).
+    ArchiveSidebar { msg: wf.app.sidebar.SidebarMsg }
 }
 
 /// Lo que la capa le pide al host despues de update.
@@ -726,6 +735,8 @@ pub enum ScreenAction {
     Emoji { action: wf.app.emoji_panel.EmojiAction }
     Members { action: wf.app.members.MemberAction }
     DevStats { msg: wf.app.dev_stats.Msg }
+    /// Reenviar el mensaje al SidebarState del host.
+    ArchiveSidebar { msg: wf.app.sidebar.SidebarMsg }
 }
 
 /// Aplica un evento de pantalla al estado y devuelve la accion del host.
@@ -754,6 +765,7 @@ pub fn update(
             ScreenAction.CloseScreen
         }
         .OpenChat { chat_id } => ScreenAction.OpenChat { chat_id: chat_id }
+        .ArchiveSidebar { msg } => ScreenAction.ArchiveSidebar { msg: msg }
         .Status { msg } => {
             let action = wf.app.statuses.update(mut state.statuses, msg, ctx.now_ms)
             match action {
@@ -1117,10 +1129,23 @@ pub fn draw_inline_panel(
     }
 }
 
-/// Envuelve un SidebarMsg del render de archivados en ScreenMsg.
+/// Envuelve un SidebarMsg del render de archivados en ScreenMsg: la fila
+/// abre el chat y la rueda/barra viajan al SidebarState del host.
 priv fn wrap_sidebar_msg(move m: wf.app.sidebar.SidebarMsg) -> ScreenMsg {
     match move m {
-        .RowClicked { chat_id } => ScreenMsg.OpenChat { chat_id: chat_id }
+        .RowClicked { chat_id } => ScreenMsg.OpenChat { chat_id: chat_id },
+        .ChatListWheel { dy } => ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListWheel { dy: dy }
+        },
+        .ChatListBarDown { y } => ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarDown { y: y }
+        },
+        .ChatListBarMove { y } => ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarMove { y: y }
+        },
+        .ChatListBarUp => ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarUp
+        },
         _ => ScreenMsg.Noop
     }
 }
@@ -1222,40 +1247,33 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             }, { mut v =>
                 let title_st = v.style(wf.app.theme.bold_style(24.0 * scale, pal.fg))
                 v.text("inline-statuses-title", catalog.t("States"), title_st)
-                wf.app.uix.icon_btn(
-                    mut v,
-                    "inline-statuses-new",
-                    22.0 * scale,
-                    12.0 * scale,
-                    .Plus,
-                    pal.fg,
-                    Option<ui.Color>.None,
-                    pal.bg_hover,
-                    11.0 * scale,
-                    ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto },
-                )
+                // Boton de estado nuevo: circulo de 22 con borde del color
+                // del texto (oraculo render_states, sidebar.rs:523-546).
+                let new_st = v.style(ui.Style {
+                    bg: .None
+                    border: .Some(pal.fg)
+                    border_w: 1.5 * scale
+                    hover_bg: .Some(pal.bg_hover)
+                    radius: 999.0
+                })
+                v.row("inline-statuses-new", ui.Box {
+                    w: .Fixed { pt: 22.0 * scale }
+                    h: .Fixed { pt: 22.0 * scale }
+                    align: .Center
+                    justify: .Center
+                    style: new_st
+                }, { mut v =>
+                    v.on_click(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto })
+                    wf.app.uix.icon_view(mut v, "ic", 12.0 * scale, .Plus, pal.fg, 1.7)
+                })
             })
         })
         let statuses = state.statuses.clone()
-        if statuses.groups.is_empty() {
-            let muted_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg_muted))
-            let empty_label = if statuses.loading {
-                catalog.t("Loading.")
-            } else {
-                catalog.t("No statuses yet")
-            }
-            v.col("inline-statuses-empty", ui.Box {
-                w: .Fill
-                h: .Fill
-                align: .Center
-                justify: .Center
-                pad: ui.Insets.all(16.0 * scale)
-            }, { mut v =>
-                v.text("inline-statuses-empty-label", empty_label, muted_st)
-            })
-        } else if statuses.gallery {
-            let tz = ctx.tz_offset_min
-            let now = ctx.now_ms
+        let tz = ctx.tz_offset_min
+        let now = ctx.now_ms
+        // La galeria se evalua antes del estado vacio: ella misma dibuja su
+        // mensaje cuando no hay grupos visibles (oraculo draw_gallery).
+        if statuses.gallery {
             let avail_w = std.f32.max(width - 32.0 * scale, 64.0 * scale)
             v.scope(
                 "inline-statuses-gallery-scope",
@@ -1263,112 +1281,109 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                 { mut child =>
                     wf.app.statuses.draw_gallery_in(
                         mut child,
-                        statuses,
-                        ctx.avatars,
-                        ctx.images,
+                        statuses.clone(),
+                        ctx.avatars.clone(),
+                        ctx.images.clone(),
                         pal,
                         scale,
                         tz,
-                        catalog,
+                        catalog.clone(),
                         now,
                         avail_w,
                     )
                 },
             )
-        } else {
-            let tz = ctx.tz_offset_min
-            let now = ctx.now_ms
-            let avatars = ctx.avatars
-            v.scroll("inline-statuses-list", ui.Box {
-                w: .Fill
-                h: .Fill
-                gap: 0.0
-            }, { mut v =>
-                // Fila "Mi estado" (status-my-status del oraculo).
-                v.col("inline-status-own", ui.Box {
+            return
+        }
+        let groups = statuses.groups.clone()
+        let visible: Vec<u64> = []
+        for i in 0..groups.len() {
+            let group = groups[i].clone()
+            let muted = statuses.muted_senders.contains(group.sender_id.clone())
+            if !muted && !wf.app.statuses.group_is_own(group.clone()) && !group.messages.is_empty() {
+                visible.push(i)
+            }
+        }
+        let avatars = ctx.avatars.clone()
+        v.scroll("inline-statuses-list", ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 0.0
+        }, { mut v =>
+            // La fila "Mi estado" siempre esta, aun sin estados propios ni de
+            // contactos (draw_list del oraculo la dibuja antes del vacio).
+            draw_inline_own_status(
+                mut v,
+                statuses.clone(),
+                avatars.clone(),
+                pal,
+                scale,
+                tz,
+                now,
+                catalog.clone(),
+            )
+            // El oraculo solo dibuja la fila propia y, si hay grupos, la
+            // seccion RECENT con una fila por autor (sin estados extra de
+            // carga, error o vacio).
+            if !groups.is_empty() {
+                let recent_st = v.style(wf.app.theme.semi_style(11.5 * scale, pal.fg_muted))
+                v.row("inline-status-recent", ui.Box {
                     w: .Fill
                     h: .Hug
-                    gap: 4.0 * scale
                     pad: ui.Insets {
-                        left: 16.0 * scale
-                        top: 12.0 * scale
-                        right: 16.0 * scale
-                        bottom: 12.0 * scale
+                        left: 19.0 * scale
+                        top: 45.0 * scale
+                        right: 19.0 * scale
+                        bottom: 22.0 * scale
                     }
                 }, { mut v =>
-                    v.row("inline-status-own-row", ui.Box {
-                        w: .Fill
-                        h: .Hug
-                        gap: 12.0 * scale
-                        align: .Center
-                    }, { mut v =>
-                        v.on_click(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto })
-                        let ring_st = v.style(ui.Style {
-                            bg: .Some(pal.bg_elevated)
-                            radius: 23.0 * scale
-                        })
-                        v.row("inline-status-own-ring", ui.Box {
-                            w: .Fixed { pt: 46.0 * scale }
-                            h: .Fixed { pt: 46.0 * scale }
-                            align: .Center
-                            justify: .Center
-                            style: ring_st
-                        }, { mut v =>
-                            wf.app.uix.icon_view(mut v, "ic", 22.0 * scale, .Users, pal.fg_muted, 1.6)
-                        })
-                        v.col("inline-status-own-text", ui.Box {
-                            w: .Fill
-                            h: .Hug
-                            gap: 2.0 * scale
-                        }, { mut v =>
-                            v.text("own-title", catalog.t("My status"), v.style(wf.app.theme.semi_style(15.0 * scale, pal.fg)))
-                            v.text("own-sub", catalog.t("Click to add a status update"), v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted)))
-                        })
-                    })
+                    v.text("recent-label", catalog.t(wf.app.statuses.TEXT_RECENT), recent_st)
                 })
-                if !statuses.groups.is_empty() {
-                    let recent_st = v.style(ui.Style {
-                        font: ui.Font.aligned(11.5 * scale, ui.FACE_SEMIBOLD, .Left)
-                        color: .Some(pal.fg_muted)
-                    })
-                    v.row("inline-status-recent", ui.Box {
-                        w: .Fill
-                        h: .Hug
-                        pad: ui.Insets {
-                            left: 19.0 * scale
-                            top: 45.0 * scale
-                            right: 19.0 * scale
-                            bottom: 22.0 * scale
-                        }
-                    }, { mut v =>
-                        v.text("recent-label", catalog.t("RECENT"), recent_st)
-                    })
-                    for i in 0..statuses.groups.len() {
-                        draw_inline_status_row(
-                            mut v,
-                            i,
-                            statuses.groups[i],
-                            statuses.strip,
-                            avatars,
-                            pal,
-                            scale,
-                            tz,
-                            now,
-                            catalog,
-                        )
-                    }
+                for k in 0..visible.len() {
+                    let gi = visible[k]
+                    draw_inline_status_row(
+                        mut v,
+                        gi,
+                        groups[gi].clone(),
+                        statuses.clone(),
+                        avatars.clone(),
+                        pal,
+                        scale,
+                        tz,
+                        now,
+                        catalog.clone(),
+                    )
                 }
-            })
-        }
+            }
+        })
     })
 }
 
-/// Una fila de la vista inline de estados: anillo/avatar, nombre y hora.
-priv fn draw_inline_status_row(
+/// Imagen de avatar de un grupo de estados: por id del remitente y, si no
+/// hay, por su telefono (misma regla que statuses.blood avatar_image_of).
+priv fn status_avatar_image(avatars: Map<str, ui.ImageId>, group: wf.protocol.StatusGroup) -> ui.ImageId {
+    match avatars.lookup_str(group.sender_id) {
+        .Some(id) => id,
+        .None => match avatars.lookup_str(group.sender_phone_number) {
+            .Some(id) => id,
+            .None => ui.ImageId.none(),
+        },
+    }
+}
+
+/// El anillo de "Mi estado" es un unico tramo sin ver, como en el oraculo.
+priv fn own_status_segments() -> Vec<wf.app.statuses.StatusSegment> {
+    let out: Vec<wf.app.statuses.StatusSegment> = []
+    out.push(wf.app.statuses.StatusSegment.Unseen)
+    out
+}
+
+/// Fila "Mi estado" completa de la columna inline: port de draw_own_row
+/// (statuses.blood): anillo con avatar, badge +, hora del ultimo estado
+/// propio y botones View status / Trash cuando hay algo publicado.
+priv fn draw_inline_own_status(
     mut v: ui.View<ScreenMsg>,
-    index: u64,
-    group: wf.protocol.StatusGroup,
-    strip: wf.app.statuses.StatusStripState,
+    statuses: wf.app.statuses.StatusState,
     avatars: Map<str, ui.ImageId>,
     pal: wf.app.theme.Palette,
     scale: f32,
@@ -1376,40 +1391,186 @@ priv fn draw_inline_status_row(
     now: i64,
     catalog: wf.i18n.Catalog,
 ) {
-    let label = wf.app.statuses.sender_label(group)
-    let own = wf.app.statuses.group_is_own(group)
-    let unseen = wf.app.statuses.has_unseen(strip, group)
-    let last_ts = if group.messages.is_empty() {
-        0i64
-    } else {
-        group.messages[group.messages.len() - 1u64].timestamp_ms
+    let groups = statuses.groups.clone()
+    let own_index = wf.app.statuses.own_group_index(groups.clone())
+    let own_message: Option<wf.protocol.Message> = Option.None
+    let own_group: Option<wf.protocol.StatusGroup> = Option.None
+    let own_image = ui.ImageId.none()
+    match own_index {
+        .Some(index) => {
+            let group = groups[index].clone()
+            own_image = status_avatar_image(avatars.clone(), group.clone())
+            own_message = wf.app.statuses.last_message(group.clone())
+            own_group = Option<wf.protocol.StatusGroup>.Some(group)
+        },
+        .None => (),
     }
-    let time_label = wf.app.statuses.status_time(last_ts, now, tz, catalog)
-    let open_msg = if own {
-        ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.OpenOwnStatus }
-    } else {
-        ScreenMsg.Status {
-            msg: wf.app.statuses.StatusMsg.OpenViewer {
-                group_index: index
-                sender_id: group.sender_id.clone()
-                initial_message: Option<u64>.None
+    let row_st = v.style(ui.Style {
+        bg: .None
+        hover_bg: .Some(pal.bg_hover)
+    })
+    let name_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
+    let sub_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
+    let ring_size = wf.app.statuses.RING_SIZE * scale
+    let badge_size = wf.app.statuses.OWN_BADGE_SIZE * scale
+    let own_group_paint = match own_group.clone() {
+        .Some(group) => group,
+        .None => wf.protocol.StatusGroup {
+            sender_id: wf.app.statuses.ME_SENDER_ID.clone()
+            sender_name: "You"
+            sender_phone_number: ""
+            messages: []
+        },
+    }
+    let badge_st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        radius: badge_size * 0.5
+    })
+    let white_ink = ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0)
+    let has_own = own_group.is_some()
+    v.row("inline-status-own", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 12.0 * scale
+        pad: ui.Insets.xy(16.0 * scale, 12.0 * scale)
+        align: .Center
+        style: row_st
+    }, { mut v =>
+        // El anillo abre el visor solo con estado propio; si no, el selector
+        // de foto (oraculo render_own_ring).
+        v.stack("inline-status-own-avatar", ui.Box {
+            w: .Fixed { pt: ring_size }
+            h: .Fixed { pt: ring_size }
+        }, { mut v =>
+            let ring_click = if has_own {
+                ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.OpenOwnStatus }
+            } else {
+                ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto }
             }
+            v.on_click(ring_click)
+            wf.app.statuses.status_avatar(
+                mut v,
+                "ring-face",
+                own_group_paint.clone(),
+                own_status_segments(),
+                own_image,
+                ring_size,
+                pal,
+            )
+            v.row("inline-status-own-badge-wrap", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .End
+                justify: .End
+            }, { mut v =>
+                v.row("inline-status-own-badge", ui.Box {
+                    w: .Fixed { pt: badge_size }
+                    h: .Fixed { pt: badge_size }
+                    align: .Center
+                    justify: .Center
+                    style: badge_st
+                }, { mut v =>
+                    // El circulito "+" abre el selector de foto.
+                    v.on_click(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto })
+                    let icon_size = badge_size * 0.62
+                    v.canvas_static("plus", ui.Size { w: icon_size, h: icon_size }, { mut c =>
+                        let st = ui.canvas.StrokeStyle {
+                            width: std.f32.max(icon_size * 0.16, 1.0)
+                            ink: white_ink
+                            caps: ui.CAP_ROUND
+                            ..ui.canvas.StrokeStyle.plain(white_ink)
+                        }
+                        c.line(ui.canvas.Pt.new(icon_size * 0.15, icon_size * 0.5), ui.canvas.Pt.new(icon_size * 0.85, icon_size * 0.5), st)
+                        c.line(ui.canvas.Pt.new(icon_size * 0.5, icon_size * 0.15), ui.canvas.Pt.new(icon_size * 0.5, icon_size * 0.85), st)
+                    })
+                })
+            })
+        })
+        v.col("inline-status-own-text", ui.Box {
+            w: .Fill
+            h: .Hug
+            gap: 2.0 * scale
+        }, { mut v =>
+            // El texto invita a agregar un estado: abre el selector de foto.
+            v.on_click(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.ChoosePhoto })
+            v.text("own-name", catalog.t(wf.app.statuses.TEXT_MY_STATUS), name_st)
+            match own_message.clone() {
+                .Some(message) => {
+                    let when = wf.app.statuses.status_time(message.timestamp_ms, now, tz, catalog.clone())
+                    v.text("own-time", when, sub_st)
+                },
+                .None => {
+                    v.text("own-hint", catalog.t(wf.app.statuses.TEXT_ADD_STATUS_HINT), sub_st)
+                },
+            }
+        })
+        match own_message.clone() {
+            .Some(message) => {
+                wf.app.uix.action_btn(
+                    mut v,
+                    "inline-own-view",
+                    catalog.t(wf.app.statuses.TEXT_VIEW_STATUS),
+                    false,
+                    false,
+                    pal,
+                    scale,
+                    ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.OpenOwnStatus },
+                )
+                wf.app.uix.icon_btn(
+                    mut v,
+                    "inline-own-delete",
+                    std.f32.max(26.0 * scale, 22.0),
+                    16.0 * scale,
+                    .Trash,
+                    pal.fg_muted,
+                    Option<ui.Color>.None,
+                    pal.bg_hover,
+                    13.0 * scale,
+                    ScreenMsg.Status {
+                        msg: wf.app.statuses.StatusMsg.RequestDelete { message_id: message.id.clone() }
+                    },
+                )
+            },
+            .None => (),
+        }
+    })
+}
+
+/// Una fila de la vista inline de estados: anillo/avatar, nombre, hora y
+/// boton para silenciar al remitente (draw_status_row del oraculo).
+priv fn draw_inline_status_row(
+    mut v: ui.View<ScreenMsg>,
+    group_index: u64,
+    group: wf.protocol.StatusGroup,
+    state: wf.app.statuses.StatusState,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz: i32,
+    now: i64,
+    catalog: wf.i18n.Catalog,
+) {
+    let sender_id = group.sender_id.clone()
+    let label = wf.app.statuses.sender_label(group.clone())
+    let mark = state.strip.seen.lookup_str(sender_id.clone())
+    let ring_segments = wf.app.statuses.status_segments(group.clone(), mark)
+    let image = status_avatar_image(avatars.clone(), group.clone())
+    let newest = wf.app.statuses.newest_status_ms(group.clone())
+    let time_label = wf.app.statuses.status_time(newest, now, tz, catalog.clone())
+    let open_msg = ScreenMsg.Status {
+        msg: wf.app.statuses.StatusMsg.OpenViewer {
+            group_index: group_index
+            sender_id: sender_id.clone()
+            initial_message: Option<u64>.None
         }
     }
     let row_st = v.style(ui.Style {
+        bg: .None
         hover_bg: .Some(pal.bg_hover)
-        radius: 8.0 * scale
     })
-    let mark = strip.seen.lookup_str(group.sender_id)
-    let ring_segments = wf.app.statuses.status_segments(group, mark)
-    let avatar_img: ui.ImageId = match avatars.lookup_str(group.sender_id) {
-        .Some(id) => id,
-        .None => match avatars.lookup_str(group.sender_phone_number) {
-            .Some(id) => id,
-            .None => ui.ImageId.none(),
-        },
-    }
-    v.row("inline-status-${index}", ui.Box {
+    let name_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
+    let time_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
+    v.row("inline-status-${group_index}", ui.Box {
         w: .Fill
         h: .Hug
         gap: 12.0 * scale
@@ -1421,22 +1582,83 @@ priv fn draw_inline_status_row(
         wf.app.statuses.status_avatar(
             mut v,
             "inline-status-avatar",
-            group,
+            group.clone(),
             ring_segments,
-            avatar_img,
-            46.0 * scale,
+            image,
+            wf.app.statuses.RING_SIZE * scale,
             pal,
         )
+        // El toque abre el estado del autor; mantenerlo apretado amplia su
+        // foto (oraculo avatar_gesture del anillo).
+        let ring_key = "inline-status-ring:${sender_id}"
+        let ring_sender = sender_id.clone()
+        let ring_name = label.clone()
+        let ring_path = match state.avatar_paths.lookup_str(sender_id.clone()) {
+            .Some(value) => value,
+            .None => "".clone(),
+        }
+        let ring_index = group_index
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, .. } => .Send(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.AvatarPressed {
+                key: ring_key.clone(),
+                at_ns: ev.time_ns,
+            } }),
+            .Up { button: .Left } => .Send(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.AvatarClicked {
+                key: ring_key.clone(),
+                at_ns: ev.time_ns,
+                path: ring_path.clone(),
+                name: ring_name.clone(),
+                group_index: ring_index,
+                sender_id: ring_sender.clone(),
+            } }),
+            .Cancel => .Send(ScreenMsg.Status { msg: wf.app.statuses.StatusMsg.AvatarPressCancelled }),
+            _ => .Pass,
+        })
         v.col("inline-status-text", ui.Box {
             w: .Fill
             h: .Hug
             gap: 2.0 * scale
         }, { mut v =>
-            let name_st = v.style(wf.app.theme.semi_style(15.0 * scale, pal.fg))
-            let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
             v.text("inline-status-name", label, name_st)
-            v.text("inline-status-time", time_label, time_st)
+            v.row("inline-status-meta", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 6.0 * scale
+                align: .Center
+            }, { mut v =>
+                v.text("inline-status-time", time_label, time_st)
+                match wf.app.statuses.last_message(group.clone()) {
+                    .Some(message) => {
+                        match wf.app.statuses.upload_state_of(message.clone()) {
+                            .Pending => {
+                                let up_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+                                v.text("inline-status-upload", wf.app.statuses.upload_label(message.clone(), catalog.clone()), up_st)
+                            },
+                            .Failed => {
+                                let up_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.danger))
+                                v.text("inline-status-upload", wf.app.statuses.upload_label(message.clone(), catalog.clone()), up_st)
+                            },
+                            _ => (),
+                        }
+                    },
+                    .None => (),
+                }
+            })
         })
+        wf.app.uix.icon_btn(
+            mut v,
+            "inline-status-mute",
+            std.f32.max(28.0 * scale, 22.0),
+            15.0 * scale,
+            .Mute,
+            pal.fg_muted,
+            Option<ui.Color>.None,
+            pal.bg_hover,
+            14.0 * scale,
+            ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.MuteSender { sender_id: sender_id.clone() }
+            },
+        )
     })
 }
 
@@ -1550,18 +1772,25 @@ pub fn draw_inline_newsletters(
             }, { mut v =>
                 let title_st = v.style(wf.app.theme.bold_style(24.0 * scale, pal.fg))
                 v.text("inline-${key}-title", catalog.t("Channels"), title_st)
-                wf.app.uix.icon_btn(
-                    mut v,
-                    "inline-${key}-new",
-                    22.0 * scale,
-                    12.0 * scale,
-                    .Plus,
-                    pal.fg,
-                    Option<ui.Color>.None,
-                    pal.bg_hover,
-                    11.0 * scale,
-                    ScreenMsg.Newsletter { msg: wf.app.newsletters.NewsletterMsg.OpenCreate },
-                )
+                // Boton de canal nuevo: circulo de 22 con anillo gris
+                // (muted_foreground al 55%), oraculo render_channels.
+                let new_st = v.style(ui.Style {
+                    bg: .None
+                    border: .Some(pal.fg_muted.with_alpha(0.55))
+                    border_w: 2.0 * scale
+                    hover_bg: .Some(pal.bg_hover)
+                    radius: 999.0
+                })
+                v.row("inline-${key}-new", ui.Box {
+                    w: .Fixed { pt: 22.0 * scale }
+                    h: .Fixed { pt: 22.0 * scale }
+                    align: .Center
+                    justify: .Center
+                    style: new_st
+                }, { mut v =>
+                    v.on_click(ScreenMsg.Newsletter { msg: wf.app.newsletters.NewsletterMsg.OpenCreate })
+                    wf.app.uix.icon_view(mut v, "ic", 12.0 * scale, .Plus, pal.fg, 1.7)
+                })
             })
         })
         let newsletters = state.newsletters.clone()
@@ -1844,7 +2073,9 @@ pub fn draw_settings_responsive(
     let pal = ctx.pal
     let catalog = ctx.catalog.clone()
     let width = settings_width(ctx)
-    let column_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
+    // Sin clip_children: el panel interno scrollea y recortar aca cortaria
+    // el area desplazable antes de que llegue al final del contenido.
+    let column_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.col("settings-responsive", ui.Box {
         w: .Fixed { pt: width }
         h: .Fill
@@ -1873,6 +2104,44 @@ pub fn draw_screen_settings(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
         let settings = state.settings.clone()
         v.col("screen-body-settings", ui.Box { w: .Fill, h: .Fill }, { mut v =>
             draw_settings_responsive(mut v, settings, ctx.clone())
+        })
+    })
+}
+
+/// Settings como capa sobre el layout de chats (oraculo render/mod.rs:
+/// .when(sidebar_view == Settings) render_settings; la conversacion sigue
+/// visible a la derecha del panel). El panel ocupa settings_width y el resto
+/// de la capa atrapa los clics para no tocar la conversacion de abajo.
+pub fn draw_settings_overlay(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: ScreenContext) {
+    let pal = ctx.pal
+    let catalog = ctx.catalog.clone()
+    let settings = state.settings.clone()
+    let width = settings_width(ctx.clone())
+    let panel_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
+    v.row("settings-overlay", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, ScreenMsg.Back)
+        v.on_click(ScreenMsg.Noop)
+        v.col("settings-panel-col", ui.Box {
+            w: .Fixed { pt: width }
+            h: .Fill
+            style: panel_st
+        }, { mut v =>
+            v.on_click(ScreenMsg.Noop)
+            v.scope(
+                "settings-scope",
+                { move m => ScreenMsg.Settings { msg: move m } },
+                { mut child =>
+                    wf.app.settings_panel.draw_with_width(
+                        settings,
+                        catalog.clone(),
+                        width,
+                        mut child,
+                    )
+                },
+            )
+        })
+        v.col("settings-overlay-filler", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            v.on_click(ScreenMsg.Noop)
         })
     })
 }
@@ -1928,6 +2197,12 @@ pub fn draw_inline_archive(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: 
         sb.tz_offset_min = ctx.tz_offset_min
         sb.filter = wf.app.sidebar.SidebarFilter.Archived
         sb.view = wf.app.navrail.SidebarView.Archived
+        // Offset, alto visible y arrastre viven en el host: la lista no se
+        // reinicia en cada cuadro.
+        sb.chat_list_scroll = ctx.archive_scroll
+        sb.chat_list_view_h = ctx.archive_view_h
+        sb.chat_list_bar_drag = ctx.archive_bar_drag
+        sb.chat_list_bar_grab = ctx.archive_bar_grab
         let store = ctx.store.clone()
         let avatars = ctx.avatars.clone()
         v.scope(

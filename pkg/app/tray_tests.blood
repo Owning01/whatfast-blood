@@ -117,10 +117,8 @@ test "tray: clicks and menu commands produce the oracle effects" {
     }
     // El menu tiene sus dos filas.
     let rows = wf.app.tray.Tray.menu(tray)
-    match rows {
-        .Some(items) => assert items.len() == 2u64,
-        .None => assert false,
-    }
+    let .Some(items) = rows else { assert false; return }
+    assert items.len() == 2u64
     // El clic D-Bus por id 1 abre y por id 2 sale.
     let by_id = wf.app.tray.Tray.on_event(mut tray, wf.app.tray.TrayEvent.MenuClick { id: 1i32 })
     assert by_id.len() == 1u64

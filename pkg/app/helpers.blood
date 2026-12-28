@@ -388,6 +388,10 @@ pub fn identity_hue(key: str) -> f32 {
     (key.hash() % 24u64).to_f32() * 15.0 / 360.0
 }
 
+/// Cuanto dura una pulsacion sobre una foto de perfil para ampliarla en vez
+/// de tratarla como toque corto (oraculo AVATAR_HOLD).
+pub const AVATAR_HOLD_NS: u64 = 450_000_000u64
+
 /// A round avatar that always centres its content: the cached photo when we
 /// have one, otherwise tinted initials, otherwise a person glyph.
 ///

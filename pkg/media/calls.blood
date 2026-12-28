@@ -421,6 +421,52 @@ pub fn Capture.close(mut c: Capture) needs { wf.platform.WinPlatform } {
 }
 
 // ---------------------------------------------------------------------------
+// Speaker playback of the live call through winmm waveOut (16 kHz mono s16le)
+// ---------------------------------------------------------------------------
+
+/// The speaker of the live call: PCM frames from the peer go out in order.
+pub struct Playback {
+    pub active: bool,
+}
+
+pub fn Playback.open() -> Result<Playback, str> needs { wf.platform.WinPlatform } {
+    if !wf.platform.audio_out_open(RATE, 1u32) {
+        return Result.Err("the speaker could not open")
+    }
+    Result.Ok(Playback { active: true })
+}
+
+/// Queues one frame of the peer (16 kHz mono s16le) in the speaker.
+pub fn Playback.write(p: Playback, pcm: Vec<i16>) needs { wf.platform.WinPlatform } {
+    if !p.active || pcm.len() == 0u64 {
+        return
+    }
+    let bytes = std.bytes.Bytes.new()
+    for i in 0..pcm.len() {
+        let raw = pcm[i].to_u16()
+        bytes.push_byte(((raw & 0xffu16) >> 0u16).to_u8())
+        bytes.push_byte(((raw >> 8u16) & 0xffu16).to_u8())
+    }
+    let _ = wf.platform.audio_out_write(bytes.view_of())
+}
+
+/// Drops whatever is still queued in the speaker.
+pub fn Playback.flush(p: Playback) needs { wf.platform.WinPlatform } {
+    if !p.active {
+        return
+    }
+    let _ = wf.platform.audio_out_flush()
+}
+
+/// Closes the speaker (closing is also what ends the queued sound).
+pub fn Playback.close(mut p: Playback) needs { wf.platform.WinPlatform } {
+    if p.active {
+        let _ = wf.platform.audio_out_close()
+    }
+    p.active = false
+}
+
+// ---------------------------------------------------------------------------
 // Call video (H.264 640x360 @ 15 fps, ported from call_video.rs)
 // ---------------------------------------------------------------------------
 

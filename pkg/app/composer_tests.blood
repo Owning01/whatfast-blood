@@ -4,30 +4,6 @@ namespace wf.app.composer_tests
 // emojis y reacciones, enlace, respuesta/edicion, envio de texto y adjuntos,
 // stickers, quick ask, encuestas, nota de voz y el reductor update.
 
-priv fn solid_png(width: u32, height: u32, red: u8, green: u8, blue: u8, alpha: u8) -> Vec<u8> {
-    let pixels: Vec<u8> = Vec.filled<u8>(width.to_u64() * height.to_u64() * 4u64, 0u8)
-    let at: u64 = 0u64
-    while at + 4u64 <= pixels.len() {
-        pixels[at] = red
-        pixels[at + 1u64] = green
-        pixels[at + 2u64] = blue
-        pixels[at + 3u64] = alpha
-        at += 4u64
-    }
-    let made: Result<Vec<u8>, image.Error> = try {
-        .Ok(image.png_encode(image.Image { w: width, h: height, pixels: pixels })?)
-    } catch {
-        e => .Err(e)
-    }
-    match made {
-        .Ok(bytes) => bytes,
-        .Err(_) => {
-            assert false
-            []
-        },
-    }
-}
-
 priv fn base_state() -> wf.app.composer.ComposerState {
     let state = wf.app.composer.ComposerState.new()
     state.store.set_connection_state(wf.protocol.ConnectionState.Connected)
@@ -109,18 +85,6 @@ priv fn poll_message(chat_id: str, id: str) -> wf.protocol.Message {
         chat_id: chat_id.clone()
         content: .Some(.Poll(poll_content("Pregunta")))
     }
-}
-
-priv fn same_strs(actual: Vec<str>, expected: [str]) -> bool {
-    if actual.len() != expected.len() {
-        return false
-    }
-    for i in 0..actual.len() {
-        if actual[i] != expected[i] {
-            return false
-        }
-    }
-    true
 }
 
 priv fn expect_err_toast(actions: Vec<wf.app.composer.ComposerAction>, catalog: wf.i18n.Catalog) -> bool {
@@ -319,10 +283,8 @@ test "composer: draft restore, remove, remap, link draft and clear all" {
     assert wf.app.composer.restore_failed_edit(mut edit_state, "c1".clone(), "m5".clone(), "texto".clone())
     let edit_draft = wf.app.composer.get_draft(edit_state.clone(), "c1")
     assert edit_draft.text == "texto"
-    match edit_draft.editing_message_id.clone() {
-        .Some(value) => assert value == "m5",
-        .None => assert false,
-    }
+    let .Some(value) = edit_draft.editing_message_id.clone() else { assert false; return }
+    assert value == "m5"
     assert edit_state.text == "texto"
 
     // remove_chat_draft
@@ -831,15 +793,11 @@ test "composer: reactions for emoji dedupe, order and details modal" {
     assert other[0].sender_name == "Carla"
     assert wf.app.composer.reactions_for_emoji(m.clone(), "nope".clone()).len() == 0u64
 
-    match wf.app.composer.ReactionDetails.new("c1".clone(), m.clone(), thumbs.clone()) {
-        .Some(details) => {
+    let .Some(details) = wf.app.composer.ReactionDetails.new("c1".clone(), m.clone(), thumbs.clone()) else { assert false; return }
             assert details.chat_id == "c1"
             assert details.message_id == "m1"
             assert details.emoji == thumbs
             assert details.reactions.len() == 3u64
-        },
-        .None => assert false,
-    }
     assert wf.app.composer.ReactionDetails.new("c1".clone(), m.clone(), "nope".clone()).is_none()
 
     let state = base_state()
@@ -862,10 +820,8 @@ test "composer: reactions for emoji dedupe, order and details modal" {
     updated.reactions.push(reaction("d@lid".clone(), "Dario".clone(), thumbs.clone(), 500i64, false))
     store_message(mut state, updated.clone())
     wf.app.composer.refresh_reaction_details(mut state)
-    match state.reaction_details.clone() {
-        .Some(details) => assert details.reactions.len() == 4u64,
-        .None => assert false,
-    }
+    let .Some(details) = state.reaction_details.clone() else { assert false; return }
+    assert details.reactions.len() == 4u64
     // Refresh while another chat is selected closes the modal.
     let switched = state.clone()
     switched.store.select_chat("other".clone())
@@ -958,10 +914,8 @@ test "composer: link preview debounce, dismiss and responses" {
     let state = base_state()
     wf.app.composer.refresh_composer_link(mut state, "mira https://example.com/a".clone(), 1_000i64)
     assert state.composer_link.pending_url == "https://example.com/a"
-    match state.composer_link.pending_since_ms.clone() {
-        .Some(value) => assert value == 1_000i64,
-        .None => assert false,
-    }
+    let .Some(value) = state.composer_link.pending_since_ms.clone() else { assert false; return }
+    assert value == 1_000i64
     assert state.composer_link.url.is_empty()
     assert wf.app.composer.poll_composer_link(mut state, 1_799i64).len() == 0u64
     let requested = wf.app.composer.poll_composer_link(mut state, 1_800i64)
@@ -1115,10 +1069,8 @@ test "composer: reply, edit and cancel edit flows" {
     assert state.replying_to_message_id.is_none()
     assert state.drafts_dirty
     let edit_draft = wf.app.composer.get_draft(state.clone(), "g1")
-    match edit_draft.editing_message_id.clone() {
-        .Some(id) => assert id == "m2",
-        .None => assert false,
-    }
+    let .Some(id) = edit_draft.editing_message_id.clone() else { assert false; return }
+    assert id == "m2"
     assert edit_draft.reply_to_message_id.is_none()
     // No selected chat -> false.
     let no_chat = base_state()
@@ -1231,17 +1183,11 @@ test "composer: switch_chat loads drafts, clears trays and handles recording" {
     assert state.typing_signal.is_none()
     assert state.text == "borrador d1"
     assert state.replying_to_message_id.is_some()
-    match state.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = state.recording.clone() else { assert false; return }
             assert rec.discarded
             assert !rec.finishing
-        },
-        .None => assert false,
-    }
-    match state.store.selected_chat_id.clone() {
-        .Some(id) => assert id == "d1",
-        .None => assert false,
-    }
+    let .Some(id) = state.store.selected_chat_id.clone() else { assert false; return }
+    assert id == "d1"
 
     // A finishing recording is kept when switching.
     let state2 = base_state()
@@ -1270,13 +1216,9 @@ test "composer: switch_chat loads drafts, clears trays and handles recording" {
         .RequestMentionDirectory { chat_id } => assert chat_id == "g2",
         _ => assert false,
     }
-    match state2.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = state2.recording.clone() else { assert false; return }
             assert rec.finishing
             assert !rec.discarded
-        },
-        .None => assert false,
-    }
     assert state2.mention_directory_pending.contains("g2".clone())
 
     // Same chat keeps trays and doesn't re-cancel.
@@ -1357,10 +1299,8 @@ test "composer: send_text validation, offline outbox and connected send" {
     assert queued.chat_id == "c1"
     assert queued.text == "hola"
     assert queued.reply_to_chat_id == "g9"
-    match queued.reply_to_message_id.clone() {
-        .Some(id) => assert id == "pm1",
-        .None => assert false,
-    }
+    let .Some(id) = queued.reply_to_message_id.clone() else { assert false; return }
+    assert id == "pm1"
     assert queued.mentions.len() == 1u64
     assert queued.mentions[0].jid == "a@lid"
     assert offline.text.is_empty()
@@ -1394,10 +1334,8 @@ test "composer: send_text validation, offline outbox and connected send" {
             assert request.mentioned_jids[0] == "a@lid"
             assert pending.chat_id == "c1"
             assert pending.draft_text == "  hola @Ana  "
-            match pending.reply_to_message_id.clone() {
-                .Some(id) => assert id == "m1",
-                .None => assert false,
-            }
+            let .Some(id) = pending.reply_to_message_id.clone() else { assert false; return }
+            assert id == "m1"
             assert pending.mentions.len() == 1u64
             assert pending.draft_id.is_none()
         },
@@ -1427,10 +1365,8 @@ test "composer: send_text validation, offline outbox and connected send" {
         .SendText { request, pending } => {
             assert request.reply_to_message_id == "pm2"
             assert request.reply_to_chat_id == "g1"
-            match pending.reply_to_message_id.clone() {
-                .Some(id) => assert id == "m1",
-                .None => assert false,
-            }
+            let .Some(id) = pending.reply_to_message_id.clone() else { assert false; return }
+            assert id == "m1"
         },
         _ => assert false,
     }
@@ -1511,16 +1447,6 @@ test "composer: enter-to-send helpers, handle_enter and submit dispatch" {
 // Adjuntos: staging, drop, envio, media y acciones
 // ---------------------------------------------------------------------------
 
-priv fn has_action_recorder_cancel(actions: Vec<wf.app.composer.ComposerAction>) -> bool {
-    for i in 0..actions.len() {
-        match actions[i].clone() {
-            .RecorderCancel { .. } => return true,
-            _ => (),
-        }
-    }
-    false
-}
-
 priv fn has_action_recorder_stop(actions: Vec<wf.app.composer.ComposerAction>) -> bool {
     for i in 0..actions.len() {
         match actions[i].clone() {
@@ -1543,8 +1469,8 @@ test "composer: attachment drop resolution, staging, placeholders and failed ret
         let vid = wf.model.join_path(dir.clone(), "clip.mp4")
         let bad = wf.model.join_path(dir.clone(), "malo.png")
         let missing = wf.model.join_path(dir.clone(), "no-existe.png")
-        std.sys.Fs.write(png1.clone(), solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
-        std.sys.Fs.write(png2.clone(), solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
+        std.sys.Fs.write(png1.clone(), wf.app.test_support.solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
+        std.sys.Fs.write(png2.clone(), wf.app.test_support.solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
         std.sys.Fs.write(txt.clone(), std.bytes.of_str("hola"))?
         std.sys.Fs.write(vid.clone(), std.bytes.of_str("video"))?
         std.sys.Fs.write(bad.clone(), std.bytes.of_str("no es png"))?
@@ -1759,8 +1685,8 @@ test "composer: send_pending_attachments batches, captions, validation and guard
         let png2 = wf.model.join_path(dir.clone(), "dos.png")
         let txt = wf.model.join_path(dir.clone(), "nota.txt")
         let txt2 = wf.model.join_path(dir.clone(), "nota2.txt")
-        std.sys.Fs.write(png1.clone(), solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
-        std.sys.Fs.write(png2.clone(), solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
+        std.sys.Fs.write(png1.clone(), wf.app.test_support.solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
+        std.sys.Fs.write(png2.clone(), wf.app.test_support.solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
         std.sys.Fs.write(txt.clone(), std.bytes.of_str("hola"))?
         std.sys.Fs.write(txt2.clone(), std.bytes.of_str("chau"))?
 
@@ -1814,10 +1740,8 @@ test "composer: send_pending_attachments batches, captions, validation and guard
                 assert pending.chat_id == "c1"
                 assert pending.draft_text == "  epigrafe  "
                 assert pending.image_path == png1
-                match pending.reply_to_message_id.clone() {
-                    .Some(id) => assert id == "m1",
-                    .None => assert false,
-                }
+                let .Some(id) = pending.reply_to_message_id.clone() else { assert false; return }
+                assert id == "m1"
             },
             _ => assert false,
         }
@@ -1844,16 +1768,12 @@ test "composer: send_pending_attachments batches, captions, validation and guard
                 assert pending.chat_id == "c1"
                 assert pending.draft_text.is_empty()
                 assert pending.reply_to_message_id.is_none()
-                match pending.tray_file.clone() {
-                    .Some(pair) => {
+                let .Some(pair) = pending.tray_file.clone() else { assert false; return }
                         assert pair.0 == txt
                         match pair.1 {
                             .Document => (),
                             _ => assert false,
                         }
-                    },
-                    .None => assert false,
-                }
             },
             _ => assert false,
         }
@@ -1887,10 +1807,8 @@ test "composer: send_pending_attachments batches, captions, validation and guard
                 assert outgoing.caption == "cap"
                 assert outgoing.reply_to_message_id == "m1"
                 assert pending.draft_text == "  cap  "
-                match pending.reply_to_message_id.clone() {
-                    .Some(id) => assert id == "m1",
-                    .None => assert false,
-                }
+                let .Some(id) = pending.reply_to_message_id.clone() else { assert false; return }
+                assert id == "m1"
             },
             _ => assert false,
         }
@@ -1948,8 +1866,8 @@ test "composer: media editor, edited picture and attachment sending" {
         let png1 = wf.model.join_path(dir.clone(), "uno.png")
         let png2 = wf.model.join_path(dir.clone(), "dos.png")
         let txt = wf.model.join_path(dir.clone(), "nota.txt")
-        std.sys.Fs.write(png1.clone(), solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
-        std.sys.Fs.write(png2.clone(), solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
+        std.sys.Fs.write(png1.clone(), wf.app.test_support.solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
+        std.sys.Fs.write(png2.clone(), wf.app.test_support.solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
         std.sys.Fs.write(txt.clone(), std.bytes.of_str("hola"))?
 
         // Replace existing photo in tray.
@@ -2263,10 +2181,8 @@ test "composer: sticker preparation, sending, library guards and sound" {
         .ChooseSticker { prompt, chat_id, reply_to_message_id } => {
             assert prompt == "Choose an image to turn into a sticker"
             assert chat_id == "c1"
-            match reply_to_message_id {
-                .Some(id) => assert id == "m1",
-                .None => assert false,
-            }
+            let .Some(id) = reply_to_message_id else { assert false; return }
+            assert id == "m1"
         },
         _ => assert false,
     }
@@ -2479,14 +2395,10 @@ test "composer: quick ask open, submit, fail, cancel and answers" {
         .QuickAskOpened { chat_id } => assert chat_id == "c1",
         _ => assert false,
     }
-    match state.quick_ask.chat_id.clone() {
-        .Some(id) => assert id == "c1",
-        .None => assert false,
-    }
-    match state.quick_ask.agent.clone() {
-        .Some(id) => assert id == "a1",
-        .None => assert false,
-    }
+    let .Some(id) = state.quick_ask.chat_id.clone() else { assert false; return }
+    assert id == "c1"
+    let .Some(id) = state.quick_ask.agent.clone() else { assert false; return }
+    assert id == "a1"
     let closed = wf.app.composer.close_quick_ask(mut state)
     assert closed.len() == 1u64
     match closed[0].clone() {
@@ -2549,10 +2461,8 @@ test "composer: quick ask open, submit, fail, cancel and answers" {
     failed.quick_ask.pending = Option.Some("c1".clone())
     wf.app.composer.quick_ask_failed(mut failed, "sin respuesta".clone())
     assert failed.quick_ask.pending.is_none()
-    match failed.quick_ask.error.clone() {
-        .Some(message) => assert message == "sin respuesta",
-        .None => assert false,
-    }
+    let .Some(message) = failed.quick_ask.error.clone() else { assert false; return }
+    assert message == "sin respuesta"
     let cancelled = base_state()
     cancelled.quick_ask.chat_id = Option.Some("c1".clone())
     cancelled.quick_ask.pending = Option.Some("c1".clone())
@@ -2571,10 +2481,8 @@ test "composer: quick ask open, submit, fail, cancel and answers" {
     open.text = "borrador".clone()
     wf.app.composer.update_active_draft_text(mut open, "borrador".clone())
     let delivered = wf.app.composer.receive_agent_answer(mut open, "respuesta".clone())
-    match delivered {
-        .Some(chat_id) => assert chat_id == "c1",
-        .None => assert false,
-    }
+    let .Some(chat_id) = delivered else { assert false; return }
+    assert chat_id == "c1"
     assert open.text == "borrador\nrespuesta"
     assert open.cursor == open.text.len()
     assert wf.app.composer.get_draft(open.clone(), "c1").text == "borrador\nrespuesta"
@@ -2644,20 +2552,16 @@ test "composer: send_agent_draft validation and action" {
     offline.store.set_connection_state(wf.protocol.ConnectionState.Offline)
     let off_out = wf.app.composer.send_agent_draft(mut offline, 7i64, "c1".clone(), "hola".clone(), cat.clone())
     assert !off_out.accepted
-    match off_out.error.clone() {
-        .Some(message) => assert message == "Reconnect to WhatsApp before sending",
-        .None => assert false,
-    }
+    let .Some(message) = off_out.error.clone() else { assert false; return }
+    assert message == "Reconnect to WhatsApp before sending"
     assert off_out.action.is_none()
 
     let blank = base_state()
     use_chat(mut blank, "c1", .Direct)
     let blank_out = wf.app.composer.send_agent_draft(mut blank, 7i64, "c1".clone(), "   ".clone(), cat.clone())
     assert !blank_out.accepted
-    match blank_out.error.clone() {
-        .Some(message) => assert message == "Type a message before sending",
-        .None => assert false,
-    }
+    let .Some(message) = blank_out.error.clone() else { assert false; return }
+    assert message == "Type a message before sending"
     assert blank_out.action.is_none()
 
     let state = base_state()
@@ -2679,10 +2583,8 @@ test "composer: send_agent_draft validation and action" {
                 assert pending.draft_text == "hola"
                 assert pending.reply_to_message_id.is_none()
                 assert pending.mentions.len() == 0u64
-                match pending.draft_id {
-                    .Some(id) => assert id == 7i64,
-                    .None => assert false,
-                }
+                let .Some(id) = pending.draft_id else { assert false; return }
+                assert id == 7i64
             },
             _ => assert false,
         },
@@ -2720,10 +2622,8 @@ test "composer: poll optimistic vote, apply, restore and vote generations" {
     store_message(mut state, poll_message("c1".clone(), "p1".clone()))
     store_message(mut state, text_message("c1".clone(), "t1".clone(), false, "hola".clone()))
     let prev = wf.app.composer.apply_poll_vote(mut state.store, "c1".clone(), "p1".clone(), ["A"])
-    match prev.clone() {
-        .Some(content) => assert content.total_voters == 2u32,
-        .None => assert false,
-    }
+    let .Some(content) = prev.clone() else { assert false; return }
+    assert content.total_voters == 2u32
     match state.store.message_by_id("c1".clone(), "p1".clone()) {
         .Some(message) => match message.content.clone() {
             .Some(.Poll(poll)) => {
@@ -2767,27 +2667,19 @@ test "composer: poll optimistic vote, apply, restore and vote generations" {
     }
     assert votes.poll_vote_generations.contains_str(wf.app.composer.pair_key("c1".clone(), "p1".clone()))
     let key = wf.app.composer.pair_key("c1".clone(), "p1".clone())
-    match votes.pending_poll_votes.lookup_str(key.clone()) {
-        .Some(intent) => {
+    let .Some(intent) = votes.pending_poll_votes.lookup_str(key.clone()) else { assert false; return }
             assert intent.generation == 1u64
             assert intent.previous.total_voters == 2u32
-        },
-        .None => assert false,
-    }
     let second = wf.app.composer.vote_poll(mut votes, "p1".clone(), ["B"])
     match second[0].clone() {
         .VotePoll { generation, .. } => assert generation == 2u64,
         _ => assert false,
     }
-    match votes.pending_poll_votes.lookup_str(key.clone()) {
-        .Some(intent) => {
+    let .Some(intent) = votes.pending_poll_votes.lookup_str(key.clone()) else { assert false; return }
             assert intent.generation == 2u64
             // Previous is the optimistic state after voting A.
             assert intent.previous.total_voters == 3u32
             assert intent.previous.options[0].selected_by_me
-        },
-        .None => assert false,
-    }
     // Stale rollback is ignored.
     assert !wf.app.composer.rollback_poll_vote(mut votes, "c1".clone(), "p1".clone(), 1u64)
     assert votes.pending_poll_votes.contains_str(key.clone())
@@ -3019,10 +2911,8 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
 
     assert wf.app.composer.note_target(Option.None).is_none()
     let kept = wf.app.composer.RecordingState { chat_id: "c1".clone(), discarded: false }
-    match wf.app.composer.note_target(Option.Some(kept)) {
-        .Some(chat_id) => assert chat_id == "c1",
-        .None => assert false,
-    }
+    let .Some(chat_id) = wf.app.composer.note_target(Option.Some(kept)) else { assert false; return }
+    assert chat_id == "c1"
     let dropped = wf.app.composer.RecordingState { chat_id: "c1".clone(), discarded: true }
     assert wf.app.composer.note_target(Option.Some(dropped)).is_none()
 
@@ -3055,8 +2945,7 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
     assert state.recorder_generation == 1u64
     assert state.recorder_tick
     assert state.toast_error.is_none()
-    match state.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = state.recording.clone() else { assert false; return }
             assert rec.started_ms == 1_000i64
             assert rec.chat_id == "c1"
             assert !rec.finishing
@@ -3065,9 +2954,6 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
             assert rec.paused_at_ms.is_none()
             assert rec.paused_total_ms == 0i64
             assert rec.levels.len() == 0u64
-        },
-        .None => assert false,
-    }
     // Starting again while recording is ignored.
     assert wf.app.composer.start_voice_recording(mut state, 1_500i64, cat.clone()).len() == 0u64
     // Pause / resume / stop / discard transitions.
@@ -3077,17 +2963,13 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
         .RecorderPause { generation } => assert generation == 1u64,
         _ => assert false,
     }
-    match state.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = state.recording.clone() else { assert false; return }
             assert rec.paused
             assert rec.elapsed_ms(2_000i64) == 500i64
             match rec.paused_at_ms.clone() {
                 .Some(at) => assert at == 1_500i64,
                 .None => assert false,
             }
-        },
-        .None => assert false,
-    }
     assert wf.app.composer.pause_voice_recording(mut state, 1_600i64).len() == 0u64
     let resume = wf.app.composer.resume_voice_recording(mut state, 2_000i64)
     assert resume.len() == 1u64
@@ -3095,16 +2977,12 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
         .RecorderResume { generation } => assert generation == 1u64,
         _ => assert false,
     }
-    match state.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = state.recording.clone() else { assert false; return }
             assert !rec.paused
             assert rec.paused_at_ms.is_none()
             assert rec.paused_total_ms == 500i64
             assert rec.elapsed_ms(2_000i64) == 500i64
             assert rec.elapsed_ms(2_500i64) == 1_000i64
-        },
-        .None => assert false,
-    }
     assert wf.app.composer.resume_voice_recording(mut state, 2_600i64).len() == 0u64
     let stop = wf.app.composer.stop_voice_recording(mut state)
     assert stop.len() == 1u64
@@ -3112,10 +2990,8 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
         .RecorderStop { generation } => assert generation == 1u64,
         _ => assert false,
     }
-    match state.recording.clone() {
-        .Some(rec) => assert rec.finishing,
-        .None => assert false,
-    }
+    let .Some(rec) = state.recording.clone() else { assert false; return }
+    assert rec.finishing
     assert wf.app.composer.stop_voice_recording(mut state).len() == 0u64
     assert wf.app.composer.pause_voice_recording(mut state, 3_000i64).len() == 0u64
     assert wf.app.composer.resume_voice_recording(mut state, 3_000i64).len() == 0u64
@@ -3125,10 +3001,8 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
         .RecorderCancel { generation } => assert generation == 1u64,
         _ => assert false,
     }
-    match state.recording.clone() {
-        .Some(rec) => assert rec.discarded,
-        .None => assert false,
-    }
+    let .Some(rec) = state.recording.clone() else { assert false; return }
+    assert rec.discarded
     assert wf.app.composer.discard_voice_recording(mut state).len() == 0u64
     assert wf.app.composer.cancel_voice_recording(mut state).len() == 0u64
 
@@ -3154,10 +3028,8 @@ test "composer: recording wave, start, pause, resume, stop and discard" {
     let alias = started_recording(0i64)
     let cancelled = wf.app.composer.cancel_voice_recording(mut alias)
     assert cancelled.len() == 1u64
-    match alias.recording.clone() {
-        .Some(rec) => assert rec.discarded,
-        .None => assert false,
-    }
+    let .Some(rec) = alias.recording.clone() else { assert false; return }
+    assert rec.discarded
 }
 
 test "composer: recording tick events, short/long notes, failures and wave cap" {
@@ -3169,10 +3041,8 @@ test "composer: recording tick events, short/long notes, failures and wave cap" 
     assert stale_actions.len() == 0u64
     assert stale.recording.is_some()
     assert stale.recorder_events.len() == 0u64
-    match stale.recording.clone() {
-        .Some(rec) => assert rec.levels.len() == 1u64,
-        .None => assert false,
-    }
+    let .Some(rec) = stale.recording.clone() else { assert false; return }
+    assert rec.levels.len() == 1u64
 
     // Long enough voice note is sent to the chat where it started.
     let long = started_recording(0i64)
@@ -3222,10 +3092,8 @@ test "composer: recording tick events, short/long notes, failures and wave cap" 
         .ToastError { message } => assert message == "The voice note is too short",
         _ => assert false,
     }
-    match short.toast_error.clone() {
-        .Some(message) => assert message == "The voice note is too short",
-        .None => assert false,
-    }
+    let .Some(message) = short.toast_error.clone() else { assert false; return }
+    assert message == "The voice note is too short"
 
     // Discarded note that finishes is deleted without sending or toasting.
     let discarded = started_recording(0i64)
@@ -3274,49 +3142,35 @@ test "composer: recording tick events, short/long notes, failures and wave cap" 
     let auto = started_recording(0i64)
     let before = wf.app.composer.tick_recording(mut auto, 299_999i64, cat.clone())
     assert !has_action_recorder_stop(before)
-    match auto.recording.clone() {
-        .Some(rec) => assert !rec.finishing,
-        .None => assert false,
-    }
+    let .Some(rec) = auto.recording.clone() else { assert false; return }
+    assert !rec.finishing
     let at_limit = wf.app.composer.tick_recording(mut auto, 300_000i64, cat.clone())
     assert has_action_recorder_stop(at_limit)
-    match auto.recording.clone() {
-        .Some(rec) => assert rec.finishing,
-        .None => assert false,
-    }
+    let .Some(rec) = auto.recording.clone() else { assert false; return }
+    assert rec.finishing
     let paused = started_recording(0i64)
     let _ = wf.app.composer.pause_voice_recording(mut paused, 1_000i64)
     let paused_actions = wf.app.composer.tick_recording(mut paused, 500_000i64, cat.clone())
     assert !has_action_recorder_stop(paused_actions)
-    match paused.recording.clone() {
-        .Some(rec) => assert !rec.finishing,
-        .None => assert false,
-    }
+    let .Some(rec) = paused.recording.clone() else { assert false; return }
+    assert !rec.finishing
     // Finishing notes are not auto stopped again and do not append levels.
     let finishing = started_recording(0i64)
     let _ = wf.app.composer.stop_voice_recording(mut finishing)
     let fin_actions = wf.app.composer.tick_recording(mut finishing, 500_000i64, cat.clone())
     assert fin_actions.len() == 0u64
-    match finishing.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = finishing.recording.clone() else { assert false; return }
             assert rec.finishing
             assert rec.levels.len() == 0u64
-        },
-        .None => assert false,
-    }
 
     // Levels fold to one bar and cap at WAVE_BARS.
     let waves = started_recording(0i64)
     wf.app.composer.push_recorder_levels(mut waves, [0.1, 0.2])
     let _ = wf.app.composer.tick_recording(mut waves, 100i64, cat.clone())
     assert waves.recorder_levels.len() == 0u64
-    match waves.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = waves.recording.clone() else { assert false; return }
             assert rec.levels.len() == 1u64
             assert rec.levels[0] >= 0.79 && rec.levels[0] <= 0.81
-        },
-        .None => assert false,
-    }
     let capped = started_recording(0i64)
     for i in 0..40u64 {
         let one: Vec<f32> = []
@@ -3324,14 +3178,10 @@ test "composer: recording tick events, short/long notes, failures and wave cap" 
         wf.app.composer.push_recorder_levels(mut capped, one)
         let _ = wf.app.composer.tick_recording(mut capped, 1_000i64, cat.clone())
     }
-    match capped.recording.clone() {
-        .Some(rec) => {
+    let .Some(rec) = capped.recording.clone() else { assert false; return }
             assert rec.levels.len() == wf.app.composer.WAVE_BARS
             assert rec.levels[0] == 1.0
             assert rec.levels[31] == 1.0
-        },
-        .None => assert false,
-    }
     // Paused recording does not append levels.
     let paused_levels = started_recording(0i64)
     let _ = wf.app.composer.pause_voice_recording(mut paused_levels, 100i64)
@@ -3339,10 +3189,8 @@ test "composer: recording tick events, short/long notes, failures and wave cap" 
     some_levels.push(0.5)
     wf.app.composer.push_recorder_levels(mut paused_levels, some_levels)
     let _ = wf.app.composer.tick_recording(mut paused_levels, 200i64, cat.clone())
-    match paused_levels.recording.clone() {
-        .Some(rec) => assert rec.levels.len() == 0u64,
-        .None => assert false,
-    }
+    let .Some(rec) = paused_levels.recording.clone() else { assert false; return }
+    assert rec.levels.len() == 0u64
 }
 
 
@@ -3623,8 +3471,8 @@ test "composer: update wires sending, links, files, stickers, quick ask, polls a
         let png2 = wf.model.join_path(dir.clone(), "dos.png")
         let txt = wf.model.join_path(dir.clone(), "nota.txt")
         let txt2 = wf.model.join_path(dir.clone(), "nota2.txt")
-        std.sys.Fs.write(png1.clone(), solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
-        std.sys.Fs.write(png2.clone(), solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
+        std.sys.Fs.write(png1.clone(), wf.app.test_support.solid_png(8u32, 8u32, 255u8, 0u8, 0u8, 255u8))?
+        std.sys.Fs.write(png2.clone(), wf.app.test_support.solid_png(8u32, 8u32, 0u8, 255u8, 0u8, 255u8))?
         std.sys.Fs.write(txt.clone(), std.bytes.of_str("hola"))?
         std.sys.Fs.write(txt2.clone(), std.bytes.of_str("chau"))?
 
@@ -3941,10 +3789,8 @@ test "composer: update wires sending, links, files, stickers, quick ask, polls a
         assert qcancel.len() == 0u64
         let qfail = wf.app.composer.update(mut qa, wf.app.composer.ComposerMsg.QuickAskFailed, cat.clone())
         assert qfail.len() == 0u64
-        match qa.quick_ask.error.clone() {
-            .Some(message) => assert message == "The agent did not answer. Try again.",
-            .None => assert false,
-        }
+        let .Some(message) = qa.quick_ask.error.clone() else { assert false; return }
+        assert message == "The agent did not answer. Try again."
         let qclose = wf.app.composer.update(mut qa, wf.app.composer.ComposerMsg.CloseQuickAsk, cat.clone())
         assert qclose.len() == 1u64
         match qclose[0].clone() {
@@ -4153,10 +3999,8 @@ test "composer: update wires sending, links, files, stickers, quick ask, polls a
         add_chat(mut misc, "c2", .Direct)
         let switched = wf.app.composer.update(mut misc, wf.app.composer.ComposerMsg.SwitchChat { chat_id: "c2".clone() }, cat.clone())
         assert switched.len() == 3u64
-        match misc.store.selected_chat_id.clone() {
-            .Some(id) => assert id == "c2",
-            .None => assert false,
-        }
+        let .Some(id) = misc.store.selected_chat_id.clone() else { assert false; return }
+        assert id == "c2"
         let media = wf.app.composer.update(
             mut misc,
             wf.app.composer.ComposerMsg.MediaEditorEvent {

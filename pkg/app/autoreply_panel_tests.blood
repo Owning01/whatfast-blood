@@ -5,10 +5,6 @@ namespace wf.app.autoreply_panel_tests
 // validaciones, errores), persistencia real en agents.db y smoke render en
 // ui.View.
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn sample_rule(
     id: i64,
     enabled: bool,
@@ -71,7 +67,7 @@ test "autoreply_panel: constants, templates and labels match the oracle" {
     assert templates[3u64].1 == "away,ausencia,out of office,no estoy"
     assert templates[3u64].2 == "Thanks for writing. I am away right now and will answer as soon as I am back."
 
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.autoreply_panel.match_mode_label(.Contains, catalog.clone()) == "Contains"
     assert wf.app.autoreply_panel.match_mode_label(.Exact, catalog.clone()) == "Exact"
     assert wf.app.autoreply_panel.match_mode_label(.StartsWith, catalog.clone()) == "Starts with"
@@ -120,7 +116,7 @@ test "autoreply_panel: triggers, short text, chips and skip reasons" {
     assert two.len() == 2u64
     assert two[1u64] == "dos"
 
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.autoreply_panel.skip_reason(.Disabled, catalog.clone()) == "Automatic replies are off."
     assert wf.app.autoreply_panel.skip_reason(.EmptyText, catalog.clone()) == "The message has no text to match."
     assert wf.app.autoreply_panel.skip_reason(.ScopeExcluded, catalog.clone()) == "This chat is outside the scope of the replies."
@@ -139,7 +135,7 @@ test "autoreply_panel: triggers, short text, chips and skip reasons" {
 
 test "autoreply_panel: state defaults, config updates, away message and validation" {
     provide { std.sys.Stdio.Capture } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.autoreply_panel.AutoreplyState.new()
         assert !state.config.enabled
         assert state.config.scope == wf.auto.AutoReplyScope.Direct
@@ -324,7 +320,7 @@ test "autoreply_panel: state defaults, config updates, away message and validati
 
 test "autoreply_panel: rules CRUD, editing, order and toggles" {
     provide { std.sys.Stdio.Capture } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.autoreply_panel.AutoreplyState.new()
         wf.app.autoreply_panel.update(
             mut state,
@@ -492,10 +488,8 @@ test "autoreply_panel: rules CRUD, editing, order and toggles" {
             },
             _ => assert false,
         }
-        match wf.app.autoreply_panel.find_rule(state.clone(), 1i64) {
-            .Some(rule) => assert !rule.enabled,
-            .None => assert false,
-        }
+        let .Some(rule) = wf.app.autoreply_panel.find_rule(state.clone(), 1i64) else { assert false; return }
+        assert !rule.enabled
         assert wf.app.autoreply_panel.status(state.clone(), catalog.clone()) == "Active · 1 rules"
 
         // Tercera regla y reordenamiento.
@@ -637,7 +631,7 @@ test "autoreply_panel: rules CRUD, editing, order and toggles" {
 
 test "autoreply_panel: loaded, reloaded, failed errors and error messages" {
     provide { std.sys.Stdio.Capture } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.autoreply_panel.AutoreplyState.new()
         state.away_message = "viejo"
         let cfg = wf.auto.AutoReplyConfig.default()
@@ -730,7 +724,7 @@ test "autoreply_panel: persistence adapter reads and writes agents.db" {
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
 
         let initial = match wf.app.autoreply_panel.load_snapshot() {
             Result.Ok(snapshot) => snapshot,
@@ -870,7 +864,7 @@ test "autoreply_panel: persistence adapter reads and writes agents.db" {
 }
 
 test "autoreply_panel: smoke draw of rules, away, form, tester, empty and error states" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let pal = wf.app.theme.palette_for_id("whatsapp-dark")
     let base = wf.app.autoreply_panel.AutoreplyState.new()
     let v = ui.View.new<wf.app.autoreply_panel.AutoreplyMsg>(4096u64, 600.0, 1800.0)

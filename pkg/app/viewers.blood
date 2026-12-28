@@ -1046,12 +1046,18 @@ pub fn render_avatar_viewer_with(
     let side = avatar_viewer_side(viewport_w, viewport_h)
     let name = viewer.name.trim().clone()
     let root_st = v.style(ui.Style { bg: .Some(avatar_backdrop_color()) })
-    let img_st = v.style(ui.Style { radius: VIEWER_CARD_RADIUS * scale })
+    // oraculo render/viewers.rs: rounded_lg (8) y shadow_lg sobre la foto.
+    let img_st = v.style(ui.Style {
+        radius: 8.0 * scale
+        shadow_blur: 20.0 * scale
+        shadow_dy: 10.0 * scale
+        shadow_alpha: 0.18
+    })
     let empty_st = v.style(ui.Style {
         bg: .Some(rgba_byte(0xffffffu32, 0x14u32))
-        radius: VIEWER_CARD_RADIUS * scale
+        radius: 8.0 * scale
     })
-    let name_st = v.style(wf.app.theme.semi_style(16.0 * scale, rgb_hex(0xffffffu32)))
+    let name_st = v.style(wf.app.theme.semi_style(18.0 * scale, rgb_hex(0xffffffu32)))
     v.col("avatar-viewer", ui.Box {
         w: .Fill
         h: .Fill
@@ -1090,7 +1096,7 @@ pub fn render_avatar_viewer_with(
                 "avatar-viewer-name",
                 name.clone(),
                 name_st,
-                16.0 * scale,
+                18.0 * scale,
                 emoji.clone(),
             )
         }
@@ -1243,6 +1249,7 @@ pub fn render_image_viewer(
         images,
         fit_override,
         wf.app.emoji_color.EmojiImages.empty(),
+        false,
     )
 }
 
@@ -1261,6 +1268,7 @@ pub fn render_image_viewer_with(
     images: Map<str, ui.ImageId>,
     fit_override: Option<(f32, f32)>,
     emoji: wf.app.emoji_color.EmojiImages,
+    decode_failed: bool,
 ) {
     let viewer: ImageViewer = match state.image_viewer.clone() {
         .Some(value) => value,
@@ -1294,6 +1302,7 @@ pub fn render_image_viewer_with(
     let picture_w = picture_size.0
     let picture_h = picture_size.1
     let opening_label = viewer_opening_label(viewer.sticker, catalog.clone())
+    let fallback_label = viewer_fallback_label(viewer.sticker, catalog.clone())
     let white = rgb_hex(0xffffffu32)
     let icon_color = viewer_icon_color()
     let muted = viewer_muted_color()
@@ -1510,6 +1519,22 @@ pub fn render_image_viewer_with(
                         v.on_click(ViewerMsg.Noop)
                         if !picture_image.is_none() {
                             v.image("img", ui.Size { w: picture_w, h: picture_h }, picture_image)
+                        } else if decode_failed {
+                            // El archivo existe pero no se pudo decodificar
+                            // (oraculo render/viewers.rs with_fallback).
+                            let fallback_st = v.style(ui.Style {
+                                font: ui.Font.aligned(13.0 * scale, ui.FACE_REGULAR, .Center)
+                                color: .Some(muted)
+                            })
+                            v.row("decode-failed", ui.Box {
+                                w: .Fill
+                                h: .Fill
+                                align: .Center
+                                justify: .Center
+                                pad: ui.Insets.xy(16.0 * scale, 0.0)
+                            }, { mut v =>
+                                v.text("fallback", fallback_label.clone(), fallback_st)
+                            })
                         } else {
                             v.text("opening", opening_label.clone(), opening_st)
                         }

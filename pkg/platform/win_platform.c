@@ -1186,6 +1186,47 @@ int32_t wf_win_clipboard_has_image(void) {
     return has ? 1 : 0;
 }
 
+/* Copies a top-down BGRA bitmap to the clipboard as CF_DIB. */
+int32_t wf_win_clipboard_set_dib(const uint8_t *bgra, uint64_t len, int32_t width, int32_t height) {
+    if (!bgra || width <= 0 || height <= 0) return 0;
+    if (width > 16384 || height > 16384) return 0;
+    uint64_t pixels = (uint64_t)width * (uint64_t)height;
+    if (len < pixels * 4u) return 0;
+    SIZE_T stride = (SIZE_T)width * 4u;
+    if (stride * (SIZE_T)height > 512ull * 1024ull * 1024ull) return 0;
+    SIZE_T total = 40u + stride * (SIZE_T)height;
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, total);
+    if (!h) return 0;
+    uint8_t *dst = (uint8_t *)GlobalLock(h);
+    if (!dst) { GlobalFree(h); return 0; }
+    memset(dst, 0, 40u);
+    uint32_t hdr_size = 40u;
+    int32_t w = width;
+    int32_t hh = height;
+    uint16_t planes = 1u;
+    uint16_t bpp = 32u;
+    uint32_t comp = 0u;
+    uint32_t size_image = (uint32_t)(stride * (SIZE_T)height);
+    memcpy(dst + 0, &hdr_size, 4);
+    memcpy(dst + 4, &w, 4);
+    memcpy(dst + 8, &hh, 4);
+    memcpy(dst + 12, &planes, 2);
+    memcpy(dst + 14, &bpp, 2);
+    memcpy(dst + 16, &comp, 4);
+    memcpy(dst + 20, &size_image, 4);
+    uint8_t *out = dst + 40u;
+    for (int32_t y = 0; y < height; y++) {
+        const uint8_t *src = bgra + (uint64_t)(height - 1 - y) * (uint64_t)width * 4u;
+        memcpy(out + (SIZE_T)y * stride, src, stride);
+    }
+    GlobalUnlock(h);
+    if (!wf_clip_open()) { GlobalFree(h); return 0; }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_DIB, h)) { CloseClipboard(); GlobalFree(h); return 0; }
+    CloseClipboard();
+    return 1;
+}
+
 /* ---- minimal PNG encoder (stored zlib blocks, no external dependency) ---- */
 
 typedef struct {
@@ -1480,6 +1521,69 @@ int32_t wf_win_open_file_dialog(const uint8_t *title, uint64_t tlen,
     } else {
         int n = wf_utf8_from_w(file, -1, out, cap);
         result = n > 0 ? n : (n == -2 ? -2 : -1);
+    }
+    free(wt); free(wf); free(file);
+    return result;
+}
+
+/* Multi-select open dialog: returns the chosen paths, one per line UTF-8. */
+int32_t wf_win_open_files_dialog(const uint8_t *title, uint64_t tlen,
+                                 const uint8_t *filter, uint64_t flen,
+                                 uint8_t *out, uint64_t cap) {
+    wchar_t *wt = (title && tlen) ? wf_w_from_utf8(title, tlen) : NULL;
+    wchar_t *wf = wf_build_filter(filter, flen);
+    const size_t wcap = 65536u;
+    wchar_t *file = (wchar_t *)calloc(wcap, sizeof(wchar_t));
+    if (!wf || !file) { free(wt); free(wf); free(file); return -1; }
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof(ofn));
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = GetActiveWindow();
+    ofn.lpstrFilter = wf;
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = (DWORD)wcap;
+    ofn.lpstrTitle = (wt && wt[0]) ? wt : NULL;
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST |
+                OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT;
+    BOOL ok = GetOpenFileNameW(&ofn);
+    int32_t result = 0;
+    if (!ok) {
+        result = CommDlgExtendedError() ? -1 : 0;
+    } else if (out && cap > 0) {
+        size_t jcap = wcap * 2u + 8u;
+        wchar_t *joined = (wchar_t *)calloc(jcap, sizeof(wchar_t));
+        if (!joined) {
+            result = -1;
+        } else {
+            size_t first = wcslen(file);
+            wchar_t *second = file + first + 1;
+            if (second[0] == 0u) {
+                wcsncpy(joined, file, jcap - 1u);
+            } else {
+                size_t pos = 0;
+                const wchar_t *name = second;
+                int count = 0;
+                while (name[0] && (size_t)(name - file) < wcap) {
+                    size_t nlen = wcslen(name);
+                    if (pos + first + nlen + 4u >= jcap) break;
+                    if (count > 0) joined[pos++] = L'\n';
+                    memcpy(joined + pos, file, first * sizeof(wchar_t));
+                    pos += first;
+                    if (first > 0 && file[first - 1] != L'\\' && file[first - 1] != L'/') {
+                        joined[pos++] = L'\\';
+                    }
+                    memcpy(joined + pos, name, nlen * sizeof(wchar_t));
+                    pos += nlen;
+                    joined[pos] = 0;
+                    count++;
+                    name += nlen + 1u;
+                }
+            }
+            int n = wf_utf8_from_w(joined, -1, out, cap);
+            result = n > 0 ? n : (n == -2 ? -2 : -1);
+            free(joined);
+        }
     }
     free(wt); free(wf); free(file);
     return result;
@@ -1942,6 +2046,117 @@ int32_t wf_win_play_sound(const uint8_t *path, uint64_t len, int32_t mode) {
 }
 
 /* ------------------------------------------------------------------------- */
+/* call audio playback via winmm waveOut (16-bit PCM stream)                 */
+/* ------------------------------------------------------------------------- */
+
+#define WF_AUDIO_OUT_SLOTS 16
+#define WF_AUDIO_OUT_BUF_BYTES 8192
+static HWAVEOUT g_audio_out = NULL;
+static WAVEHDR g_audio_hdr[WF_AUDIO_OUT_SLOTS];
+static BYTE *g_audio_buf[WF_AUDIO_OUT_SLOTS];
+static int g_audio_next = 0;
+
+static void wf_audio_out_free_slot(int i) {
+    if (g_audio_out && (g_audio_hdr[i].dwFlags & WHDR_PREPARED)) {
+        waveOutUnprepareHeader(g_audio_out, &g_audio_hdr[i], sizeof(WAVEHDR));
+    }
+    if (g_audio_buf[i]) {
+        free(g_audio_buf[i]);
+        g_audio_buf[i] = NULL;
+    }
+    memset(&g_audio_hdr[i], 0, sizeof(WAVEHDR));
+}
+
+int32_t wf_win_audio_out_close(void);
+
+int32_t wf_win_audio_out_open(uint32_t rate, uint32_t channels) {
+    if (g_audio_out) {
+        wf_win_audio_out_close();
+    }
+    if (rate < 4000u || rate > 48000u || channels < 1u || channels > 2u) return -1;
+    WAVEFORMATEX fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = (WORD)channels;
+    fmt.nSamplesPerSec = rate;
+    fmt.wBitsPerSample = 16;
+    fmt.nBlockAlign = (WORD)(channels * 2u);
+    fmt.nAvgBytesPerSec = rate * (DWORD)fmt.nBlockAlign;
+    MMRESULT r = waveOutOpen(&g_audio_out, WAVE_MAPPER, &fmt, 0, 0, CALLBACK_NULL);
+    if (r != MMSYSERR_NOERROR) {
+        g_audio_out = NULL;
+        return -1;
+    }
+    memset(g_audio_hdr, 0, sizeof(g_audio_hdr));
+    memset(g_audio_buf, 0, sizeof(g_audio_buf));
+    g_audio_next = 0;
+    return 0;
+}
+
+int32_t wf_win_audio_out_write(const uint8_t *pcm, uint64_t len) {
+    if (!g_audio_out || !pcm || len == 0) return -1;
+    if (len > WF_AUDIO_OUT_BUF_BYTES) len = WF_AUDIO_OUT_BUF_BYTES;
+    int slot = -1;
+    for (int k = 0; k < WF_AUDIO_OUT_SLOTS; k++) {
+        int i = (g_audio_next + k) % WF_AUDIO_OUT_SLOTS;
+        if (g_audio_buf[i] == NULL) {
+            slot = i;
+            break;
+        }
+        if (g_audio_hdr[i].dwFlags & WHDR_DONE) {
+            wf_audio_out_free_slot(i);
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return 0;
+    BYTE *buf = (BYTE *)malloc((size_t)len);
+    if (!buf) return -1;
+    memcpy(buf, pcm, (size_t)len);
+    g_audio_buf[slot] = buf;
+    memset(&g_audio_hdr[slot], 0, sizeof(WAVEHDR));
+    g_audio_hdr[slot].lpData = (LPSTR)buf;
+    g_audio_hdr[slot].dwBufferLength = (DWORD)len;
+    if (waveOutPrepareHeader(g_audio_out, &g_audio_hdr[slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+        free(buf);
+        g_audio_buf[slot] = NULL;
+        return -1;
+    }
+    if (waveOutWrite(g_audio_out, &g_audio_hdr[slot], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+        waveOutUnprepareHeader(g_audio_out, &g_audio_hdr[slot], sizeof(WAVEHDR));
+        free(buf);
+        g_audio_buf[slot] = NULL;
+        return -1;
+    }
+    g_audio_next = (slot + 1) % WF_AUDIO_OUT_SLOTS;
+    return 1;
+}
+
+int32_t wf_win_audio_out_flush(void) {
+    if (!g_audio_out) return 0;
+    waveOutReset(g_audio_out);
+    for (int k = 0; k < WF_AUDIO_OUT_SLOTS; k++) {
+        int i = (g_audio_next + k) % WF_AUDIO_OUT_SLOTS;
+        if (g_audio_buf[i] != NULL) wf_audio_out_free_slot(i);
+    }
+    g_audio_next = 0;
+    return 1;
+}
+
+int32_t wf_win_audio_out_close(void) {
+    if (!g_audio_out) return 0;
+    waveOutReset(g_audio_out);
+    for (int k = 0; k < WF_AUDIO_OUT_SLOTS; k++) {
+        int i = (g_audio_next + k) % WF_AUDIO_OUT_SLOTS;
+        if (g_audio_buf[i] != NULL) wf_audio_out_free_slot(i);
+    }
+    waveOutClose(g_audio_out);
+    g_audio_out = NULL;
+    g_audio_next = 0;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------- */
 /* deeplink protocol registration in HKCU\Software\Classes                  */
 /* ------------------------------------------------------------------------- */
 
@@ -2070,7 +2285,9 @@ int32_t wf_win_clipboard_set_text(const uint8_t *t, uint64_t l) { (void)t;(void)
 int32_t wf_win_clipboard_get_text(uint8_t *o, uint64_t c) { (void)o;(void)c; return -1; }
 int32_t wf_win_clipboard_has_image(void) { return 0; }
 int32_t wf_win_clipboard_save_png(const uint8_t *p, uint64_t l) { (void)p;(void)l; return -1; }
+int32_t wf_win_clipboard_set_dib(const uint8_t *b, uint64_t l, int32_t w, int32_t h) { (void)b;(void)l;(void)w;(void)h; return 0; }
 int32_t wf_win_open_file_dialog(const uint8_t *t, uint64_t tl, const uint8_t *f, uint64_t fl, uint8_t *o, uint64_t c) { (void)t;(void)tl;(void)f;(void)fl;(void)o;(void)c; return 0; }
+int32_t wf_win_open_files_dialog(const uint8_t *t, uint64_t tl, const uint8_t *f, uint64_t fl, uint8_t *o, uint64_t c) { (void)t;(void)tl;(void)f;(void)fl;(void)o;(void)c; return 0; }
 int32_t wf_win_save_file_dialog(const uint8_t *t, uint64_t tl, const uint8_t *n, uint64_t nl, const uint8_t *f, uint64_t fl, uint8_t *o, uint64_t c) { (void)t;(void)tl;(void)n;(void)nl;(void)f;(void)fl;(void)o;(void)c; return 0; }
 int32_t wf_win_open_url(const uint8_t *u, uint64_t l) { (void)u;(void)l; return 0; }
 int32_t wf_win_reveal_file(const uint8_t *p, uint64_t l) { (void)p;(void)l; return 0; }
@@ -2081,6 +2298,10 @@ int32_t wf_win_http_get(const uint8_t *u, uint64_t ul, uint8_t *o, uint64_t c) {
 int32_t wf_win_http_to_file(const uint8_t *u, uint64_t ul, const uint8_t *p, uint64_t pl, int64_t m) { (void)u;(void)ul;(void)p;(void)pl;(void)m; return -1; }
 int32_t wf_win_http_last_error(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
 int32_t wf_win_play_sound(const uint8_t *p, uint64_t l, int32_t m) { (void)p;(void)l;(void)m; return 0; }
+int32_t wf_win_audio_out_open(uint32_t rate, uint32_t channels) { (void)rate;(void)channels; return -1; }
+int32_t wf_win_audio_out_write(const uint8_t *p, uint64_t l) { (void)p;(void)l; return -1; }
+int32_t wf_win_audio_out_flush(void) { return 0; }
+int32_t wf_win_audio_out_close(void) { return 0; }
 int32_t wf_win_register_scheme(const uint8_t *e, uint64_t l) { (void)e;(void)l; return 0; }
 
 #endif

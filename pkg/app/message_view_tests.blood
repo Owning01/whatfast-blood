@@ -49,6 +49,7 @@ priv enum HitMsg {
     VideoExpand
     VideoMute
     VideoSeek { fraction: f32 }
+    VideoVolume { volume: f32 }
 }
 
 priv struct HitApp {
@@ -75,6 +76,7 @@ priv fn hit_msg_of(hit: wf.app.message_view.BubbleHit) -> HitMsg {
         .VideoExpand => .VideoExpand,
         .VideoMute => .VideoMute,
         .VideoSeek { fraction } => .VideoSeek { fraction: fraction },
+        .VideoVolume { volume } => .VideoVolume { volume: volume },
     }
 }
 
@@ -222,16 +224,12 @@ test "message_view: markdown documents switch on multiline or long text" {
     assert !wf.app.message_view.use_document("# Hola", ctx)
     assert wf.app.message_view.use_document(source.clone(), ctx)
 
-    match wf.app.message_view.document_parts_for(source.clone(), .None) {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.message_view.document_parts_for(source.clone(), .None) else { assert false; return }
             assert parts.len() >= 2u64
             match parts[0u64].clone() {
                 .Html { html } => assert html.starts_with("<h1>"),
                 _ => assert false,
             }
-        }
-        .None => assert false,
-    }
     assert wf.app.message_view.document_parts_for("hola\nmundo", .None) is .None
 
     let plain = wf.app.message_view.BubbleCtx {
@@ -243,10 +241,8 @@ test "message_view: markdown documents switch on multiline or long text" {
 
     // Nested markdown tables and lists still build document parts.
     let rich = "# Lista\n\n- uno\n- dos\n\n| A | B |\n|---|---|\n| 1 | 2 |"
-    match wf.app.message_view.document_parts_for(rich, .None) {
-        .Some(parts) => assert !parts.is_empty(),
-        .None => assert false,
-    }
+    let .Some(parts) = wf.app.message_view.document_parts_for(rich, .None) else { assert false; return }
+    assert !parts.is_empty()
 }
 
 test "message_view: bubble text rules per content type" {
@@ -344,10 +340,8 @@ test "message_view: time, edited, forwarded and status ticks" {
     assert wf.app.message_view.meta_label(edited, c) == c.t("edited")
     assert wf.app.message_view.forwarded_label(m.clone(), c) is .None
     let forwarded = wf.protocol.Message { forwarding_score: 2u32 }
-    match wf.app.message_view.forwarded_label(forwarded, c) {
-        .Some(label) => assert label == c.t("Forward"),
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.message_view.forwarded_label(forwarded, c) else { assert false; return }
+    assert label == c.t("Forward")
 
     assert glyph_code(wf.app.message_view.status_glyph_of(m.clone())) == 5u8
     match wf.app.message_view.status_glyph_of(m.clone()) {
@@ -381,38 +375,26 @@ test "message_view: reply preview, status replies and status mentions" {
     assert wf.app.message_view.reply_meta(plain, base) is .None
 
     let replied = wf.protocol.Message { reply_to_message_id: "m0" }
-    match wf.app.message_view.reply_meta(replied.clone(), base) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(replied.clone(), base) else { assert false; return }
             assert meta.0 == c.t("Original message")
             assert meta.1 == c.t("Message unavailable")
-        }
-        .None => assert false,
-    }
     let partial = wf.app.message_view.BubbleCtx {
         pal: base.pal
         catalog: wf.i18n.Catalog.fallback()
         reply_author: .Some("Bruno")
     }
-    match wf.app.message_view.reply_meta(replied.clone(), partial) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(replied.clone(), partial) else { assert false; return }
             assert meta.0 == "Bruno"
             assert meta.1 == c.t("Message unavailable")
-        }
-        .None => assert false,
-    }
     let with_ctx = wf.app.message_view.BubbleCtx {
         pal: base.pal
         catalog: wf.i18n.Catalog.fallback()
         reply_author: .Some("Bruno")
         reply_preview: .Some("Hola que tal")
     }
-    match wf.app.message_view.reply_meta(replied.clone(), with_ctx) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(replied.clone(), with_ctx) else { assert false; return }
             assert meta.0 == "Bruno"
             assert meta.1 == "Hola que tal"
-        }
-        .None => assert false,
-    }
 
     let status = wf.protocol.Message { reply_to_message_id: "s1" }
     let status_ctx = wf.app.message_view.BubbleCtx {
@@ -420,23 +402,17 @@ test "message_view: reply preview, status replies and status mentions" {
         catalog: wf.i18n.Catalog.fallback()
         status_reply: true
     }
-    match wf.app.message_view.reply_meta(status, status_ctx) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(status, status_ctx) else { assert false; return }
             assert meta.0 == c.t("Status")
             assert meta.1 == c.t("Status unavailable")
-        }
-        .None => assert false,
-    }
     let status_ctx2 = wf.app.message_view.BubbleCtx {
         pal: base.pal
         catalog: wf.i18n.Catalog.fallback()
         status_reply: true
         reply_preview: .Some("Mi estado")
     }
-    match wf.app.message_view.reply_meta(wf.protocol.Message { reply_to_message_id: "s1" }, status_ctx2) {
-        .Some(meta) => assert meta.1 == "Mi estado",
-        .None => assert false,
-    }
+    let .Some(meta) = wf.app.message_view.reply_meta(wf.protocol.Message { reply_to_message_id: "s1" }, status_ctx2) else { assert false; return }
+    assert meta.1 == "Mi estado"
 
     let mention_other = wf.protocol.Message { reply_to_message_id: "s1", status_mention: true }
     let mention_ctx = wf.app.message_view.BubbleCtx {
@@ -444,26 +420,42 @@ test "message_view: reply preview, status replies and status mentions" {
         catalog: wf.i18n.Catalog.fallback()
         reply_author: .Some("Ana")
     }
-    match wf.app.message_view.reply_meta(mention_other, mention_ctx) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(mention_other, mention_ctx) else { assert false; return }
             assert meta.0 == "Ana"
             assert meta.1 == ""
-        }
-        .None => assert false,
-    }
     let mention_own = wf.protocol.Message { from_me: true, reply_to_message_id: "s1", status_mention: true }
-    match wf.app.message_view.reply_meta(mention_own, base) {
-        .Some(meta) => {
+    let .Some(meta) = wf.app.message_view.reply_meta(mention_own, base) else { assert false; return }
             assert meta.0 == c.t("Your status")
             assert meta.1 == ""
-        }
-        .None => assert false,
-    }
     let mention_only = wf.protocol.Message { status_mention: true }
-    match wf.app.message_view.reply_meta(mention_only, base) {
-        .Some(meta) => assert meta.0 == c.t("Status"),
-        .None => assert false,
+    let .Some(meta) = wf.app.message_view.reply_meta(mention_only, base) else { assert false; return }
+    assert meta.0 == c.t("Status")
+}
+
+test "message_view: quoted image draws its thumbnail next to the quote" {
+    let msg = wf.protocol.Message {
+        id: "mq"
+        reply_to_message_id: "m0"
+        content: Option.Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: "respuesta" }))
     }
+    let plain = wf.app.message_view.BubbleCtx {
+        pal: wf.app.theme.palette_for_id("whatsapp-dark")
+        catalog: wf.i18n.Catalog.fallback()
+        reply_author: .Some("Ana")
+        reply_preview: .Some("foto")
+    }
+    let with_img = wf.app.message_view.BubbleCtx {
+        pal: wf.app.theme.palette_for_id("whatsapp-dark")
+        catalog: wf.i18n.Catalog.fallback()
+        reply_author: .Some("Ana")
+        reply_preview: .Some("foto")
+        reply_image: ui.ImageId { raw: 5u32 }
+    }
+    let v_plain = ui.View.new<u64>(512u64, 480.0, 800.0)
+    wf.app.message_view.bubble(mut v_plain, "q", msg.clone(), plain)
+    let v_img = ui.View.new<u64>(512u64, 480.0, 800.0)
+    wf.app.message_view.bubble(mut v_img, "q", msg, with_img)
+    assert v_img.node_count() > v_plain.node_count()
 }
 
 test "message_view: sender names for group bubbles" {
@@ -609,10 +601,8 @@ test "message_view: location and contact cards parse fields and vCards" {
     let contact = wf.protocol.ContactContent { display_name: "Display", vcard: vcard }
     let info = wf.app.message_view.contact_info(contact.clone())
     assert info.name == "Ana María"
-    match info.phone {
-        .Some(p) => assert p == "549381550102",
-        .None => assert false,
-    }
+    let .Some(p) = info.phone else { assert false; return }
+    assert p == "549381550102"
     assert wf.app.message_view.contact_title(contact.clone(), c) == "Ana María"
     assert wf.app.message_view.contact_subtitle(contact.clone(), c) == "+54 938 155-0102"
 
@@ -622,10 +612,8 @@ test "message_view: location and contact cards parse fields and vCards" {
     }
     let folded_info = wf.app.message_view.contact_info(folded.clone())
     assert folded_info.name == "Ana Maria"
-    match folded_info.phone {
-        .Some(p) => assert p == "549381550102",
-        .None => assert false,
-    }
+    let .Some(p) = folded_info.phone else { assert false; return }
+    assert p == "549381550102"
     let display_only = wf.protocol.ContactContent { display_name: "Solo Nombre" }
     assert wf.app.message_view.contact_title(display_only.clone(), c) == "Solo Nombre"
     assert wf.app.message_view.contact_subtitle(display_only, c) == c.t("Shared contact")
@@ -1059,26 +1047,16 @@ test "message_view: resolved mentions rewrite tokens and HTML" {
         kind: .Group
         title: "Familia Bazán"
     }]
-    match wf.app.message_view.resolve_mention("@549381550115", participants.clone(), chats.clone()) {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.message_view.resolve_mention("@549381550115", participants.clone(), chats.clone()) else { assert false; return }
             assert parts.prefix.is_empty()
             assert parts.name == "Elena Bazán"
             assert parts.suffix.is_empty()
-        },
-        .None => assert false,
-    }
-    match wf.app.message_view.resolve_mention("hola @abc123!", participants.clone(), chats.clone()) {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.message_view.resolve_mention("hola @abc123!", participants.clone(), chats.clone()) else { assert false; return }
             assert parts.prefix == "hola "
             assert parts.name == "Bruno"
             assert parts.suffix == "!"
-        },
-        .None => assert false,
-    }
-    match wf.app.message_view.resolve_mention("@549000", Option.None, chats.clone()) {
-        .Some(parts) => assert parts.name == "Familia Bazán",
-        .None => assert false,
-    }
+    let .Some(parts) = wf.app.message_view.resolve_mention("@549000", Option.None, chats.clone()) else { assert false; return }
+    assert parts.name == "Familia Bazán"
     assert wf.app.message_view.resolve_mention("@desconocido", participants.clone(), chats.clone()) is Option.None
     assert wf.app.message_view.resolve_mention("@", participants.clone(), chats.clone()) is Option.None
     assert wf.app.message_view.resolve_mention("sin arroba", participants.clone(), chats.clone()) is Option.None
@@ -1094,10 +1072,8 @@ test "message_view: resolved mentions rewrite tokens and HTML" {
     assert resolved.names[0u64] == "Elena"
     assert resolved.names[1u64] == "Elena Bazán"
     assert resolved.names[2u64] == "Bruno"
-    match wf.app.message_view.resolved_mention_options(resolved.clone()) {
-        .Some(names) => assert names.len() == 3u64,
-        .None => assert false,
-    }
+    let .Some(names) = wf.app.message_view.resolved_mention_options(resolved.clone()) else { assert false; return }
+    assert names.len() == 3u64
     match wf.app.message_view.resolved_mention_options(wf.app.message_view.ResolvedMentions {}) {
         .Some(_) => assert false,
         .None => (),
@@ -1375,18 +1351,14 @@ test "w3-f2: mention punctuation stays glued and uses accent color" {
         if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
             let t = decl_node_text(decl, i)
             if t == "@Bruno Salazar" {
-                match decl.styles[decl.style[i].to_u64()].color {
-                    .Some(c) => assert c == base.pal.accent,
-                    .None => assert false,
-                }
+                let .Some(c) = decl.styles[decl.style[i].to_u64()].color else { assert false; return }
+                assert c == base.pal.accent
                 assert !t.contains("549381550102")
                 mention_ix = Option.Some(i)
             }
             if t.starts_with(",") {
-                match decl.styles[decl.style[i].to_u64()].color {
-                    .Some(c) => assert c == base.pal.bubble_in_fg,
-                    .None => assert false,
-                }
+                let .Some(c) = decl.styles[decl.style[i].to_u64()].color else { assert false; return }
+                assert c == base.pal.bubble_in_fg
                 comma_ix = Option.Some(i)
             }
         }

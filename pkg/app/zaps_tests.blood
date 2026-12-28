@@ -5,32 +5,12 @@ namespace wf.app.zaps_tests
 // estado del visor (progreso, pausa, paso, repetir, tick y cierre), update,
 // geometria/colores/progreso puros y smoke de render en ui.View.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.001
-}
-
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn real_cat() -> wf.i18n.Catalog needs { std.sys.Fs } {
     wf.i18n.load_from_dir("pkg/i18n/locales")
 }
 
 priv fn base_ms() -> i64 {
     1_700_000_000_000i64
-}
-
-priv fn pal_dark() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-dark")
-}
-
-priv fn pal_light() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-light")
 }
 
 priv fn photo_message(
@@ -307,7 +287,7 @@ test "zaps: constants, expiry and active rules match the oracle" {
 // ---------------------------------------------------------------------------
 
 test "zaps: remaining, expiry and label helpers (en/es/zh)" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
     assert wf.app.zaps.zap_remaining_label(now + 86_400_000i64, now, c.clone()) == "24h"
     assert wf.app.zaps.zap_remaining_label(now + 3_600_000i64, now, c.clone()) == "1h"
@@ -395,7 +375,7 @@ test "zaps: media kind detection and probe acceptance" {
 }
 
 test "zaps: composer open, media selection, capture and send flow" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
 
     // Abrir sin chat o sin conexion deja el aviso.
@@ -624,15 +604,11 @@ test "zaps: composer open, media selection, capture and send flow" {
         wf.protocol.ConnectionState.Connected,
         c.clone(),
     )
-    match request {
-        .Some(req) => {
+    let .Some(req) = request else { assert false; return }
             assert req.chat_id == "c1"
             assert req.path == "C:/cap.jpg"
             assert req.caption == "hola"
             assert req.kind == wf.app.zaps.ZapMediaKind.Photo
-        },
-        .None => assert false,
-    }
     assert composer_of(state3.clone()).pending
     assert composer_of(state3.clone()).error.is_none()
     assert opt_str_is(state3.toast_error.clone(), "") == false
@@ -691,7 +667,7 @@ test "zaps: composer open, media selection, capture and send flow" {
 // ---------------------------------------------------------------------------
 
 test "zaps: zap_item, image candidates and open plan filtering" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
     let chat = direct_chat("c1", "Familia", "C:/avatars/chat.jpg")
 
@@ -702,8 +678,7 @@ test "zaps: zap_item, image candidates and open plan filtering" {
         { path => path == "C:/a/1.jpg" },
         c.clone(),
     )
-    match item.clone() {
-        .Some(value) => {
+    let .Some(value) = item.clone() else { assert false; return }
             assert value.message_id == "m1"
             assert value.path == "C:/a/1.jpg"
             assert value.caption == "hola"
@@ -715,9 +690,6 @@ test "zaps: zap_item, image candidates and open plan filtering" {
             assert value.width == 800u32
             assert value.height == 600u32
             assert !value.from_me
-        },
-        .None => assert false,
-    }
 
     // from_me: "You" y avatar del mensaje.
     let own = photo_message("m2", "c1", "Yo", true, "", "C:/a/2.jpg", now, true, 0i64)
@@ -728,14 +700,10 @@ test "zaps: zap_item, image candidates and open plan filtering" {
         { path => true },
         c.clone(),
     )
-    match own_item {
-        .Some(value) => {
+    let .Some(value) = own_item else { assert false; return }
             assert value.sender_name == "You"
             assert value.sender_avatar == "C:/avatars/me.jpg"
             assert value.from_me
-        },
-        .None => assert false,
-    }
 
     // Sin chat ni nombre: "Unknown contact" y avatar vacio.
     let nameless = photo_message("m3", "c1", "", false, "", "C:/a/3.jpg", now, true, 0i64)
@@ -745,14 +713,10 @@ test "zaps: zap_item, image candidates and open plan filtering" {
         { path => false },
         c.clone(),
     )
-    match no_chat {
-        .Some(value) => {
+    let .Some(value) = no_chat else { assert false; return }
             assert value.sender_name == c.t("Unknown contact")
             assert value.sender_avatar == ""
             assert value.path == ""
-        },
-        .None => assert false,
-    }
 
     // Filtros: no Zap, revocado, texto.
     assert wf.app.zaps.zap_item(
@@ -864,8 +828,7 @@ test "zaps: zap_item, image candidates and open plan filtering" {
         { path => path == "C:/a/1.jpg" || path == "C:/a/4.jpg" },
         c.clone(),
     )
-    match plan {
-        .Some(value) => {
+    let .Some(value) = plan else { assert false; return }
             assert value.viewer.items.len() == 3u64
             assert value.viewer.index == 1u64
             assert value.viewer.items[0u64].message_id == "p1"
@@ -874,9 +837,6 @@ test "zaps: zap_item, image candidates and open plan filtering" {
             assert value.load_photo_ids.len() == 1u64
             assert value.load_photo_ids[0u64] == "p3"
             assert value.viewer.chat_id == "c1"
-        },
-        .None => assert false,
-    }
 
     // start fuera de rango se limita al ultimo elemento valido.
     let plan_clamp = wf.app.zaps.plan_open_viewer(
@@ -889,13 +849,9 @@ test "zaps: zap_item, image candidates and open plan filtering" {
         { path => true },
         c.clone(),
     )
-    match plan_clamp {
-        .Some(value) => {
+    let .Some(value) = plan_clamp else { assert false; return }
             assert value.viewer.items.len() == 1u64
             assert value.viewer.index == 0u64
-        },
-        .None => assert false,
-    }
 
     // Todo invalido: None.
     assert wf.app.zaps.plan_open_viewer(
@@ -938,13 +894,11 @@ test "zaps: viewer state progress, pause, resume, reset and clamp" {
     assert viewer.progress_anim_epoch == 1u64
     assert viewer.transition_serial == 1u64
     assert viewer.revealed
-    match viewer.current() {
-        .Some(item) => assert item.message_id == "p1",
-        .None => assert false,
-    }
-    assert approx(viewer.progress_fraction(now), 0.0)
-    assert approx(viewer.progress_fraction(now + 3_000i64), 0.5)
-    assert approx(viewer.progress_fraction(now + 6_000i64), 1.0)
+    let .Some(item) = viewer.current() else { assert false; return }
+    assert item.message_id == "p1"
+    assert wf.app.test_support.approx(viewer.progress_fraction(now), 0.0)
+    assert wf.app.test_support.approx(viewer.progress_fraction(now + 3_000i64), 0.5)
+    assert wf.app.test_support.approx(viewer.progress_fraction(now + 6_000i64), 1.0)
     assert viewer.total_elapsed_ms(now + 9_000i64) == 6_000u64
 
     viewer.pause_at(now + 3_000i64)
@@ -961,7 +915,7 @@ test "zaps: viewer state progress, pause, resume, reset and clamp" {
     assert viewer.started_at_ms == Option<i64>.Some(now + 5_000i64)
     assert viewer.total_elapsed_ms(now + 7_000i64) == 5_000u64
     assert viewer.total_elapsed_ms(now + 20_000i64) == 6_000u64
-    assert approx(viewer.progress_fraction(now + 8_000i64), 1.0)
+    assert wf.app.test_support.approx(viewer.progress_fraction(now + 8_000i64), 1.0)
 
     let before_epoch = viewer.progress_anim_epoch
     viewer.reset_progress(now + 9_000i64, false)
@@ -976,7 +930,7 @@ test "zaps: viewer state progress, pause, resume, reset and clamp" {
 }
 
 test "zaps: open viewer, step, repeat, pause and tick actions" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
     let chat = direct_chat("c1", "Familia", "")
 
@@ -1038,13 +992,9 @@ test "zaps: open viewer, step, repeat, pause and tick actions" {
     assert state2.viewer.is_some()
     let opened2 = viewer_of(state2.clone())
     assert opened2.index == 1u64
-    match opened2.video_key.clone() {
-        .Some(key) => {
+    let .Some(key) = opened2.video_key.clone() else { assert false; return }
             assert key.0 == "c1"
             assert key.1 == "v2"
-        },
-        .None => assert false,
-    }
     // Sin fotos faltantes: StopVideo, StartVideo, SpawnTick.
     assert actions2.len() == 3u64
     match actions2[1u64].clone() {
@@ -1105,10 +1055,8 @@ test "zaps: open viewer, step, repeat, pause and tick actions" {
     assert stepped.revealed
     assert stepped.elapsed_ms == 0u64
     assert stepped.started_at_ms == Option<i64>.Some(now + 500i64)
-    match stepped.video_key.clone() {
-        .Some(key) => assert key.1 == "v2",
-        .None => assert false,
-    }
+    let .Some(key) = stepped.video_key.clone() else { assert false; return }
+    assert key.1 == "v2"
     // p1 no estaba cargada en el estado armado a mano? El paso no carga
     // fotos: solo StopVideo + StartVideo + SpawnTick.
     assert step_actions.len() == 3u64
@@ -1163,10 +1111,8 @@ test "zaps: open viewer, step, repeat, pause and tick actions" {
     assert repeated.transition_serial == 2u64
     assert repeated.elapsed_ms == 0u64
     assert repeated.started_at_ms == Option<i64>.Some(now + 3_000i64)
-    match repeated.video_key.clone() {
-        .Some(key) => assert key.1 == "v2",
-        .None => assert false,
-    }
+    let .Some(key) = repeated.video_key.clone() else { assert false; return }
+    assert key.1 == "v2"
     assert rep_actions.len() == 3u64
     match rep_actions[0u64].clone() {
         .StopVideo => (),
@@ -1228,7 +1174,7 @@ test "zaps: open viewer, step, repeat, pause and tick actions" {
 }
 
 test "zaps: viewer tick expiry, pause and video completion" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
     let items: Vec<wf.app.zaps.ZapViewerItem> = []
     items.push(photo_item("p1", "C:/a/1.jpg", "", "Ana", "", now, now + 86_400_000i64))
@@ -1350,7 +1296,7 @@ test "zaps: viewer tick expiry, pause and video completion" {
 }
 
 test "zaps: update messages drive state and actions" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
     let chat = direct_chat("c1", "Familia", "")
     let m1 = photo_message("p1", "c1", "Ana", false, "", "C:/a/1.jpg", now, true, 0i64)
@@ -1739,23 +1685,23 @@ test "zaps: update messages drive state and actions" {
 // ---------------------------------------------------------------------------
 
 test "zaps_render: geometry, fit, progress and counters" {
-    assert approx(wf.app.zaps_render.zap_pile_height(1.0), 224.0)
-    assert approx(wf.app.zaps_render.zap_pile_height(1.5), 336.0)
-    assert approx(wf.app.zaps_render.zap_pile_height(0.0), 224.0)
-    assert approx(wf.app.zaps_render.zap_pile_width(200.0, 1.0), 200.0)
-    assert approx(wf.app.zaps_render.zap_pile_width(400.0, 1.0), 236.0)
-    assert approx(wf.app.zaps_render.zap_pile_width(400.0, 1.5), 354.0)
-    assert approx(wf.app.zaps_render.zap_pile_width(200.0, 0.0), 200.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_height(1.0), 224.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_height(1.5), 336.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_height(0.0), 224.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_width(200.0, 1.0), 200.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_width(400.0, 1.0), 236.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_width(400.0, 1.5), 354.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_pile_width(200.0, 0.0), 200.0)
 
-    assert approx(wf.app.zaps_render.zap_bubble_text_width(420.0, 1.0), 396.0)
-    assert approx(wf.app.zaps_render.zap_bubble_text_width(90.0, 1.0), 80.0)
-    assert approx(wf.app.zaps_render.zap_bubble_text_width(420.0, 2.0), 372.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_text_width(420.0, 1.0), 396.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_text_width(90.0, 1.0), 80.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_text_width(420.0, 2.0), 372.0)
 
-    assert approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, false, 1.0), 7.0)
-    assert approx(wf.app.zaps_render.zap_bubble_vertical_padding(false, false, 1.0), 5.0)
-    assert approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, true, 1.0), 4.0)
-    assert approx(wf.app.zaps_render.zap_bubble_vertical_padding(false, true, 1.0), 3.0)
-    assert approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, false, 2.0), 14.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, false, 1.0), 7.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_vertical_padding(false, false, 1.0), 5.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, true, 1.0), 4.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_vertical_padding(false, true, 1.0), 3.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_bubble_vertical_padding(true, false, 2.0), 14.0)
 
     let now = base_ms()
     let photo = photo_message("p1", "c1", "Ana", false, "", "C:/a/1.jpg", now, true, 0i64)
@@ -1771,43 +1717,43 @@ test "zaps_render: geometry, fit, progress and counters" {
         420.0,
         1.0,
     )
-    assert approx(text_area.0, 0.0)
-    assert approx(text_area.1, 0.0)
+    assert wf.app.test_support.approx(text_area.0, 0.0)
+    assert wf.app.test_support.approx(text_area.1, 0.0)
 
     let max_big = wf.app.zaps_render.zap_media_max_size(1000.0, 700.0, 1.0)
-    assert approx(max_big.0, 880.0)
-    assert approx(max_big.1, 470.0)
+    assert wf.app.test_support.approx(max_big.0, 880.0)
+    assert wf.app.test_support.approx(max_big.1, 470.0)
     let max_small = wf.app.zaps_render.zap_media_max_size(250.0, 250.0, 1.0)
-    assert approx(max_small.0, 220.0)
-    assert approx(max_small.1, 220.0)
+    assert wf.app.test_support.approx(max_small.0, 220.0)
+    assert wf.app.test_support.approx(max_small.1, 220.0)
 
     let fit = wf.app.zaps_render.zap_viewer_media_size(1000u32, 500u32, 1000.0, 700.0, 1.0)
-    assert approx(fit.0, 880.0)
-    assert approx(fit.1, 440.0)
+    assert wf.app.test_support.approx(fit.0, 880.0)
+    assert wf.app.test_support.approx(fit.1, 440.0)
     let fit_tall = wf.app.zaps_render.zap_viewer_media_size(500u32, 1000u32, 1000.0, 700.0, 1.0)
-    assert approx(fit_tall.0, 235.0)
-    assert approx(fit_tall.1, 470.0)
+    assert wf.app.test_support.approx(fit_tall.0, 235.0)
+    assert wf.app.test_support.approx(fit_tall.1, 470.0)
     let fit_zero = wf.app.zaps_render.zap_viewer_media_size(0u32, 0u32, 1000.0, 700.0, 1.0)
-    assert approx(fit_zero.0, 470.0)
-    assert approx(fit_zero.1, 470.0)
+    assert wf.app.test_support.approx(fit_zero.0, 470.0)
+    assert wf.app.test_support.approx(fit_zero.1, 470.0)
 
-    assert approx(wf.app.zaps_render.zap_progress_track_width(1000.0, 1.0), 968.0)
-    assert approx(wf.app.zaps_render.zap_progress_segment_width(1000.0, 3u64, 1.0), 320.0)
-    assert approx(wf.app.zaps_render.zap_progress_segment_width(1000.0, 0u64, 1.0), 0.0)
-    assert approx(wf.app.zaps_render.zap_viewer_zone_width(1000.0), 280.0)
-    assert approx(wf.app.zaps_render.zap_viewer_toggle_width(1000.0), 440.0)
-    assert approx(wf.app.zaps_render.zap_viewer_caption_width(1000.0, 1.0), 520.0)
-    assert approx(wf.app.zaps_render.zap_viewer_caption_width(400.0, 1.0), 352.0)
-    assert approx(wf.app.zaps_render.zap_composer_card_width(1000.0, 1.0), 470.0)
-    assert approx(wf.app.zaps_render.zap_composer_card_width(400.0, 1.0), 368.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_progress_track_width(1000.0, 1.0), 968.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_progress_segment_width(1000.0, 3u64, 1.0), 320.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_progress_segment_width(1000.0, 0u64, 1.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_viewer_zone_width(1000.0), 280.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_viewer_toggle_width(1000.0), 440.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_viewer_caption_width(1000.0, 1.0), 520.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_viewer_caption_width(400.0, 1.0), 352.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_composer_card_width(1000.0, 1.0), 470.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_composer_card_width(400.0, 1.0), 368.0)
 
     assert wf.app.zaps_render.zap_counter_label(0u64, 5u64) == ""
     assert wf.app.zaps_render.zap_counter_label(4u64, 5u64) == "5 / 5"
 
-    assert approx(wf.app.zaps_render.zap_video_progress(4.0, 8.0), 0.5)
-    assert approx(wf.app.zaps_render.zap_video_progress(-2.0, 8.0), 0.0)
-    assert approx(wf.app.zaps_render.zap_video_progress(20.0, 8.0), 1.0)
-    assert approx(wf.app.zaps_render.zap_video_progress(0.05, 0.0), 0.5)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_progress(4.0, 8.0), 0.5)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_progress(-2.0, 8.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_progress(20.0, 8.0), 1.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_progress(0.05, 0.0), 0.5)
 
     assert wf.app.zaps_render.zap_segment_state(0u64, 1u64) == wf.app.zaps_render.ZapSegmentState.Done
     assert wf.app.zaps_render.zap_segment_state(1u64, 1u64) == wf.app.zaps_render.ZapSegmentState.Active
@@ -1817,35 +1763,35 @@ test "zaps_render: geometry, fit, progress and counters" {
     items.push(photo_item("p1", "C:/a/1.jpg", "", "Ana", "", now, now + 86_400_000i64))
     items.push(video_item("v2", "C:/a/v.mp4", now, now + 86_400_000i64))
     let viewer = viewer_with(items.clone(), 0u64, now)
-    assert approx(wf.app.zaps_render.zap_active_progress(viewer.clone(), now + 3_000i64, default_playback()), 0.5)
-    assert approx(
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_active_progress(viewer.clone(), now + 3_000i64, default_playback()), 0.5)
+    assert wf.app.test_support.approx(
         wf.app.zaps_render.zap_segment_progress(viewer.clone(), 0u64, now + 3_000i64, default_playback()),
         0.5,
     )
-    assert approx(
+    assert wf.app.test_support.approx(
         wf.app.zaps_render.zap_segment_progress(viewer.clone(), 1u64, now + 3_000i64, default_playback()),
         0.0,
     )
     let vviewer = viewer_with(items.clone(), 1u64, now)
     let pb = matching_playback("c1", "v2", true, true, 4.0)
-    assert approx(wf.app.zaps_render.zap_video_duration(items[1u64].clone(), pb.clone()), 8.0)
-    assert approx(wf.app.zaps_render.zap_active_progress(vviewer.clone(), now + 1_000i64, pb.clone()), 0.5)
-    assert approx(
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_duration(items[1u64].clone(), pb.clone()), 8.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_active_progress(vviewer.clone(), now + 1_000i64, pb.clone()), 0.5)
+    assert wf.app.test_support.approx(
         wf.app.zaps_render.zap_segment_progress(vviewer.clone(), 0u64, now + 1_000i64, pb.clone()),
         1.0,
     )
-    assert approx(
+    assert wf.app.test_support.approx(
         wf.app.zaps_render.zap_segment_progress(vviewer.clone(), 1u64, now + 1_000i64, pb.clone()),
         0.5,
     )
     let wrong_pb = matching_playback("c1", "otro", true, true, 4.0)
-    assert approx(wf.app.zaps_render.zap_active_progress(vviewer.clone(), now + 1_000i64, wrong_pb), 0.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_active_progress(vviewer.clone(), now + 1_000i64, wrong_pb), 0.0)
     let longer = matching_playback("c1", "v2", true, true, 8.0)
     longer.duration = 16.0
-    assert approx(wf.app.zaps_render.zap_video_duration(items[1u64].clone(), longer.clone()), 16.0)
-    assert approx(wf.app.zaps_render.zap_video_progress(8.0, 16.0), 0.5)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_duration(items[1u64].clone(), longer.clone()), 16.0)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_progress(8.0, 16.0), 0.5)
     let empty_video = photo_item("p1", "C:/a/1.jpg", "", "Ana", "", now, now);
-    assert approx(wf.app.zaps_render.zap_video_duration(empty_video, default_playback()), 0.1)
+    assert wf.app.test_support.approx(wf.app.zaps_render.zap_video_duration(empty_video, default_playback()), 0.1)
 
     // Etiquetas de archivo y texto.
     assert wf.app.zaps_render.zap_file_name("C:/x/y/clip.webm") == "clip.webm"
@@ -1896,10 +1842,10 @@ test "zaps_render: colors and opacity match the oracle" {
 // ---------------------------------------------------------------------------
 
 test "zaps_render: bubble and pile render smoke in dark/light" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
     let images: Map<str, ui.ImageId> = Map.new()
     images.insert("C:/a/1.jpg", ui.ImageId { raw: 7u32 })
     images.insert("C:/a/2.jpg", ui.ImageId { raw: 8u32 })
@@ -2084,10 +2030,10 @@ test "zaps_render: bubble and pile render smoke in dark/light" {
 }
 
 test "zaps_render: viewer render smoke (photo/video, paused, error, light)" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
     let images: Map<str, ui.ImageId> = Map.new()
     images.insert("C:/a/1.jpg", ui.ImageId { raw: 5u32 })
     images.insert("C:/a/avatar.jpg", ui.ImageId { raw: 6u32 })
@@ -2255,10 +2201,10 @@ test "zaps_render: viewer render smoke (photo/video, paused, error, light)" {
 }
 
 test "zaps_render: composer render smoke (empty, photo, video, pending, error)" {
-    let c = cat()
+    let c = wf.app.test_support.cat()
     let now = base_ms()
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
     let images: Map<str, ui.ImageId> = Map.new()
     images.insert("C:/a/1.jpg", ui.ImageId { raw: 11u32 })
     images.insert("C:/poster.jpg", ui.ImageId { raw: 12u32 })

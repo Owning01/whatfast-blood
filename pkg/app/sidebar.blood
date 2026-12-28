@@ -513,6 +513,13 @@ pub struct SidebarRow {
     pub typing: bool = false
     pub is_group: bool = false
     pub has_unseen_status: bool = false
+    /// El chat tiene algun estado (el toque en la foto abre el visor).
+    pub has_status: bool = false
+    /// Ruta de la foto de perfil del chat (para ampliarla manteniendo apretado).
+    pub avatar_path: str = ""
+    /// Segmentos del anillo de estado (vistos / no vistos) y remitente del grupo.
+    pub status_segments: Vec<wf.app.statuses.StatusSegment> = []
+    pub status_seed: str = ""
 }
 
 /// Arma la fila de una conversacion (nombre, preview con formato, hora,
@@ -543,12 +550,25 @@ pub fn build_row(
         .None => false
     }
     let favorite = state.favorites.contains_str(chat.id.clone())
+    let has_status = false
     let has_unseen_status = false
-    for i in 0..store.statuses.len() {
-        if store.statuses[i].sender_id == chat.id {
-            has_unseen_status = true
-        }
+    let status_segments: Vec<wf.app.statuses.StatusSegment> = []
+    let status_seed: str = ""
+    match wf.app.statuses.ring_of_chat(state.status_rings.clone(), chat.clone()) {
+        .Some(ring) => {
+            has_status = true
+            status_seed = ring.sender_id.clone()
+            let newest = wf.app.statuses.ring_newest_ms(ring.clone())
+            let last_seen = state.status_seen.lookup_str(ring.sender_id.clone())
+            has_unseen_status = match last_seen.clone() {
+                .Some(mark) => mark < newest,
+                .None => true,
+            }
+            status_segments = wf.app.statuses.ring_segments(ring.clone(), last_seen)
+        },
+        .None => (),
     }
+    let _ = store
     SidebarRow {
         id: chat.id.clone()
         title: title
@@ -564,6 +584,10 @@ pub fn build_row(
         typing: row_typing
         is_group: is_group
         has_unseen_status: has_unseen_status
+        has_status: has_status
+        avatar_path: chat.avatar_path.clone()
+        status_segments: status_segments
+        status_seed: status_seed
     }
 }
 
@@ -791,7 +815,14 @@ pub fn chat_list_content_for(state: SidebarState, chats: u64, loading_row: bool)
 }
 
 /// Alto total del contenido de la lista de chats visible para el store.
+///
+/// En la vista de archivados la lista virtual usa los mismos campos de
+/// desplazamiento que la lista de chats, pero sus filas son los archivados y
+/// no tiene fila de carga.
 pub fn chat_list_content_h(state: SidebarState, store: wf.model.Store) -> f32 {
+    if state.view == wf.app.navrail.SidebarView.Archived {
+        return chat_list_content_for(state, archived_chat_ids(store).len(), false)
+    }
     let ids = visible_chat_ids(state, store)
     chat_list_content_for(state, ids.len(), has_more(state))
 }
@@ -1061,6 +1092,13 @@ pub struct SidebarState {
     pub focus_search: bool = false
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Ultima marca de visto por remitente de estados (lo estampa el shell).
+    pub status_seen: Map<str, i64> = Map.new()
+    /// Resumen de los grupos de estados para el anillo de cada fila
+    /// (estampado por el shell desde app.screens.statuses.groups).
+    pub status_rings: Vec<wf.app.statuses.StatusRingInfo> = []
+    /// Boton de la foto de perfil que esta apretado: (clave, instante en ns).
+    pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
 }
 
 /// Una columna de chats recien creada.
@@ -1422,6 +1460,12 @@ pub enum SidebarMsg {
     ChooseFilter { filter: SidebarFilter }
     SetFolder { folder: Option<str> }
     RowClicked { chat_id: str }
+    /// El boton se apreto sobre la foto de perfil de un chat con estado.
+    AvatarPressed { key: str, at_ns: u64 }
+    /// El boton se solto: si duro AVATAR_HOLD_NS amplia la foto; si no, abre
+    /// el estado del chat (oraculo avatar_gesture).
+    AvatarClicked { chat_id: str, key: str, at_ns: u64, path: str, name: str }
+    AvatarPressCancelled
     ToggleSelection { chat_id: str }
     StartSelection
     CancelSelection
@@ -1494,7 +1538,15 @@ pub enum SidebarAction {
     Toast { message: str }
     LoadChats { cursor: str }
     OpenArchived
+    /// Abre el visor del estado de un chat (toque corto en su foto).
+    OpenStatus { chat_id: str }
+    /// Amplia la foto de perfil a pantalla completa (toque largo).
+    OpenAvatarViewer { path: str, name: str }
 }
+
+/// Cuanto dura una pulsacion para ampliar la foto de perfil (oraculo
+/// AVATAR_HOLD).
+pub const AVATAR_HOLD_NS: u64 = wf.app.helpers.AVATAR_HOLD_NS
 
 /// Toma los ids marcados y apaga la seleccion multiple.
 priv fn take_selected(mut state: SidebarState) -> Vec<str> {
@@ -1551,6 +1603,27 @@ pub fn update(
             state.filter = SidebarFilter.All
             state.filter_menu_open = false
             SidebarAction.None
+        },
+        .AvatarPressed { key, at_ns } => {
+            state.avatar_press = Option<(str, u64)>.Some((key, at_ns))
+            SidebarAction.None
+        },
+        .AvatarPressCancelled => {
+            state.avatar_press = Option<(str, u64)>.None
+            SidebarAction.None
+        },
+        .AvatarClicked { chat_id, key, at_ns, path, name } => {
+            let pressed = state.avatar_press.clone()
+            state.avatar_press = Option<(str, u64)>.None
+            let held = match pressed {
+                .Some(pair) => pair.0 == key && at_ns >= pair.1.saturating_add(AVATAR_HOLD_NS),
+                .None => false,
+            }
+            if held && !path.is_empty() {
+                SidebarAction.OpenAvatarViewer { path: path, name: name }
+            } else {
+                SidebarAction.OpenStatus { chat_id: chat_id }
+            }
         },
         .RowClicked { chat_id } => {
             if store.chat_by_id(chat_id.clone()) is .None {
@@ -2440,7 +2513,7 @@ pub fn draw_row(
         style: row_st
     }) { mut v =>
         let chat_id = row.id.clone()
-        v.on_click(SidebarMsg.RowClicked { chat_id: chat_id })
+        v.on_click(SidebarMsg.RowClicked { chat_id: chat_id.clone() })
         v.describe_heading()
         if selecting {
             v.row("sel", ui.Box {
@@ -2456,28 +2529,19 @@ pub fn draw_row(
             }
         }
         if row.has_unseen_status {
-            let ring_st = v.style(ui.Style {
-                border: .Some(pal.accent)
-                border_w: 2.5 * scale
-                radius: 999.0
-            })
-            v.row("av-ring", ui.Box {
-                w: .Fixed { pt: ROW_AVATAR_SIZE * scale }
-                h: .Fixed { pt: ROW_AVATAR_SIZE * scale }
-                align: .Center
-                justify: .Center
-                style: ring_st
-            }) { mut v =>
-                wf.app.helpers.avatar_element_of(
-                    mut v,
-                    "av",
-                    row.title.clone(),
-                    image_id,
-                    (ROW_AVATAR_SIZE - 7.0) * scale,
-                    row.is_group,
-                    pal,
-                )
-            }
+            // Anillo segmentado por estado visto/no visto (oraculo sidebar.rs
+            // status_avatar con status_segments).
+            let seed = if row.status_seed.is_empty() { row.id.clone() } else { row.status_seed.clone() }
+            wf.app.statuses.status_avatar_for(
+                mut v,
+                "av-ring",
+                seed,
+                row.title.clone(),
+                row.status_segments.clone(),
+                image_id,
+                ROW_AVATAR_SIZE * scale,
+                pal,
+            )
         } else {
             wf.app.helpers.avatar_element_of(
                 mut v,
@@ -2488,6 +2552,29 @@ pub fn draw_row(
                 row.is_group,
                 pal,
             )
+        }
+        if row.has_status && !selecting {
+            // La foto abre el estado aunque ya se haya visto; mantenerla
+            // apretada la amplia (oraculo avatar_gesture de la lista).
+            let gesture_key = "chat-avatar:${chat_id}"
+            let gesture_chat = chat_id.clone()
+            let gesture_path = row.avatar_path.clone()
+            let gesture_name = row.title.clone()
+            v.on_input(|move ev| match ev.kind {
+                .Down { button: .Left, .. } => .Send(SidebarMsg.AvatarPressed {
+                    key: gesture_key.clone(),
+                    at_ns: ev.time_ns,
+                }),
+                .Up { button: .Left } => .Send(SidebarMsg.AvatarClicked {
+                    chat_id: gesture_chat.clone(),
+                    key: gesture_key.clone(),
+                    at_ns: ev.time_ns,
+                    path: gesture_path.clone(),
+                    name: gesture_name.clone(),
+                }),
+                .Cancel => .Send(SidebarMsg.AvatarPressCancelled),
+                _ => .Pass,
+            })
         }
         v.col("texts", ui.Box {
             w: .Fill
@@ -2560,7 +2647,7 @@ priv fn draw_empty_state(
         gap: EMPTY_GAP * scale
         pad: ui.Insets.all(EMPTY_PAD * scale)
     }) { mut v =>
-        wf.app.uix.icon_view(mut v, "empty-icon", EMPTY_ICON_SIZE * scale, wf.app.icons.Icon.Chats, icon_tint, 1.6)
+        wf.app.uix.icon_view(mut v, "empty-icon", EMPTY_ICON_SIZE * scale, wf.app.icons.Icon.Inbox, icon_tint, 1.6)
         v.text("empty-label", label.clone(), txt_st)
     }
 }
@@ -2753,19 +2840,20 @@ priv fn draw_list(
                     w: .Fixed { pt: wf.app.scrollbar.LANE }
                     h: .Fill
                 }, { mut v =>
-                    let thumb_color = if dragging {
-                        pal.fg_muted.with_alpha(0.85)
-                    } else {
-                        pal.fg_muted.with_alpha(0.55)
-                    }
-                    wf.app.scrollbar.draw(
+                    // El carril es el nodo interactivo (on_input): el hover
+                    // se consulta sobre su id en el arbol anterior.
+                    let bar_id = v.scope_id()
+                    let hovered = v.is_hovered(bar_id) || dragging
+                    wf.app.scrollbar.draw_with_thumb_hover(
                         mut v,
                         "chat-list-scrollbar-bar",
                         view_h,
                         content_h,
                         win.offset,
-                        pal.fg_muted.with_alpha(0.16),
-                        thumb_color,
+                        ui.Color.clear(),
+                        pal.fg_subtle,
+                        pal.fg_muted,
+                        hovered,
                     )
                 })
                 v.on_input(|move ev| match ev.kind {
@@ -2848,32 +2936,78 @@ pub fn draw_archived(
                     desc_st,
                 )
             }
-            if ids.is_empty() {
-                draw_empty_state(mut v, empty_label(SidebarFilter.Archived, catalog), pal, scale)
-            } else {
-                let selecting = state.selection.is_some()
-                v.scroll("archived-chat-list", ui.Box {
+            // La vista de archivados del oraculo es la misma uniform_list de
+            // la columna de chats (render_archived): lista virtual con su
+            // barra superpuesta, sin estado vacio propio. Comparte los campos
+            // chat_list_* del SidebarState y los mensajes ChatList*.
+            let selecting = state.selection.is_some()
+            let rows = ids.len()
+            let content_h = chat_list_content_for(state, rows, false)
+            let fallback_view = std.f32.max(v.height() - CHAT_LIST_CHROME_ESTIMATE * scale, 80.0)
+            let view_h = if state.chat_list_view_h > 0.0 { state.chat_list_view_h } else { fallback_view }
+            let win = chat_list_window(state, content_h, rows, view_h)
+            let at = chat_list_at(win)
+            let dragging = state.chat_list_bar_drag
+            v.stack("archived-chat-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                v.list("archived-chat-list", ui.Box {
                     w: .Fill
                     h: .Fill
-                    gap: 2.0
-                    pad: ui.Insets.xy(4.0 * scale, 4.0 * scale)
-                }) { mut v =>
-                    for i in 0..ids.len() {
-                        draw_chat_id_row(
-                            mut v,
-                            i,
-                            ids[i],
-                            state,
-                            store,
-                            avatars,
-                            selecting,
-                            pal,
-                            scale,
-                            catalog,
-                        )
+                    pad: ui.Insets.xy(CHAT_LIST_PAD * scale, CHAT_LIST_PAD * scale)
+                }, at, { mut v =>
+                    for i in win.first..win.end {
+                        if i < ids.len() {
+                            draw_chat_id_row(
+                                mut v,
+                                i,
+                                ids[i],
+                                state,
+                                store,
+                                avatars,
+                                selecting,
+                                pal,
+                                scale,
+                                catalog,
+                            )
+                        }
                     }
-                }
-            }
+                })
+                v.on_input(|move ev| match ev.kind {
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                    _ => .Pass,
+                })
+                v.row("archived-chat-bar-lane", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    justify: .End
+                }, { mut v =>
+                    v.col("archived-chat-scrollbar", ui.Box {
+                        w: .Fixed { pt: wf.app.scrollbar.LANE }
+                        h: .Fill
+                    }, { mut v =>
+                        let bar_id = v.scope_id()
+                        let hovered = v.is_hovered(bar_id) || dragging
+                        wf.app.scrollbar.draw_with_thumb_hover(
+                            mut v,
+                            "archived-chat-scrollbar-bar",
+                            view_h,
+                            content_h,
+                            win.offset,
+                            ui.Color.clear(),
+                            pal.fg_subtle,
+                            pal.fg_muted,
+                            hovered,
+                        )
+                    })
+                    v.on_input(|move ev| match ev.kind {
+                        .Down { button: .Left, .. } => .Send(SidebarMsg.ChatListBarDown { y: ev.y }),
+                        .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
+                        .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
+                        .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
+                        .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                        _ => .Pass,
+                    })
+                })
+            })
         }
         wf.app.uix.divider_v(mut v, "archived-border", pal.border)
     }

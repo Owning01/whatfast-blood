@@ -237,6 +237,17 @@ pub fn grid_slots(filtered_count: u64, columns: u64) -> Vec<Vec<StickerSlot>> {
     rows
 }
 
+/// La ruta local de un sticker buscado en todos los packs ("" si no esta).
+pub fn sticker_local_path_any(packs: Vec<wf.protocol.StickerPack>, sticker_id: str) -> str {
+    for i in 0..packs.len() {
+        match sticker_local_path(packs[i].clone(), sticker_id.clone()) {
+            .Some(value) => return value,
+            .None => (),
+        }
+    }
+    ""
+}
+
 /// Si la bandeja tiene que pedir la biblioteca en este dibujo.
 pub fn needs_load(state: StickerTrayState, pack_count: u64, library_loading: bool) -> bool {
     pack_count == 0u64 && !library_loading && !state.requested

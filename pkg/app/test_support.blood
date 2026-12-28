@@ -1,0 +1,67 @@
+namespace wf.app.test_support
+
+// Ayudantes compartidos por los tests de wf.app (solo los usan los
+// *_tests.blood; el binario no los llama). Evita copias divergentes de
+// tolerancias, paletas y fixtures entre archivos.
+
+pub fn approx(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.001
+}
+
+pub fn approx_tight(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.0001
+}
+
+pub fn approx_loose(a: f32, b: f32) -> bool {
+    std.f32.abs(a - b) < 0.01
+}
+
+pub fn cat() -> wf.i18n.Catalog {
+    wf.i18n.Catalog.fallback()
+}
+
+pub fn pal_dark() -> wf.app.theme.Palette {
+    wf.app.theme.palette_for_id("whatsapp-dark")
+}
+
+pub fn pal_light() -> wf.app.theme.Palette {
+    wf.app.theme.palette_for_id("whatsapp-light")
+}
+
+/// PNG solido chico para probar el pipeline de imagenes sin tocar disco.
+pub fn solid_png(width: u32, height: u32, red: u8, green: u8, blue: u8, alpha: u8) -> Vec<u8> {
+    let pixels: Vec<u8> = Vec.filled<u8>(width.to_u64() * height.to_u64() * 4u64, 0u8)
+    let at: u64 = 0u64
+    while at + 4u64 <= pixels.len() {
+        pixels[at] = red
+        pixels[at + 1u64] = green
+        pixels[at + 2u64] = blue
+        pixels[at + 3u64] = alpha
+        at += 4u64
+    }
+    let made: Result<Vec<u8>, image.Error> = try {
+        .Ok(image.png_encode(image.Image { w: width, h: height, pixels: pixels })?)
+    } catch {
+        e => .Err(e)
+    }
+    match made {
+        .Ok(bytes) => bytes,
+        .Err(_) => {
+            assert false
+            []
+        },
+    }
+}
+
+/// Mensaje de texto minimo para tests de estado/acciones.
+pub fn msg(id: str, chat_id: str, from_me: bool, text: str) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: chat_id.clone()
+        sender_id: if from_me { "me" } else { "ana" }
+        sender_name: if from_me { "Me" } else { "Ana" }
+        from_me: from_me
+        timestamp_ms: 1000i64
+        content: .Some(.Text(wf.protocol.TextContent { text: text.clone() }))
+    }
+}

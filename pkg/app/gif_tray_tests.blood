@@ -79,10 +79,8 @@ test "gif_tray: cache names, labels and attachment kind" {
     assert cached.id == "abc"
     assert cached.title == cat.t("Cached GIF")
     assert cached.media_url.is_empty()
-    match cached.local_path {
-        .Some(path) => assert path == "C:/cache/gifs/abc.gif",
-        .None => assert false,
-    }
+    let .Some(path) = cached.local_path else { assert false; return }
+    assert path == "C:/cache/gifs/abc.gif"
 }
 
 test "gif_tray: cache pruning keeps 64 newest and drops files older than 7 days" {
@@ -222,20 +220,16 @@ test "gif_tray: update load, debounce, results, errors, stale seq and retry" {
     }
     assert !state.loading
     assert state.items.len() == 6u64
-    match state.error.clone() {
-        .Some(msg) => assert msg == "boom",
-        .None => assert false,
-    }
+    let .Some(msg) = state.error.clone() else { assert false; return }
+    assert msg == "boom"
     // Un error de una secuencia vieja no pisa el estado.
     let stale_fail = wf.app.gif_tray.update(mut state, wf.app.gif_tray.GifMsg.SearchFailed { seq: 3u64, error: "old".clone(), fallback: fallback.clone() })
     match stale_fail {
         .None => (),
         _ => assert false,
     }
-    match state.error.clone() {
-        .Some(msg) => assert msg == "boom",
-        .None => assert false,
-    }
+    let .Some(msg) = state.error.clone() else { assert false; return }
+    assert msg == "boom"
 
     // Un arranque nuevo limpia el error.
     let refetch = wf.app.gif_tray.begin_fetch(mut state, "again")
@@ -255,10 +249,8 @@ test "gif_tray: update load, debounce, results, errors, stale seq and retry" {
         .SendGif { id, media_url, local_path } => {
             assert id == "g0"
             assert media_url == "https://media/0.mp4"
-            match local_path {
-                .Some(path) => assert path == "C:/cache/gifs/g0.gif",
-                .None => assert false,
-            }
+            let .Some(path) = local_path else { assert false; return }
+            assert path == "C:/cache/gifs/g0.gif"
         },
         _ => assert false,
     }
@@ -295,10 +287,8 @@ test "gif_tray: failed first load uses cache fallback and retry refetches" {
     assert !state.initialized
     assert state.items.len() == 1u64
     assert state.items[0u64].id == "c1"
-    match state.error.clone() {
-        .Some(msg) => assert msg == "offline",
-        .None => assert false,
-    }
+    let .Some(msg) = state.error.clone() else { assert false; return }
+    assert msg == "offline"
 
     // Reintentar: como no quedo inicializado ni cargando, pide otra vez.
     let retry = wf.app.gif_tray.update(mut state, wf.app.gif_tray.GifMsg.Retry)

@@ -44,51 +44,31 @@ test "split_url_token splits around the first URL and keeps punctuation outside"
     let empty = wf.app.text.split_url_token("http://")
     assert empty is .None
 
-    match wf.app.text.split_url_token("(https://example.com/a).") {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.text.split_url_token("(https://example.com/a).") else { assert false; return }
             assert parts.0 == "("
             assert parts.1 == "https://example.com/a"
             assert parts.2 == ")."
-        },
-        .None => assert false,
-    }
-    match wf.app.text.split_url_token("hola,https://a.com!") {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.text.split_url_token("hola,https://a.com!") else { assert false; return }
             assert parts.0 == "hola,"
             assert parts.1 == "https://a.com"
             assert parts.2 == "!"
-        },
-        .None => assert false,
-    }
-    match wf.app.text.split_url_token("https://a.com'\"") {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.text.split_url_token("https://a.com'\"") else { assert false; return }
             assert parts.0 == ""
             assert parts.1 == "https://a.com"
             assert parts.2 == "'\""
-        },
-        .None => assert false,
-    }
-    match wf.app.text.split_url_token("http://uno.com/x?s=1;") {
-        .Some(parts) => {
+    let .Some(parts) = wf.app.text.split_url_token("http://uno.com/x?s=1;") else { assert false; return }
             assert parts.0 == ""
             assert parts.1 == "http://uno.com/x?s=1"
             assert parts.2 == ";"
-        },
-        .None => assert false,
-    }
 }
 
 test "first_web_url uses the WhatsApp parser and returns the first link" {
     assert wf.app.text.first_web_url("sin enlaces") is .None
     assert wf.app.text.first_web_url("hola a@b.com") is .None
-    match wf.app.text.first_web_url("mirá https://ejemplo.com/ok listo") {
-        .Some(url) => assert url == "https://ejemplo.com/ok",
-        .None => assert false,
-    }
-    match wf.app.text.first_web_url("*https://uno.com* y https://dos.com") {
-        .Some(url) => assert url == "https://uno.com",
-        .None => assert false,
-    }
+    let .Some(url) = wf.app.text.first_web_url("mirá https://ejemplo.com/ok listo") else { assert false; return }
+    assert url == "https://ejemplo.com/ok"
+    let .Some(url) = wf.app.text.first_web_url("*https://uno.com* y https://dos.com") else { assert false; return }
+    assert url == "https://uno.com"
 }
 
 test "link_preview_host strips the scheme and the path" {
@@ -276,10 +256,8 @@ test "format_typing_label filters expired entries and phrases groups" {
         expires_at_ms: 2000i64
     })
     let label = wf.app.text.format_typing_label(indicators, false, 1000i64, { _sender, ind => ind.sender_name.clone() })
-    match label {
-        .Some(text) => assert text == "typing…",
-        .None => assert false,
-    }
+    let .Some(text) = label else { assert false; return }
+    assert text == "typing…"
     let expired = wf.app.text.format_typing_label(indicators, false, 2000i64, { _sender, ind => ind.sender_name.clone() })
     assert expired is .None
 
@@ -289,39 +267,29 @@ test "format_typing_label filters expired entries and phrases groups" {
         recording: true
         expires_at_ms: 5000i64
     })
-    match wf.app.text.format_typing_label(recording, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) {
-        .Some(text) => assert text == "Ana is recording audio…",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.text.format_typing_label(recording, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) else { assert false; return }
+    assert text == "Ana is recording audio…"
 
     let group: Map<str, wf.app.text.TypingIndicator> = Map.new()
     group.insert("z", wf.app.text.TypingIndicator { sender_name: "Zoe", recording: false, expires_at_ms: 5000i64 })
     group.insert("a", wf.app.text.TypingIndicator { sender_name: "ana", recording: false, expires_at_ms: 5000i64 })
     group.insert("b", wf.app.text.TypingIndicator { sender_name: "Bo", recording: true, expires_at_ms: 5000i64 })
-    match wf.app.text.format_typing_label(group.clone(), true, 1000i64, { _sender, ind => ind.sender_name.clone() }) {
-        .Some(text) => assert text == "ana, Bo and 1 other are typing…",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.text.format_typing_label(group.clone(), true, 1000i64, { _sender, ind => ind.sender_name.clone() }) else { assert false; return }
+    assert text == "ana, Bo and 1 other are typing…"
     group.insert("d", wf.app.text.TypingIndicator { sender_name: "Dee", recording: false, expires_at_ms: 5000i64 })
-    match wf.app.text.format_typing_label(group, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) {
-        .Some(text) => assert text == "ana, Bo and 2 others are typing…",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.text.format_typing_label(group, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) else { assert false; return }
+    assert text == "ana, Bo and 2 others are typing…"
 
     let two: Map<str, wf.app.text.TypingIndicator> = Map.new()
     two.insert("b", wf.app.text.TypingIndicator { sender_name: "Bo", recording: false, expires_at_ms: 5000i64 })
     two.insert("a", wf.app.text.TypingIndicator { sender_name: "Ana", recording: false, expires_at_ms: 5000i64 })
-    match wf.app.text.format_typing_label(two, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) {
-        .Some(text) => assert text == "Ana and Bo are typing…",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.text.format_typing_label(two, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) else { assert false; return }
+    assert text == "Ana and Bo are typing…"
 
     let nameless: Map<str, wf.app.text.TypingIndicator> = Map.new()
     nameless.insert("x", wf.app.text.TypingIndicator { sender_name: "   ", recording: false, expires_at_ms: 5000i64 })
-    match wf.app.text.format_typing_label(nameless, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) {
-        .Some(text) => assert text == "Someone is typing…",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.text.format_typing_label(nameless, true, 1000i64, { _sender, ind => ind.sender_name.clone() }) else { assert false; return }
+    assert text == "Someone is typing…"
 }
 
 test "image_render_size fits stickers and photos with scale and width limits" {
@@ -496,22 +464,14 @@ test "one_line collapses whitespace into single spaces" {
 }
 
 test "avatar_initials picks up to two uppercase initials or none" {
-    match wf.app.helpers.avatar_initials("Ana María López") {
-        .Some(text) => assert text == "AM",
-        .None => assert false,
-    }
-    match wf.app.helpers.avatar_initials("ana") {
-        .Some(text) => assert text == "AN",
-        .None => assert false,
-    }
-    match wf.app.helpers.avatar_initials("  +  Alice  Smith ") {
-        .Some(text) => assert text == "AS",
-        .None => assert false,
-    }
-    match wf.app.helpers.avatar_initials("émile zola") {
-        .Some(text) => assert text == "ÉZ",
-        .None => assert false,
-    }
+    let .Some(text) = wf.app.helpers.avatar_initials("Ana María López") else { assert false; return }
+    assert text == "AM"
+    let .Some(text) = wf.app.helpers.avatar_initials("ana") else { assert false; return }
+    assert text == "AN"
+    let .Some(text) = wf.app.helpers.avatar_initials("  +  Alice  Smith ") else { assert false; return }
+    assert text == "AS"
+    let .Some(text) = wf.app.helpers.avatar_initials("émile zola") else { assert false; return }
+    assert text == "ÉZ"
     assert wf.app.helpers.avatar_initials("+54 11 5555-1234") is .None
     assert wf.app.helpers.avatar_initials("") is .None
     assert wf.app.helpers.avatar_initials("   ") is .None

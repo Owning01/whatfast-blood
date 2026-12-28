@@ -391,6 +391,48 @@ pub fn BoundedImageCache.first_frame_rgba(cache: BoundedImageCache, key: u64) ->
     Option<RgbaImage>.None
 }
 
+/// El frame `index` del cache ya convertido a RGBA8 para subirlo a la GPU.
+pub fn BoundedImageCache.frame_rgba(cache: BoundedImageCache, key: u64, index: u64) -> Option<RgbaImage> {
+    match cache.entries.get_view(key) {
+        .Some(entry) => match entry.item {
+            .Some(image) => {
+                if index < image.frames.len() {
+                    return Option<RgbaImage>.Some(rgba_of_frame(image.frames[index]))
+                }
+            },
+            .None => (),
+        },
+        .None => (),
+    }
+    Option<RgbaImage>.None
+}
+
+/// Cuantos frames tiene la imagen cacheada (0 si no esta decodificada).
+pub fn BoundedImageCache.frame_count(cache: BoundedImageCache, key: u64) -> u64 {
+    match cache.entries.get_view(key) {
+        .Some(entry) => match entry.item {
+            .Some(image) => image.frames.len(),
+            .None => 0u64,
+        },
+        .None => 0u64,
+    }
+}
+
+/// Milisegundos que dura el frame `index` (0 si no existe).
+pub fn BoundedImageCache.frame_delay_ms(cache: BoundedImageCache, key: u64, index: u64) -> u32 {
+    match cache.entries.get_view(key) {
+        .Some(entry) => match entry.item {
+            .Some(image) => if index < image.frames.len() {
+                image.frames[index].delay_ms
+            } else {
+                0u32
+            },
+            .None => 0u32,
+        },
+        .None => 0u32,
+    }
+}
+
 /// How many decodes are in flight.
 pub fn BoundedImageCache.in_flight(cache: BoundedImageCache) -> u64 {
     cache.loading.len()
@@ -827,6 +869,44 @@ pub fn decode_still_path(path: str) -> RenderImage needs { std.sys.Fs } fails { 
     let frames: Vec<Frame> = Vec.new<Frame>()
     frames.push(frame)
     RenderImage.new(move frames)
+}
+
+/// Decodes the first frame of `path` at full size as BGRA, the shape the
+/// clipboard copy needs (oraculo clipboard_image::copy_image_file). The
+/// preview decoders cap at [[PHOTO_EDGE]]; copying must keep the original.
+pub fn decode_clipboard_frame(path: str) -> Option<Frame> needs { std.sys.Fs } {
+    let outcome: Result<Vec<u8>, std.sys.IoError> = try {
+        .Ok(std.sys.Fs.read(path)?)
+    } catch { e => .Err(e) }
+    let bytes = match outcome {
+        .Ok(bytes) => bytes,
+        .Err(_) => return Option.None,
+    }
+    let decoded: Result<Frame, ImageCacheError> = try {
+        .Ok(full_frame_bgra(bytes.view_of())?)
+    } catch { e => .Err(e) }
+    match decoded {
+        .Ok(frame) => Option.Some(frame),
+        .Err(_) => Option.None,
+    }
+}
+
+priv fn full_frame_bgra(bytes: [u8]) -> Frame fails { ImageCacheError } {
+    let format = match guess_format(bytes) {
+        .Some(value) => value,
+        .None => fail ImageCacheError.Image { message: "unknown image format" },
+    }
+    match format {
+        .Gif => first_gif_frame(bytes)?,
+        .Webp => first_webp_frame(bytes)?,
+        _ => {
+            let img = decode_image(bytes, image.Caps.default())?
+            let width = img.w
+            let height = img.h
+            let pixels: Vec<u8> = img.pixels.clone()
+            Frame { width: width, height: height, pixels: bgra(move pixels), delay_ms: 0u32 }
+        },
+    }
 }
 
 /// Decodes a file into every frame the cache paints.

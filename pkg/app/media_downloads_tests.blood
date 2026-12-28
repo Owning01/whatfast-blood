@@ -7,14 +7,6 @@ namespace wf.app.media_downloads_tests
 // visor/avatar, y el reproductor de video reutilizando wf.app.video.
 
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.0001
-}
-
 priv fn unwrap_copy(result: Result<str, str>) -> str {
     match result {
         .Ok(value) => value.clone(),
@@ -286,10 +278,8 @@ test "media_downloads: enqueue_download dedupes and moves to the front" {
     assert queue[1].1 == "m1"
     let first = wf.app.media_downloads.pop_front(mut queue)
     assert first is .Some
-    match first {
-        .Some(pair) => assert pair.1 == "m2",
-        .None => assert false,
-    }
+    let .Some(pair) = first else { assert false; return }
+    assert pair.1 == "m2"
     assert queue.len() == 1u64
     let second = wf.app.media_downloads.pop_front(mut queue)
     assert second is .Some
@@ -325,21 +315,15 @@ test "media_downloads: attachment download names use timestamp and offset" {
     let offset = -180i32
     let stamp = wf.app.helpers.file_stamp_at_offset(1_700_000_000_000i64, offset)
     let expected = "nota-de-voz-${stamp}.ogg"
-    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", att, offset) {
-        .Some(name) => assert name == expected,
-        .None => assert false,
-    }
+    let .Some(name) = wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", att, offset) else { assert false; return }
+    assert name == expected
     let named = attachment_content("document", "C:/cache/zzz.bin", "informe.pdf", false, 100u64)
-    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", named, offset) {
-        .Some(name) => assert name == "informe.pdf",
-        .None => assert false,
-    }
+    let .Some(name) = wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", named, offset) else { assert false; return }
+    assert name == "informe.pdf"
     let video = attachment_content("video", "C:/cache/clip.mp4", "", false, 100u64)
     let vstamp = wf.app.helpers.file_stamp_at_offset(1_700_000_000_000i64, offset)
-    match wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", video, offset) {
-        .Some(name) => assert name == "video-${vstamp}.mp4",
-        .None => assert false,
-    }
+    let .Some(name) = wf.app.media_downloads.attachment_download_name_at_offset(store, "m1", video, offset) else { assert false; return }
+    assert name == "video-${vstamp}.mp4"
     let no_message = attachment_content("document", "C:/cache/zzz.bin", "", false, 100u64)
     assert wf.app.media_downloads.attachment_download_name_at_offset(store, "missing", no_message, offset) is .None
 }
@@ -409,10 +393,8 @@ test "media_downloads: avatars respect the media budget, refresh and retries" {
         )
         assert count_actions(filled, "refresh") == 0u64
         assert !state.avatar_attempted.contains("c1")
-        match store.chat_by_id("c1") {
-            .Some(chat) => assert chat.avatar_path == "C:/avatars/ana.jpg",
-            .None => assert false,
-        }
+        let .Some(chat) = store.chat_by_id("c1") else { assert false; return }
+        assert chat.avatar_path == "C:/avatars/ana.jpg"
 
         // El reintento espaciado se corta a los tres intentos.
         let retry_state = wf.app.media_downloads.MediaDownloadsState.new()
@@ -940,10 +922,8 @@ test "media_downloads: attachment failures, open and save flows" {
             wf.app.media_downloads.MediaDownloadsMsg.FileSaveResult { ok: false, destination: "", error: "disk full" },
         )
         let _ = bad
-        match sstate.toast_error.clone() {
-            .Some(text) => assert text == "The file could not be saved: disk full",
-            .None => assert false,
-        }
+        let .Some(text) = sstate.toast_error.clone() else { assert false; return }
+        assert text == "The file could not be saved: disk full"
 
         // Guardar un audio ausente pide la descarga y la copia al llegar.
         let astate = wf.app.media_downloads.MediaDownloadsState.new()
@@ -1362,8 +1342,7 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.OpenChatImage { chat_id: "c1", message_id: "m1" },
         )
-        match state.image_viewer.clone() {
-            .Some(viewer) => {
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
                 assert viewer.gallery.len() == 2u64
                 assert viewer.index == 0u64
                 assert viewer.message_id == "m1"
@@ -1373,42 +1352,31 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
                 assert viewer.gallery[0].sender_avatar == "C:/avatars/ana.jpg"
                 assert viewer.gallery[1].sender_name == "You"
                 assert viewer.gallery[1].from_me
-            },
-            .None => assert false,
-        }
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: true },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => {
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
                 assert viewer.index == 1u64
                 assert viewer.message_id == "m2"
-            },
-            .None => assert false,
-        }
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: true },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => assert viewer.index == 1u64,
-            .None => assert false,
-        }
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
+        assert viewer.index == 1u64
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.StepImageViewer { forward: false },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => assert viewer.index == 0u64,
-            .None => assert false,
-        }
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
+        assert viewer.index == 0u64
 
         let _ = wf.app.media_downloads.update(
             mut state,
@@ -1416,30 +1384,24 @@ test "media_downloads: viewer gallery, zoom, copy and avatar hold" {
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 2.0 },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => assert approx(viewer.zoom, 2.0),
-            .None => assert false,
-        }
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
+        assert wf.app.test_support.approx_tight(viewer.zoom, 2.0)
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 10.0 },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => assert approx(viewer.zoom, 4.0),
-            .None => assert false,
-        }
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
+        assert wf.app.test_support.approx_tight(viewer.zoom, 4.0)
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.ZoomImageViewer { factor: 0.01 },
         );
-        match state.image_viewer.clone() {
-            .Some(viewer) => assert approx(viewer.zoom, 0.5),
-            .None => assert false,
-        }
+        let .Some(viewer) = state.image_viewer.clone() else { assert false; return }
+        assert wf.app.test_support.approx_tight(viewer.zoom, 0.5)
 
         // Buscar la foto abre el buscador con el epigrafe codificado.
         let search = wf.app.media_downloads.update(
@@ -1644,7 +1606,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         assert state.video.active
         assert state.video.playing
         assert state.video.path == clip.clone()
-        assert approx(state.video.volume, 0.8)
+        assert wf.app.test_support.approx_tight(state.video.volume, 0.8)
 
         let pause = wf.app.media_downloads.update(
             mut state,
@@ -1687,15 +1649,15 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             wf.app.media_downloads.MediaDownloadsMsg.SetVideoVolume { volume: 0.0 },
         );
         assert count_actions(zero, "set_volume") == 1u64
-        assert approx(state.video_prefs.volume, 0.0)
-        assert approx(state.video.volume, 0.0)
+        assert wf.app.test_support.approx_tight(state.video_prefs.volume, 0.0)
+        assert wf.app.test_support.approx_tight(state.video.volume, 0.0)
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.ToggleVideoMute,
         );
-        assert approx(state.video_prefs.volume, 0.5)
+        assert wf.app.test_support.approx_tight(state.video_prefs.volume, 0.5)
         assert !state.video_prefs.muted
         let _ = wf.app.media_downloads.update(
             mut state,
@@ -1703,8 +1665,8 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             settings,
             wf.app.media_downloads.MediaDownloadsMsg.SetVideoVolume { volume: 0.25 },
         );
-        assert approx(state.video_prefs.volume, 0.25)
-        assert approx(state.video_engine.session_volume, 0.25)
+        assert wf.app.test_support.approx_tight(state.video_prefs.volume, 0.25)
+        assert wf.app.test_support.approx_tight(state.video_engine.session_volume, 0.25)
 
         // Seek con y sin despacho al motor, y paso relativo.
         let seek = wf.app.media_downloads.update(
@@ -1719,7 +1681,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             },
         );
         assert count_actions(seek, "seek_video") == 1u64
-        assert approx(state.video.position, 5.0)
+        assert wf.app.test_support.approx_tight(state.video.position, 5.0)
         assert state.video.seek_generation == 1u64
         let drag = wf.app.media_downloads.update(
             mut state,
@@ -1733,7 +1695,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             },
         );
         assert count_actions(drag, "seek_video") == 0u64
-        assert approx(state.video.position, 7.0)
+        assert wf.app.test_support.approx_tight(state.video.position, 7.0)
         let step = wf.app.media_downloads.update(
             mut state,
             mut store,
@@ -1741,7 +1703,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             wf.app.media_downloads.MediaDownloadsMsg.StepActiveVideo { delta_seconds: -2.0 },
         );
         assert count_actions(step, "seek_video") == 1u64
-        assert approx(state.video.position, 5.0)
+        assert wf.app.test_support.approx_tight(state.video.position, 5.0)
         let _ = wf.app.media_downloads.update(
             mut state,
             mut store,
@@ -1776,8 +1738,8 @@ test "media_downloads: video playback, seek, tick and waiting download" {
             wf.app.media_downloads.MediaDownloadsMsg.TickVideo,
         )
         assert count_actions(tick, "present_frame") == 1u64
-        assert approx(state.video.duration, 20.0)
-        assert approx(state.video.position, 3.0)
+        assert wf.app.test_support.approx_tight(state.video.duration, 20.0)
+        assert wf.app.test_support.approx_tight(state.video.position, 3.0)
         state.video_engine.push_event(wf.app.video.VideoEvent.Failed { key: key.clone(), message: "boom" })
         let _ = wf.app.media_downloads.update(
             mut state,
@@ -1854,7 +1816,7 @@ test "media_downloads: video playback, seek, tick and waiting download" {
         assert count_actions(arrived, "seek_video") == 1u64
         assert wait_state.video.active
         assert wait_state.video.playing
-        assert approx(wait_state.video.position, 4.0)
+        assert wf.app.test_support.approx_tight(wait_state.video.position, 4.0)
         assert wait_state.video_seek_pending is .None
 
         // Si la descarga falla, la burbuja explica el motivo.

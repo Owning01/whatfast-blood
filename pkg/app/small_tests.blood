@@ -127,10 +127,8 @@ test "profiles: names, folders, list, next_name, create and settings inheritance
                 assert wf.app.profiles.active_name() is .None
         assert wf.app.profiles.window_title() == "Whatfast"
         std.sys.Env.Test.set("WHATFAST_PROFILE", "work")
-        match wf.app.profiles.active_name() {
-            .Some(name) => assert name == "work",
-            .None => assert false,
-        }
+        let .Some(name) = wf.app.profiles.active_name() else { assert false; return }
+        assert name == "work"
         assert wf.app.profiles.window_title() == "Whatfast — work"
         std.sys.Env.Test.unset("WHATFAST_PROFILE")
 
@@ -173,10 +171,8 @@ test "profiles: names, folders, list, next_name, create and settings inheritance
         assert items[2].active && items[2].linked
         assert items[3].display() == "Zeta"
         assert !items[3].active && !items[3].running
-        match items[2].target() {
-            .Some(target) => assert target == "work",
-            .None => assert false,
-        }
+        let .Some(target) = items[2].target() else { assert false; return }
+        assert target == "work"
         match items[0].target() {
             .Some(_) => assert false,
             .None => (),
@@ -394,41 +390,27 @@ test "contacts vcard and spellcheck fallback" {
 test "calllog: parse, labels and i18n keys (explicit)" {
     let c = wf.i18n.Catalog.fallback()
     let m1 = text_msg("u", "U", false, "Missed call (1m5s)")
-    match wf.app.calllog.bubble_label(m1, c) {
-        .Some(label) => assert label == "Missed call · 1:05",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m1, c) else { assert false; return }
+    assert label == "Missed call · 1:05"
     let m2 = text_msg("u", "U", false, "Missed video call")
-    match wf.app.calllog.bubble_label(m2, c) {
-        .Some(label) => assert label == "Missed video call",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m2, c) else { assert false; return }
+    assert label == "Missed video call"
     let m3 = text_msg("u", "U", true, "📹 Video call (1h2m3s)")
-    match wf.app.calllog.bubble_label(m3, c) {
-        .Some(label) => assert label == "Video call · 1:02:03",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m3, c) else { assert false; return }
+    assert label == "Video call · 1:02:03"
     let m4 = text_msg("u", "U", true, "📞 Call (45s)")
-    match wf.app.calllog.bubble_label(m4, c) {
-        .Some(label) => assert label == "Call · 0:45",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m4, c) else { assert false; return }
+    assert label == "Call · 0:45"
     let m5 = text_msg("u", "U", false, "Missed call (Declined)")
-    match wf.app.calllog.bubble_label(m5, c) {
-        .Some(label) => assert label == "Missed call (Declined)",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m5, c) else { assert false; return }
+    assert label == "Missed call (Declined)"
     let m6 = text_msg("u", "U", false, "📞 Call (2m)")
-    match wf.app.calllog.bubble_label(m6, c) {
-        .Some(label) => assert label == "Call · 2:00",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m6, c) else { assert false; return }
+    assert label == "Call · 2:00"
     // The oracle does not parse the colon fallback when digits remain.
     let m7 = text_msg("u", "U", false, "Missed call (1:05)")
-    match wf.app.calllog.bubble_label(m7, c) {
-        .Some(label) => assert label == "Missed call",
-        .None => assert false,
-    }
+    let .Some(label) = wf.app.calllog.bubble_label(m7, c) else { assert false; return }
+    assert label == "Missed call"
     let plain = text_msg("u", "U", false, "hola")
     assert wf.app.calllog.bubble_label(plain, c) is .None
     let image = wf.protocol.Message {
@@ -438,14 +420,10 @@ test "calllog: parse, labels and i18n keys (explicit)" {
     assert wf.app.calllog.bubble_label(image, c) is .None
 
     let log = wf.app.calllog.CallLog.of(text_msg("u", "U", false, "Missed call (30s)"))
-    match log {
-        .Some(value) => {
+    let .Some(value) = log else { assert false; return }
             assert value.missed && !value.video && !value.declined
             assert value.seconds == 30u64
             assert value.label(c) == "Missed call · 0:30"
-        }
-        .None => assert false,
-    }
 }
 
 test "calllog: Spanish catalog translates the same keys" {
@@ -453,15 +431,11 @@ test "calllog: Spanish catalog translates the same keys" {
         let cat = wf.i18n.load_from_dir("pkg/i18n/locales")
         wf.i18n.set_locale(mut cat, .Es)
         let m1 = text_msg("u", "U", false, "Missed call (Declined)")
-        match wf.app.calllog.bubble_label(m1, cat) {
-            .Some(label) => assert label == "Llamada perdida (rechazada)",
-            .None => assert false,
-        }
+        let .Some(label) = wf.app.calllog.bubble_label(m1, cat) else { assert false; return }
+        assert label == "Llamada perdida (rechazada)"
         let m2 = text_msg("u", "U", true, "📹 Video call (1m5s)")
-        match wf.app.calllog.bubble_label(m2, cat) {
-            .Some(label) => assert label == "Videollamada · 1:05",
-            .None => assert false,
-        }
+        let .Some(label) = wf.app.calllog.bubble_label(m2, cat) else { assert false; return }
+        assert label == "Videollamada · 1:05"
     }
 }
 
@@ -490,14 +464,10 @@ test "harness_logos: svg documents and asset paths" {
     ]
     for i in 0..ids.len() {
         let svg = wf.app.harness_logos.svg(ids[i])
-        match svg {
-            .Some(doc) => {
+        let .Some(doc) = svg else { assert false; return }
                 assert doc.starts_with("<svg")
                 assert doc.ends_with("</svg>")
                 assert doc.contains("currentColor")
-            }
-            .None => assert false,
-        }
         let logo = wf.app.harness_logos.HarnessLogo { id: ids[i].clone() }
         assert logo.path() == paths[i]
     }

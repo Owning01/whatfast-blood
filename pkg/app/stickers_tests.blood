@@ -48,15 +48,11 @@ test "stickers: constants, labels and measures match the oracle" {
 test "stickers: active pack, fallback and label rules" {
     let packs = full_pack()
     let chosen = wf.app.stickers.active_pack(packs.clone(), "custom")
-    match chosen {
-        .Some(p) => assert p.id == "custom",
-        .None => assert false,
-    }
+    let .Some(p) = chosen else { assert false; return }
+    assert p.id == "custom"
     let fallback = wf.app.stickers.active_pack(packs.clone(), "missing")
-    match fallback {
-        .Some(p) => assert p.id == "favorites",
-        .None => assert false,
-    }
+    let .Some(p) = fallback else { assert false; return }
+    assert p.id == "favorites"
     let empty: Vec<wf.protocol.StickerPack> = []
     assert wf.app.stickers.active_pack(empty.clone(), "x") is .None
     assert wf.app.stickers.active_pack_index(empty.clone(), "x") is .None
@@ -120,10 +116,8 @@ test "stickers: search by id and local path lookup" {
     assert cats[1u64].id == "space-cat"
     assert wf.app.stickers.filter_stickers(all.clone(), "zzz").is_empty()
 
-    match wf.app.stickers.sticker_local_path(fav.clone(), "s1") {
-        .Some(path) => assert path == "a.webp",
-        .None => assert false,
-    }
+    let .Some(path) = wf.app.stickers.sticker_local_path(fav.clone(), "s1") else { assert false; return }
+    assert path == "a.webp"
     assert wf.app.stickers.sticker_local_path(fav.clone(), "s2") is .None
     assert wf.app.stickers.sticker_local_path(fav.clone(), "missing") is .None
 }

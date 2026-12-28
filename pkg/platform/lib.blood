@@ -46,9 +46,11 @@ pub shareable extern service WinPlatform {
     fn wf_win_clipboard_get_text(mut out: [u8]) -> i32 = "wf_win_clipboard_get_text";
     fn wf_win_clipboard_has_image() -> i32 = "wf_win_clipboard_has_image";
     fn wf_win_clipboard_save_png(path: [u8]) -> i32 = "wf_win_clipboard_save_png";
+fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_win_clipboard_set_dib";
 
     // Native dialogs and shell.
     fn wf_win_open_file_dialog(title: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_open_file_dialog";
+    fn wf_win_open_files_dialog(title: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_open_files_dialog";
     fn wf_win_save_file_dialog(title: [u8], default_name: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_save_file_dialog";
     fn wf_win_open_url(url: [u8]) -> i32 = "wf_win_open_url";
     fn wf_win_reveal_file(path: [u8]) -> i32 = "wf_win_reveal_file";
@@ -65,6 +67,12 @@ pub shareable extern service WinPlatform {
 
     // WAV playback (winmm PlaySound).
     fn wf_win_play_sound(path: [u8], mode: i32) -> i32 = "wf_win_play_sound";
+
+    // Streaming PCM playback (winmm waveOut) for call audio.
+    fn wf_win_audio_out_open(rate: u32, channels: u32) -> i32 = "wf_win_audio_out_open";
+    fn wf_win_audio_out_write(pcm: [u8]) -> i32 = "wf_win_audio_out_write";
+    fn wf_win_audio_out_flush() -> i32 = "wf_win_audio_out_flush";
+    fn wf_win_audio_out_close() -> i32 = "wf_win_audio_out_close";
 
     // whatsapp:// protocol registration under HKCU.
     fn wf_win_register_scheme(exe: [u8]) -> i32 = "wf_win_register_scheme";
@@ -95,6 +103,26 @@ pub fn play_sound(path: str, mode: i32) -> bool needs { WinPlatform } {
     let b = std.bytes.of_str(path)
     let v = b.view_of()
     WinPlatform.wf_win_play_sound(v, mode) != 0
+}
+
+/// Opens the default speaker for a streaming PCM voice call (16-bit samples).
+pub fn audio_out_open(rate: u32, channels: u32) -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_audio_out_open(rate, channels) == 0
+}
+
+/// Queues one chunk of PCM bytes for the open speaker (1 queued, 0 dropped).
+pub fn audio_out_write(pcm: [u8]) -> i32 needs { WinPlatform } {
+    WinPlatform.wf_win_audio_out_write(pcm)
+}
+
+/// Drops everything queued in the speaker without closing it.
+pub fn audio_out_flush() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_audio_out_flush() != 0
+}
+
+/// Closes the speaker opened by audio_out_open.
+pub fn audio_out_close() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_audio_out_close() != 0
 }
 
 /// Joins a path with the host path flavor (handles both '\\' and '/').

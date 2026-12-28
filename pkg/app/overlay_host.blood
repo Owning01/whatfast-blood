@@ -275,6 +275,8 @@ pub struct OverlayHostCtx {
     pub starred: Map<str, Set<str>> = Map.new()
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Rutas de imagen que no se pudieron decodificar (el visor lo avisa).
+    pub image_decode_failed: Set<str> = Set.new()
 }
 
 pub fn OverlayHostCtx.new() -> OverlayHostCtx {
@@ -328,6 +330,9 @@ pub enum OverlayAction {
     SaveViewedAs { path: str, caption: str }
     OpenWith { path: str }
     GoToMessage { message_id: str }
+    /// La cita es de un estado: abre ese estado en el visor (oraculo
+    /// statuses::open_status_message).
+    OpenStatusMessage { message_id: str }
     SearchWeb { caption: str }
     PinMessage { chat_id: str, message_id: str, pinned: bool }
     StarMessage { chat_id: str, message_id: str, starred: bool }
@@ -558,6 +563,25 @@ pub fn open_message_menu(
 /// Abre el visor de fotos de la conversacion con la galeria de todas las
 /// imagenes del hilo y el album del mensaje (open_chat_image del oracle,
 /// sin tocar disco: incluye toda imagen no revocada con su ruta conocida).
+/// Recalcula los ids del album del visor con la foto que quedo en pantalla.
+priv fn recompute_viewer_album(mut state: OverlayHostState, ctx: OverlayHostCtx) {
+    match state.viewers.image_viewer.clone() {
+        .Some(viewer) => {
+            let messages = ctx.store.messages_for(viewer.chat_id.clone())
+            let ids = wf.app.album.album_ids_for_message(
+                messages,
+                viewer.message_id.clone(),
+                ctx.now_ms,
+                ctx.tz_offset_min,
+            )
+            let updated = viewer.clone()
+            updated.album_ids = ids
+            state.viewers.image_viewer = Option.Some(updated)
+        },
+        .None => (),
+    }
+}
+
 pub fn open_image_viewer(
     mut state: OverlayHostState,
     ctx: OverlayHostCtx,
@@ -573,10 +597,13 @@ pub fn open_image_viewer(
         }
         match m.content.clone() {
             .Some(.Image(image)) => {
+                // El visor no puede mostrar lo que no esta en el disco (oraculo
+                // viewer_item en render/mod.rs): primero el archivo entero, si
+                // no esta, el mismo archivo que pinta la burbuja.
                 let viewer_path = wf.app.album.image_viewer_path(image.clone())
                 let row_path = wf.app.album.image_row_path(image.clone())
                 let path: str = ""
-                if !viewer_path.is_empty() {
+                if ctx.store.media_exists(viewer_path.clone()) {
                     path = viewer_path.clone()
                 } else {
                     let candidates = wf.app.helpers.image_source_candidates(
@@ -585,7 +612,10 @@ pub fn open_image_viewer(
                         viewer_path.clone(),
                     )
                     for c in 0..candidates.len() {
-                        if path.is_empty() && !candidates[c].is_empty() {
+                        if path.is_empty()
+                            && !candidates[c].is_empty()
+                            && ctx.store.media_exists(candidates[c].clone())
+                        {
                             path = candidates[c].clone()
                         }
                     }
@@ -1285,6 +1315,15 @@ pub fn from_bubble_click(
         .Quote => {
             if message.reply_to_message_id.is_empty() {
                 OverlayAction.None
+            } else if message.reply_to_chat_id == "status@broadcast"
+                || wf.app.statuses.find_status_message(
+                    ctx.store.statuses.clone(),
+                    message.reply_to_message_id.clone(),
+                ) is .Some(_)
+            {
+                // La cita de un estado abre el estado que responde, cuando
+                // sigue en la tira (oraculo render/message.rs).
+                OverlayAction.OpenStatusMessage { message_id: message.reply_to_message_id.clone() }
             } else {
                 OverlayAction.GoToMessage { message_id: message.reply_to_message_id.clone() }
             }
@@ -1348,7 +1387,7 @@ pub fn from_bubble_click(
             }
         }
         // El reproductor de video lo maneja el shell con app.video.
-        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } => OverlayAction.None,
+        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoVolume { .. } => OverlayAction.None,
     }
 }
 
@@ -1563,8 +1602,16 @@ pub fn update(
                 }
                 .ImageOpened => OverlayAction.None,
                 .ImageClosed => OverlayAction.Close { kind: OverlayKind.ImageViewer },
-                .ImageStepped { .. } => OverlayAction.None,
-                .ImageShown { .. } => OverlayAction.None,
+                .ImageStepped { .. } => {
+                    // El album se recalcula con la foto que quedo en pantalla
+                    // (oraculo step_image_viewer en media_downloads.rs).
+                    recompute_viewer_album(mut state, ctx)
+                    OverlayAction.None
+                },
+                .ImageShown { .. } => {
+                    recompute_viewer_album(mut state, ctx)
+                    OverlayAction.None
+                },
                 .Zoomed { .. } => OverlayAction.None,
                 .React { chat_id, message_id, emoji } => OverlayAction.PickEmoji {
                     chat_id: chat_id
@@ -2403,12 +2450,14 @@ pub fn draw(
             viewport_h,
             state.video_dragging,
             Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggle),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggleSmall),
             { fraction => OverlayMsg.VideoSeekTo { fraction: fraction } },
             Option<OverlayMsg>.Some(OverlayMsg.VideoBack5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoForward5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoMute),
+            { volume => Option<OverlayMsg>.Some(OverlayMsg.VideoSetVolume { volume: volume }) },
         )
     }
     if state.viewers.image_viewer.is_some() {
@@ -2416,6 +2465,13 @@ pub fn draw(
             "image-viewer-scope",
             { move m => OverlayMsg.Viewer { msg: move m } },
             { mut child =>
+                let viewer_path = match state.viewers.image_viewer.clone() {
+                    .Some(viewer) => match viewer.current() {
+                        .Some(item) => item.path.clone(),
+                        .None => viewer.path.clone(),
+                    },
+                    .None => "".clone(),
+                }
                 wf.app.viewers.render_image_viewer_with(
                     mut child,
                     state.viewers.clone(),
@@ -2431,6 +2487,7 @@ pub fn draw(
                     ctx.images.clone(),
                     state.image_fit_override.clone(),
                     ctx.emoji.clone(),
+                    ctx.image_decode_failed.contains_str(viewer_path),
                 )
             },
         )

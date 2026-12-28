@@ -46,13 +46,6 @@ priv fn push_u32_be(mut out: Vec<u8>, value: u32) {
     out.push(value.to_u8())
 }
 
-priv fn push_u32_le(mut out: Vec<u8>, value: u32) {
-    out.push(value.to_u8())
-    out.push((value >> 8u32).to_u8())
-    out.push((value >> 16u32).to_u8())
-    out.push((value >> 24u32).to_u8())
-}
-
 /// A GIF89a of `width` x `height` with a two-colour global palette and one
 /// frame of literal LZW indices (clear code, indices, end code, 9-bit codes).
 priv fn gif_bytes(

@@ -216,10 +216,8 @@ test "emoji_panel: update search, category, hover, scroll and tabs" {
         assert wf.app.emoji_panel.emoji_glyphs(state.category, state.query.clone(), state.recent.clone()).len() == 673u64
 
         wf.app.emoji_panel.update(mut state, wf.app.emoji_panel.EmojiMsg.HoverEmoji { emoji: .Some("😀") })
-        match state.hovered.clone() {
-            .Some(value) => assert value == "😀",
-            .None => assert false,
-        }
+        let .Some(value) = state.hovered.clone() else { assert false; return }
+        assert value == "😀"
         wf.app.emoji_panel.update(mut state, wf.app.emoji_panel.EmojiMsg.HoverEmoji { emoji: .None })
         assert state.hovered.is_none()
 

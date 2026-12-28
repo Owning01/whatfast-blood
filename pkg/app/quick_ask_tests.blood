@@ -199,14 +199,10 @@ test "quick_ask: state open, select, take question, answer, fail and cancel" {
         _ => assert false,
     }
     assert wf.app.quick_ask.question_text(state.clone()) == "Hola"
-    match wf.app.quick_ask.take_question(mut state) {
-        .Some(req) => {
+    let .Some(req) = wf.app.quick_ask.take_question(mut state) else { assert false; return }
             assert req.agent == "codex"
             assert req.chat_id == "c1"
             assert req.question == "Hola"
-        }
-        .None => assert false,
-    }
     assert wf.app.quick_ask.is_waiting(state)
     assert opt_is(state.pending.clone(), "c1")
     // A second question does not leave while one is in flight.
@@ -215,13 +211,9 @@ test "quick_ask: state open, select, take question, answer, fail and cancel" {
         _ => assert false,
     }
     // The answer closes the card and returns the pair.
-    match wf.app.quick_ask.take_answer(mut state, "Respuesta") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.quick_ask.take_answer(mut state, "Respuesta") else { assert false; return }
             assert pair.0 == "c1"
             assert pair.1 == "Respuesta"
-        }
-        .None => assert false,
-    }
     assert !wf.app.quick_ask.is_open(state)
     assert !wf.app.quick_ask.is_waiting(state)
     match wf.app.quick_ask.take_answer(mut state, "tarde") {

@@ -1,16 +1,8 @@
-﻿namespace wf.app.chat_info_tests
+namespace wf.app.chat_info_tests
 
 // Tests de wf.app.chat_info: constantes, helpers puros (titulo, subtitulo,
 // participantes, creador, media), update (abrir/cerrar/cargar/error/acciones),
 // menu de participante, detalle de reacciones y smoke render en ui.View.
-
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.0001
-}
 
 priv fn person(
     id: str,
@@ -728,9 +720,9 @@ test "chat_info: participant menu state, geometry, actions and draw" {
     assert wf.app.chat_info.PARTICIPANT_MENU_WIDTH == 250.0
     assert wf.app.chat_info.participant_menu_rows(true) == 3u64
     assert wf.app.chat_info.participant_menu_rows(false) == 2u64
-    assert approx(wf.app.chat_info.participant_menu_height(false, 1.0), 136.0)
-    assert approx(wf.app.chat_info.participant_menu_height(true, 1.0), 170.0)
-    assert approx(wf.app.chat_info.participant_menu_height(false, 2.0), 272.0)
+    assert wf.app.test_support.approx_tight(wf.app.chat_info.participant_menu_height(false, 1.0), 136.0)
+    assert wf.app.test_support.approx_tight(wf.app.chat_info.participant_menu_height(true, 1.0), 170.0)
+    assert wf.app.test_support.approx_tight(wf.app.chat_info.participant_menu_height(false, 2.0), 272.0)
 
     let menu = wf.app.chat_info.ParticipantMenuState {
         chat_id: "g1@g.us".clone()
@@ -744,20 +736,20 @@ test "chat_info: participant menu state, geometry, actions and draw" {
         y: 100.0
     }
     let pos = wf.app.chat_info.participant_menu_position(menu.clone(), 1000.0, 800.0, 1.0)
-    assert approx(pos.0, 100.0)
-    assert approx(pos.1, 100.0)
+    assert wf.app.test_support.approx_tight(pos.0, 100.0)
+    assert wf.app.test_support.approx_tight(pos.1, 100.0)
     let corner = menu.clone()
     corner.x = 990.0
     corner.y = 790.0
     let clamped = wf.app.chat_info.participant_menu_position(corner, 1000.0, 800.0, 1.0)
-    assert approx(clamped.0, 742.0)
-    assert approx(clamped.1, 800.0 - 170.0 - 8.0)
+    assert wf.app.test_support.approx_tight(clamped.0, 742.0)
+    assert wf.app.test_support.approx_tight(clamped.1, 800.0 - 170.0 - 8.0)
     let negative = menu.clone()
     negative.x = -20.0
     negative.y = -5.0
     let floored = wf.app.chat_info.participant_menu_position(negative, 1000.0, 800.0, 1.0)
-    assert approx(floored.0, 8.0)
-    assert approx(floored.1, 8.0)
+    assert wf.app.test_support.approx_tight(floored.0, 8.0)
+    assert wf.app.test_support.approx_tight(floored.1, 8.0)
     assert wf.app.chat_info.participant_menu_phone(menu.clone()) == "+54 9 381 604-1868"
     assert wf.app.chat_info.participant_menu_message_label("Ana", cat.clone()) == "Message Ana"
 
@@ -961,6 +953,28 @@ test "chat_info: reaction details helpers, state and draw" {
     let v2 = ui.View.new<wf.app.chat_info.ReactionDetailsMsg>(512u64, 800.0, 600.0)
     wf.app.chat_info.draw_reaction_details(mut v2, open, avatars, light)
     assert v2.node_count() > 15u64
+}
+
+test "chat_info: reaction details draws all reactions inside the scroll list" {
+    let dark = wf.app.theme.palette_for_id("whatsapp-dark")
+    let many: Vec<wf.protocol.Reaction> = []
+    for i in 0..10u64 {
+        many.push(reaction_with("u${i}@s.whatsapp.net", "Persona ${i}", "", false, ""))
+    }
+    assert wf.app.chat_info.reaction_details_list_height(many.len()) == 406.0
+    let panel = wf.app.chat_info.ReactionDetailsPanel {
+        state: Option.Some(wf.app.chat_info.ReactionDetailsState {
+            chat_id: "chat-1".clone()
+            message_id: "m1".clone()
+            emoji: "ok".clone()
+            reactions: many
+        })
+    }
+    let avatars: Map<str, ui.ImageId> = Map.new()
+    let v = ui.View.new<wf.app.chat_info.ReactionDetailsMsg>(512u64, 800.0, 600.0)
+    wf.app.chat_info.draw_reaction_details(mut v, panel, avatars, dark)
+    // 7 filas visibles como maximo, pero se dibujan las 10 reacciones.
+    assert v.node_count() > 40u64
 }
 
 test "chat_info: draw renders closed, loading, error and loaded panels" {

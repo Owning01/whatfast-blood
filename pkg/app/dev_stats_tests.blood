@@ -167,10 +167,8 @@ test "dev_stats: toggle and refresh keep or replace the snapshot" {
     let second = sample_snapshot()
     second.db_bytes = 4096u64
     ui_state.refresh(move second)
-    match ui_state.snapshot {
-        .Some(s) => assert s.db_bytes == 4096u64,
-        .None => assert false,
-    }
+    let .Some(s) = ui_state.snapshot else { assert false; return }
+    assert s.db_bytes == 4096u64
     assert !ui_state.open
 }
 

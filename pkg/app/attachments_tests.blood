@@ -4,22 +4,6 @@ namespace wf.app.attachments_tests
 // detalles, formatos, tamaños de caja, alturas, tarjetas de contacto y
 // ubicación, y smoke render de cada tarjeta en un ui.View.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.0001
-}
-
-priv fn approx64(a: f64, b: f64) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.000001
-}
-
 priv fn att(kind: str, mime: str, name: str) -> wf.protocol.AttachmentContent {
     wf.protocol.AttachmentContent {
         kind: kind.clone()
@@ -76,7 +60,7 @@ test "attachments constants and type detection match the oracle" {
     assert wf.app.attachments.BUBBLE_MAX_HEIGHT == 320.0
     assert wf.app.attachments.STATUS_MAX_WIDTH == 800.0
     assert wf.app.attachments.STATUS_MAX_HEIGHT == 640.0
-    assert approx(wf.app.attachments.DEFAULT_ASPECT, 16.0 / 9.0)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.DEFAULT_ASPECT, 16.0 / 9.0)
     assert wf.app.attachments.WAVE_BARS == 32u64
     assert wf.app.attachments.SPEEDS == [1.0, 1.5, 2.0]
     assert wf.app.attachments.WAVE_DEFAULT_HEIGHT == 0.45
@@ -178,9 +162,9 @@ test "attachments formats and wave seek match the oracle" {
     assert wf.app.attachments.format_speed(1.25) == "1.25x"
 
     assert wf.app.attachments.wave_seek_seconds(10.0, 0u64, 5u64) == 0.0
-    assert approx(wf.app.attachments.wave_seek_seconds(10.0, 1u64, 5u64), 2.5)
-    assert approx(wf.app.attachments.wave_seek_seconds(10.0, 4u64, 5u64), 10.0)
-    assert approx(wf.app.attachments.wave_seek_seconds(10.0, 9u64, 5u64), 10.0)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.wave_seek_seconds(10.0, 1u64, 5u64), 2.5)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.wave_seek_seconds(10.0, 4u64, 5u64), 10.0)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.wave_seek_seconds(10.0, 9u64, 5u64), 10.0)
     assert wf.app.attachments.wave_seek_seconds(10.0, 2u64, 1u64) == 0.0
     assert wf.app.attachments.wave_seek_seconds(0.0, 2u64, 5u64) == 0.0
     assert wf.app.attachments.wave_seek_seconds(-1.0, 2u64, 5u64) == 0.0
@@ -378,7 +362,7 @@ test "attachments playable voice and audio file detection checks the disk" {
             local_path: ""
         }
         let video_msg = msg_with(wf.protocol.Message_Content.Attachment(video))
-        assert approx(wf.app.attachments.attachment_height(store, video_msg, 1.0, false), 284.25)
+        assert wf.app.test_support.approx_tight(wf.app.attachments.attachment_height(store, video_msg, 1.0, false), 284.25)
 
         let text_msg = msg_with(wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: "hola" }))
         assert wf.app.attachments.attachment_height(store, text_msg, 1.0, false) == 0.0
@@ -387,41 +371,41 @@ test "attachments playable voice and audio file detection checks the disk" {
 
 test "attachments box sizes follow video proportions and caps" {
     let a = wf.app.attachments.video_box_size(1920u32, 1080u32, 1.0)
-    assert approx(a.0, 420.0) && approx(a.1, 236.25)
+    assert wf.app.test_support.approx_tight(a.0, 420.0) && wf.app.test_support.approx_tight(a.1, 236.25)
     let b = wf.app.attachments.video_box_size(100u32, 50u32, 1.0)
-    assert approx(b.0, 420.0) && approx(b.1, 210.0)
+    assert wf.app.test_support.approx_tight(b.0, 420.0) && wf.app.test_support.approx_tight(b.1, 210.0)
     let c = wf.app.attachments.video_box_size(1000u32, 1000u32, 1.5)
-    assert approx(c.0, 480.0) && approx(c.1, 480.0)
+    assert wf.app.test_support.approx_tight(c.0, 480.0) && wf.app.test_support.approx_tight(c.1, 480.0)
     let d = wf.app.attachments.video_box_size(0u32, 0u32, 1.0)
-    assert approx(d.0, 420.0) && approx(d.1, 236.25)
+    assert wf.app.test_support.approx_tight(d.0, 420.0) && wf.app.test_support.approx_tight(d.1, 236.25)
 
     let f = wf.app.attachments.fit_box(100u32, 50u32, 2.0, 420.0, 320.0)
-    assert approx(f.0, 840.0) && approx(f.1, 420.0)
+    assert wf.app.test_support.approx_tight(f.0, 840.0) && wf.app.test_support.approx_tight(f.1, 420.0)
     let p = wf.app.attachments.fit_box_px(16u32, 9u32, 160.0, 90.0)
-    assert approx(p.0, 160.0) && approx(p.1, 90.0)
+    assert wf.app.test_support.approx_tight(p.0, 160.0) && wf.app.test_support.approx_tight(p.1, 90.0)
     let tiny = wf.app.attachments.fit_box_px(100u32, 50u32, 1.0, 1.0)
-    assert approx(tiny.0, 1.0) && approx(tiny.1, 1.0)
+    assert wf.app.test_support.approx_tight(tiny.0, 1.0) && wf.app.test_support.approx_tight(tiny.1, 1.0)
 
     let s1 = wf.app.attachments.status_box_size(0u32, 0u32, 1.0, 10_000.0, 10_000.0)
-    assert approx(s1.0, 800.0) && approx(s1.1, 450.0)
+    assert wf.app.test_support.approx_tight(s1.0, 800.0) && wf.app.test_support.approx_tight(s1.1, 450.0)
     let s2 = wf.app.attachments.status_box_size(1000u32, 500u32, 1.0, 200.0, 100.0)
-    assert approx(s2.0, 200.0) && approx(s2.1, 100.0)
+    assert wf.app.test_support.approx_tight(s2.0, 200.0) && wf.app.test_support.approx_tight(s2.1, 100.0)
     let s3 = wf.app.attachments.status_box_size(1000u32, 1000u32, 1.0, 2000.0, 100.0)
-    assert approx(s3.0, 100.0) && approx(s3.1, 100.0)
+    assert wf.app.test_support.approx_tight(s3.0, 100.0) && wf.app.test_support.approx_tight(s3.1, 100.0)
 
     let v1 = wf.app.attachments.viewer_box_size(1000u32, 500u32, 400.0, 300.0)
-    assert approx(v1.0, 400.0) && approx(v1.1, 200.0)
+    assert wf.app.test_support.approx_tight(v1.0, 400.0) && wf.app.test_support.approx_tight(v1.1, 200.0)
     let v2 = wf.app.attachments.viewer_box_size(0u32, 0u32, 500.0, 300.0)
-    assert approx(v2.0, 500.0) && approx(v2.1, 281.25)
+    assert wf.app.test_support.approx_tight(v2.0, 500.0) && wf.app.test_support.approx_tight(v2.1, 281.25)
     let v3 = wf.app.attachments.viewer_box_size(0u32, 0u32, 0.0, 0.0)
-    assert approx(v3.0, 1.0) && approx(v3.1, 1.0)
+    assert wf.app.test_support.approx_tight(v3.0, 1.0) && wf.app.test_support.approx_tight(v3.1, 1.0)
 }
 
 test "attachments heights follow card voice video and content rules" {
     assert wf.app.attachments.card_height(1.0, false) == 62.0
     assert wf.app.attachments.card_height(1.0, true) == 79.5
     assert wf.app.attachments.card_height(1.5, false) == 92.0
-    assert approx(wf.app.attachments.card_height(1.5, true), 118.25)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.card_height(1.5, true), 118.25)
     assert wf.app.attachments.voice_note_height(1.0) == 42.0
     assert wf.app.attachments.voice_note_height(1.5) == 62.0
 
@@ -431,7 +415,7 @@ test "attachments heights follow card voice video and content rules" {
         width: 1920u32
         height: 1080u32
     }
-    assert approx(wf.app.attachments.video_height(video, 1.0), 284.25)
+    assert wf.app.test_support.approx_tight(wf.app.attachments.video_height(video, 1.0), 284.25)
 
     let location = wf.protocol.Message_Content.Location(wf.protocol.LocationContent {
         latitude: 1.0
@@ -514,55 +498,27 @@ test "attachments contact and location metadata match the oracle" {
 
 test "attachments extension badge colors follow the table" {
     let pdf = wf.app.attachments.extension_badge("report.pdf")
-    match pdf {
-        .Some(pair) => {
+    let .Some(pair) = pdf else { assert false; return }
             assert pair.0 == "PDF"
             assert pair.1 == 0xdc2626u32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("archive.TAR") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("archive.TAR") else { assert false; return }
             assert pair.0 == "TAR"
             assert pair.1 == 0xd97706u32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("doc.docx") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("doc.docx") else { assert false; return }
             assert pair.0 == "DOCX"
             assert pair.1 == 0x2563ebu32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("budget.xlsx") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("budget.xlsx") else { assert false; return }
             assert pair.0 == "XLSX"
             assert pair.1 == 0x16a34au32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("slides.pptx") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("slides.pptx") else { assert false; return }
             assert pair.0 == "PPTX"
             assert pair.1 == 0xea580cu32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("song.flac") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("song.flac") else { assert false; return }
             assert pair.0 == "FLAC"
             assert pair.1 == 0x7c3aedu32
-        },
-        .None => assert false,
-    }
-    match wf.app.attachments.extension_badge("notes.xyz") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.attachments.extension_badge("notes.xyz") else { assert false; return }
             assert pair.0 == "XYZ"
             assert pair.1 == 0x4b5563u32
-        },
-        .None => assert false,
-    }
     assert wf.app.attachments.extension_badge("noext") is .None
     assert wf.app.attachments.extension_badge(".gitignore") is .None
     assert wf.app.attachments.extension_badge("file.") is .None
@@ -941,7 +897,7 @@ test "attachments card view for_attachment reads playable flags from disk" {
         assert view.playable_voice
         assert !view.playable_audio
         assert view.downloaded
-        assert approx(view.voice.duration, 0.0)
+        assert wf.app.test_support.approx_tight(view.voice.duration, 0.0)
         assert !view.video.on_dark
 
         let missing = wf.protocol.AttachmentContent {
@@ -956,6 +912,6 @@ test "attachments card view for_attachment reads playable flags from disk" {
         assert !view2.playable_voice
         assert !view2.playable_audio
         assert !view2.downloaded
-        assert approx(view2.video.duration, 12.0)
+        assert wf.app.test_support.approx_tight(view2.video.duration, 12.0)
     }
 }

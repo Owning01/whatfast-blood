@@ -7,10 +7,6 @@ priv fn near(a: f32, b: f32) -> bool {
     std.f32.is_finite(a) && std.f32.is_finite(b) && std.f32.abs(a - b) <= 0.0001
 }
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn repeat_char(ch: str, count: u64) -> str {
     let out = ""
     for _ in 0..count {
@@ -116,7 +112,7 @@ test "settings_panel: clamps, percent labels and ui scale normalization" {
     assert wf.app.settings_panel.percent_u64(std.f32.NAN) == 0u64
     assert wf.app.settings_panel.percent_label(0.85) == "85%"
 
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.settings_panel.bubble_radius_text(-1.0, catalog) == "Default"
     assert wf.app.settings_panel.bubble_radius_text(std.f32.NAN, catalog) == "Default"
     assert wf.app.settings_panel.bubble_radius_text(12.0, catalog) == "12 pt"
@@ -138,7 +134,7 @@ test "settings_panel: clamps, percent labels and ui scale normalization" {
 }
 
 test "settings_panel: theme catalog, options and appearance labels" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let options = wf.app.settings_panel.theme_options()
     assert options.len() == wf.core.theme.builtin_theme_count()
     assert options.len() == 9u64
@@ -186,7 +182,7 @@ test "settings_panel: theme catalog, options and appearance labels" {
 }
 
 test "settings_panel: section titles, language, density and background options" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.settings_panel.TEXT_APPEARANCE == "Appearance"
     assert wf.app.settings_panel.TEXT_BEHAVIOR == "Behavior"
     assert wf.app.settings_panel.section_title(wf.app.settings_panel.Section.Appearance, catalog) == "Appearance"
@@ -216,7 +212,7 @@ test "settings_panel: section titles, language, density and background options" 
     assert wf.app.settings_panel.section_key(wf.app.settings_panel.Section.Updates) == "sec-updates"
 
     // The Spanish fallback translates the Language heading.
-    let es = cat()
+    let es = wf.app.test_support.cat()
     wf.i18n.set_locale(mut es, .Es)
     assert wf.app.settings_panel.section_title(wf.app.settings_panel.Section.Language, es) == "Idioma"
     // The embedded fallback only carries the critical startup strings, so
@@ -274,7 +270,7 @@ test "settings_panel: section titles, language, density and background options" 
 }
 
 test "settings_panel: wallpapers, sounds, auto downloads and about labels" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.settings_panel.wallpaper_names(catalog).len() == 10u64
     let settings = wf.model.Settings.default()
     assert !wf.app.settings_panel.wallpaper_active(settings.clone(), "ocean")
@@ -372,7 +368,7 @@ test "settings_panel: navigation, sections and dropdown menus" {
 
 test "settings_panel: theme, appearance, scale and density change every setting" {
     let state = wf.app.settings_panel.default_state()
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
 
     // Theme by index and by id.
     let theme_change = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.SelectThemeIndex { index: 5u64 })
@@ -447,7 +443,7 @@ test "settings_panel: theme, appearance, scale and density change every setting"
 
 test "settings_panel: chat background, wallpapers, bubbles and font scale" {
     let state = wf.app.settings_panel.default_state()
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
 
     // Background source clears the wallpaper unless the image stays selected.
     let color = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.SelectBackgroundIndex { index: 1u64 })
@@ -663,7 +659,7 @@ test "settings_panel: change JSON and settings serialization round trip" {
 }
 
 test "settings_panel: smoke draw of every section, theme and open dropdown" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     let v = ui.View.new<wf.app.settings_panel.SettingsMsg>(4096u64, wf.app.settings_panel.PANEL_WIDTH, wf.app.settings_panel.PANEL_HEIGHT)
     wf.app.settings_panel.draw(state, catalog.clone(), mut v)
@@ -720,7 +716,7 @@ test "settings_panel: smoke draw of every section, theme and open dropdown" {
 }
 
 test "settings_panel: search, descriptions, visibility and responsive widths" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     assert wf.app.settings_panel.normalized_search("  ACCOUNTS \t") == "accounts"
     assert !wf.app.settings_panel.is_searching(state.clone())
@@ -791,7 +787,7 @@ test "settings_panel: search, descriptions, visibility and responsive widths" {
 }
 
 test "settings_panel: accounts, profile rows and host actions" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let main_profile = wf.app.profiles.Profile {
         name: Option<str>.None
         active: true
@@ -849,10 +845,8 @@ test "settings_panel: accounts, profile rows and host actions" {
 
     // Add account clears the previous error and asks the host.
     wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.ProfileError { error: "disk full" })
-    match state.profile_error.clone() {
-        .Some(error) => assert error == "disk full",
-        .None => assert false
-    }
+    let .Some(error) = state.profile_error.clone() else { assert false; return }
+    assert error == "disk full"
     let added = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.AddProfile)
     assert added.changed && added.add_profile_requested
     match state.profile_error.clone() {
@@ -909,7 +903,7 @@ test "settings_panel: accounts, profile rows and host actions" {
 }
 
 test "settings_panel: export, backup, shortcuts and embedded automatic replies" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     assert wf.app.settings_panel.export_format_code("txt") == Option<u8>.Some(0u8)
     assert wf.app.settings_panel.export_format_code("JSON") == Option<u8>.Some(1u8)
@@ -990,7 +984,7 @@ test "settings_panel: export, backup, shortcuts and embedded automatic replies" 
 }
 
 test "settings_panel: media cache and storage health" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     assert wf.app.settings_panel.storage_total_line(Option<wf.protocol.StorageUsageResponse>.None, catalog.clone()) == catalog.t("Reading the space of the media...")
     assert !wf.app.settings_panel.storage_has_files(Option<wf.protocol.StorageUsageResponse>.None)
@@ -1027,10 +1021,8 @@ test "settings_panel: media cache and storage health" {
     assert wf.app.settings_panel.state_has_action(state.clone(), "refresh-media-cache")
     let set = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.SetStorageUsage { usage: usage.clone() })
     assert set.changed && !state.storage_clearing
-    match state.storage_usage.clone() {
-        .Some(found) => assert found.total_files == 7u32,
-        .None => assert false
-    }
+    let .Some(found) = state.storage_usage.clone() else { assert false; return }
+    assert found.total_files == 7u32
     let clear = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.ClearMediaCache)
     assert clear.changed && clear.clear_media_cache_requested && state.storage_clearing
     assert wf.app.settings_panel.state_has_action(state.clone(), "clear-media-cache")
@@ -1070,14 +1062,12 @@ test "settings_panel: media cache and storage health" {
     assert wf.app.settings_panel.state_has_action(state.clone(), "repair-storage")
     let status_change = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.SetIntegrityStatus { status: healthy.clone() })
     assert status_change.changed && !state.integrity_checking
-    match state.integrity_status.clone() {
-        .Some(found) => assert found.database_ok,
-        .None => assert false
-    }
+    let .Some(found) = state.integrity_status.clone() else { assert false; return }
+    assert found.database_ok
 }
 
 test "settings_panel: log out confirmation and pending states" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     assert wf.app.settings_panel.logout_label(state.clone(), catalog.clone()) == catalog.t("Log out")
     let first = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.Logout)
@@ -1119,7 +1109,7 @@ test "settings_panel: log out confirmation and pending states" {
 }
 
 test "settings_panel: updates phases, lines and transitions" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     assert wf.app.settings_panel.update_line(state.clone(), catalog.clone()) == catalog.t("The app asks the release for a newer version when it starts.")
     assert !wf.app.settings_panel.update_is_busy(wf.app.state.UpdatePhase.Idle)
@@ -1205,7 +1195,7 @@ test "settings_panel: updates phases, lines and transitions" {
 }
 
 test "settings_panel: rich state smoke draw, widths and every update phase" {
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     let state = wf.app.settings_panel.default_state()
     let profiles: Vec<wf.app.profiles.Profile> = []
     profiles.push(wf.app.profiles.Profile { name: Option<str>.None, active: true, linked: true, running: false })

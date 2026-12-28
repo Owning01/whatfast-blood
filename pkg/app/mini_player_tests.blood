@@ -137,10 +137,8 @@ test "mini_player: actions update state and emit effects" {
     // Select chat.
     let eff = wf.app.mini_player.apply(mut state, wf.app.mini_player.Msg.SelectChat { chat_id: "chat-ana".clone() }, 2000u64)
     assert eff.len() == 2u64
-    match state.selected_chat_id {
-        .Some(id) => assert id == "chat-ana",
-        .None => assert false,
-    }
+    let .Some(id) = state.selected_chat_id else { assert false; return }
+    assert id == "chat-ana"
     match eff[0u64] {
         .SelectChat { chat_id } => assert chat_id == "chat-ana",
         _ => assert false,

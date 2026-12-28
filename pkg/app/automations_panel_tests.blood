@@ -5,10 +5,6 @@ namespace wf.app.automations_panel_tests
 // chat_choices, update (formulario, validaciones, respuestas y errores),
 // acciones de RPC y smoke render en ui.View.
 
-priv fn cat() -> wf.i18n.Catalog {
-    wf.i18n.Catalog.fallback()
-}
-
 priv fn agent(id: str, name: str) -> wf.app.quick_ask.AskAgent {
     wf.app.quick_ask.AskAgent { id: id.clone(), name: name.clone() }
 }
@@ -71,10 +67,8 @@ priv fn expected_local(
 }
 
 priv fn expect_parsed(text: str, expected: i64) needs { wf.platform.WinPlatform } {
-    match wf.app.automations_panel.parse_local_instant(text.clone()) {
-        .Some(value) => assert value == expected,
-        .None => assert false,
-    }
+    let .Some(value) = wf.app.automations_panel.parse_local_instant(text.clone()) else { assert false; return }
+    assert value == expected
 }
 
 priv fn expect_invalid_instant(text: str) needs { wf.platform.WinPlatform } {
@@ -101,7 +95,7 @@ test "automations_panel: constants, enums, labels and preview" {
     assert wf.app.automations_panel.TaskOutput.wire(.Send) == "send"
     assert wf.app.automations_panel.TaskOutput.default() == .Draft
 
-    let catalog = cat()
+    let catalog = wf.app.test_support.cat()
     assert wf.app.automations_panel.output_label("read".clone(), catalog.clone()) == "Read"
     assert wf.app.automations_panel.output_label("send".clone(), catalog.clone()) == "Send"
     assert wf.app.automations_panel.output_label("draft".clone(), catalog.clone()) == "Draft"
@@ -163,7 +157,7 @@ test "automations_panel: chat choices keep recent chats or fall back to the prof
 
 test "automations_panel: state defaults, values, choices and messages" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.automations_panel.AutomationsState {}
         assert state.schedules.is_empty()
         assert state.agents.is_empty()
@@ -305,7 +299,7 @@ test "automations_panel: state defaults, values, choices and messages" {
 
 test "automations_panel: toggle form, agents, chat fallback, saving and close" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.automations_panel.AutomationsState {}
         state.error = Option.Some("viejo")
         state.notice = Option.Some("aviso")
@@ -428,7 +422,7 @@ test "automations_panel: toggle form, agents, chat fallback, saving and close" {
 
 test "automations_panel: save validates and builds put requests" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.automations_panel.AutomationsState {}
 
         // Sin agente.
@@ -572,7 +566,7 @@ test "automations_panel: save validates and builds put requests" {
 
 test "automations_panel: put, pause, remove and error responses" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let saved_task = task(
             3i64,
             "a1".clone(),
@@ -862,7 +856,7 @@ test "automations_panel: put, pause, remove and error responses" {
 
 test "automations_panel: pause, remove, load and open actions" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let state = wf.app.automations_panel.AutomationsState {}
         match wf.app.automations_panel.update(
             mut state,
@@ -928,7 +922,7 @@ test "automations_panel: pause, remove, load and open actions" {
 
 test "automations_panel: days, local offsets, parsing and task labels" {
     provide { wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         assert wf.app.automations_panel.days_in_month(2024i64, 2i64) == 29i64
         assert wf.app.automations_panel.days_in_month(2025i64, 2i64) == 28i64
         assert wf.app.automations_panel.days_in_month(2000i64, 2i64) == 29i64
@@ -1088,7 +1082,7 @@ test "automations_panel: days, local offsets, parsing and task labels" {
 
 test "automations_panel: smoke draw of empty, tasks, form, chats and errors" {
     provide { wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let pal = wf.app.theme.palette_for_id("whatsapp-dark")
         let base = wf.app.automations_panel.AutomationsState {}
         let now = expected_local(2026i64, 10i64, 26i64, 8i64, 0i64)
@@ -1209,7 +1203,7 @@ test "automations_panel: smoke draw of empty, tasks, form, chats and errors" {
 
 test "automations_panel: panel wrapper delegates state, update and draw" {
     provide { std.sys.Stdio.Capture, wf.platform.WinPlatform } {
-        let catalog = cat()
+        let catalog = wf.app.test_support.cat()
         let panel = wf.app.automations_panel.AutomationsPanel.new()
         assert panel.state.schedules.is_empty()
         assert wf.app.automations_panel.AutomationsPanel.values(panel.clone()).hours == "08:00-23:00"

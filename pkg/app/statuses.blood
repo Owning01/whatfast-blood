@@ -239,6 +239,11 @@ pub enum StatusMsg {
     VideoMute
     VideoSetVolume { volume: f32 }
     StopVideo
+    /// Pulsacion sobre el anillo de la foto de un contacto (oraculo
+    /// avatar_gesture).
+    AvatarPressed { key: str, at_ns: u64 }
+    AvatarClicked { key: str, at_ns: u64, path: str, name: str, group_index: u64, sender_id: str }
+    AvatarPressCancelled
 }
 
 /// What the screen asks the host of the application to do.
@@ -266,6 +271,8 @@ pub enum StatusAction {
     VideoSeek { message_id: str }
     VideoMute
     VideoVolume { volume: f32 }
+    /// Toque largo en un anillo: amplia la foto de perfil a pantalla completa.
+    OpenAvatarViewer { path: str, name: str }
 }
 
 /// The result of one tick of the advance timer.
@@ -330,6 +337,10 @@ pub struct StatusState {
     pub statuses_chat: str = ""
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Ruta de la foto de perfil de cada remitente (la estampa el shell).
+    pub avatar_paths: Map<str, str> = Map.new()
+    /// Boton de un anillo de estado que esta apretado: (clave, instante ns).
+    pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
 }
 
 // ---------------------------------------------------------------------------
@@ -1431,6 +1442,94 @@ pub fn last_message(group: wf.protocol.StatusGroup) -> Option<wf.protocol.Messag
     group.messages.get_cloned(group.messages.len() - 1u64)
 }
 
+/// Resumen liviano de un grupo de estados para los anillos fuera de la
+/// pantalla de estados (filas de la lista de chats y panel inline).
+pub struct StatusRingInfo {
+    pub sender_id: str = ""
+    pub sender_phone_number: str = ""
+    pub sender_name: str = ""
+    pub timestamps: Vec<i64> = []
+}
+
+/// Arma los resumenes livianos de los grupos (oraculo sidebar.rs: status_segments
+/// sobre el grupo sin copiar el contenido de los mensajes).
+pub fn ring_infos(groups: Vec<wf.protocol.StatusGroup>) -> Vec<StatusRingInfo> {
+    let out: Vec<StatusRingInfo> = []
+    for i in 0..groups.len() {
+        let group = groups[i].clone()
+        let times: Vec<i64> = []
+        for mi in 0..group.messages.len() {
+            times.push(group.messages[mi].timestamp_ms)
+        }
+        out.push(StatusRingInfo {
+            sender_id: group.sender_id.clone()
+            sender_phone_number: group.sender_phone_number.clone()
+            sender_name: group.sender_name.clone()
+            timestamps: times
+        })
+    }
+    out
+}
+
+/// El resumen del estado de un chat: mismo criterio que [[group_of_chat]]
+/// (transport_jid o telefono normalizado sin +).
+pub fn ring_of_chat(rings: Vec<StatusRingInfo>, chat: wf.protocol.Chat) -> Option<StatusRingInfo> {
+    let phone = std.text.trim_matches(chat.phone_number.clone(), "+")
+    let found: Option<StatusRingInfo> = Option.None
+    let searching = true
+    let i = 0u64
+    while i < rings.len() && searching {
+        let ring = rings[i].clone()
+        let same_phone = !phone.is_empty()
+            && std.text.trim_matches(ring.sender_phone_number.clone(), "+") == phone
+        if ring.sender_id == chat.transport_jid || same_phone {
+            found = Option.Some(ring)
+        }
+        i += 1u64
+    }
+    found
+}
+
+pub fn ring_newest_ms(ring: StatusRingInfo) -> i64 {
+    let newest: i64 = 0i64
+    for i in 0..ring.timestamps.len() {
+        let stamp = ring.timestamps[i]
+        if i == 0u64 || stamp > newest {
+            newest = stamp
+        }
+    }
+    newest
+}
+
+pub fn ring_segments(ring: StatusRingInfo, last_seen_ms: Option<i64>) -> Vec<StatusSegment> {
+    let out: Vec<StatusSegment> = []
+    if ring.timestamps.len() == 0u64 {
+        out.push(StatusSegment.Unseen)
+        return out
+    }
+    for i in 0..ring.timestamps.len() {
+        let stamp = ring.timestamps[i]
+        match last_seen_ms {
+            .Some(last_seen) => {
+                if stamp <= last_seen {
+                    out.push(StatusSegment.Seen)
+                } else {
+                    out.push(StatusSegment.Unseen)
+                }
+            },
+            .None => out.push(StatusSegment.Unseen),
+        }
+    }
+    out
+}
+
+pub fn ring_sender_label(ring: StatusRingInfo) -> str {
+    if !ring.sender_name.trim().is_empty() {
+        return ring.sender_name.clone()
+    }
+    wf.core.phone.format(ring.sender_phone_number)
+}
+
 /// The group of the statuses of one chat, when the chat has one.
 pub fn group_of_chat(groups: Vec<wf.protocol.StatusGroup>, chat: wf.protocol.Chat) -> Option<wf.protocol.StatusGroup> {
     let phone = std.text.trim_matches(chat.phone_number.clone(), "+")
@@ -1760,6 +1859,29 @@ pub fn update(mut state: StatusState, move msg: StatusMsg, now_ms: i64) -> Statu
     match move msg {
         .OpenViewer { group_index, sender_id, initial_message } => {
             if open_viewer(mut state, group_index, sender_id, initial_message, now_ms) {
+                StatusAction.SaveSeen
+            } else {
+                StatusAction.None
+            }
+        },
+        .AvatarPressed { key, at_ns } => {
+            state.avatar_press = Option<(str, u64)>.Some((key, at_ns))
+            StatusAction.None
+        },
+        .AvatarPressCancelled => {
+            state.avatar_press = Option<(str, u64)>.None
+            StatusAction.None
+        },
+        .AvatarClicked { key, at_ns, path, name, group_index, sender_id } => {
+            let pressed = state.avatar_press.clone()
+            state.avatar_press = Option<(str, u64)>.None
+            let held = match pressed {
+                .Some(pair) => pair.0 == key && at_ns >= pair.1.saturating_add(wf.app.helpers.AVATAR_HOLD_NS),
+                .None => false,
+            }
+            if held && !path.is_empty() {
+                StatusAction.OpenAvatarViewer { path: path, name: name }
+            } else if open_viewer(mut state, group_index, sender_id, Option<u64>.None, now_ms) {
                 StatusAction.SaveSeen
             } else {
                 StatusAction.None
@@ -2289,8 +2411,21 @@ pub fn status_avatar<Msg>(
     size: f32,
     pal: wf.app.theme.Palette,
 ) {
-    let name = sender_label(group)
-    let seed = group.sender_id
+    status_avatar_for(mut v, key, group.sender_id, sender_label(group), segments, image, size, pal)
+}
+
+/// Draws the ring and the avatar of a status sender from its display data
+/// (also used by the chat list rows and the inline statuses panel).
+pub fn status_avatar_for<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    seed: str,
+    name: str,
+    segments: Vec<StatusSegment>,
+    image: ui.ImageId,
+    size: f32,
+    pal: wf.app.theme.Palette,
+) {
     let inner = ring_avatar_inner_size(size)
     let paint_segments = segments
     v.stack(key, ui.Box {
@@ -3008,19 +3143,27 @@ priv fn draw_own_row(
         bg: .Some(pal.accent)
         radius: OWN_BADGE_SIZE * 0.5 * scale
     })
+    let has_own = own_group.is_some()
     v.row("status-own-row", ui.Box {
         w: .Fill
         h: .Hug
         gap: 12.0 * scale
-        pad: ui.Insets.xy(19.0 * scale, STATUS_ROW_PADDING * scale)
+        pad: ui.Insets.xy(16.0 * scale, 12.0 * scale)
         align: .Center
         style: row_st
     }, { mut v =>
-        v.on_click(StatusMsg.OpenOwnStatus)
+        // El anillo abre el visor solo con estado propio; si no, el selector
+        // de foto (oraculo render_own_ring).
         v.stack("own-avatar", ui.Box {
             w: .Fixed { pt: ring_size }
             h: .Fixed { pt: ring_size }
         }, { mut v =>
+            let ring_click = if has_own {
+                StatusMsg.OpenOwnStatus
+            } else {
+                StatusMsg.ChoosePhoto
+            }
+            v.on_click(ring_click)
             let paint_segments = vec_of_segments(StatusSegment.Unseen, 1u64)
             let label = sender_label(own_group_paint.clone())
             let seed = own_group_paint.sender_id.clone()
@@ -3050,6 +3193,8 @@ priv fn draw_own_row(
                     justify: .Center
                     style: badge_st
                 }, { mut v =>
+                    // El circulito "+" abre el selector de foto.
+                    v.on_click(StatusMsg.ChoosePhoto)
                     let icon_size = badge * 0.62
                     v.canvas_static("plus", ui.Size { w: icon_size, h: icon_size }, { mut c =>
                         let st = ui.canvas.StrokeStyle {
@@ -3069,6 +3214,8 @@ priv fn draw_own_row(
             h: .Hug
             gap: 2.0 * scale
         }, { mut v =>
+            // El texto invita a agregar un estado: abre el selector de foto.
+            v.on_click(StatusMsg.ChoosePhoto)
             v.text("own-name", catalog.t(TEXT_MY_STATUS), name_st)
             match own_message.clone() {
                 .Some(message) => {
@@ -3161,8 +3308,34 @@ priv fn draw_status_row(
         align: .Center
         style: row_st
     }, { mut v =>
-        v.on_click(open_msg)
+        v.on_click(open_msg.clone())
         status_avatar(mut v, "avatar", group_for_avatar, segments, image, ring_size, pal)
+        // El toque abre el estado del autor; mantenerlo apretado amplia su
+        // foto, como en la lista de chats (oraculo avatar_gesture).
+        let ring_key = "status-ring:${sender_id}"
+        let ring_sender = sender_id.clone()
+        let ring_name = name.clone()
+        let ring_path = match state.avatar_paths.lookup_str(sender_id.clone()) {
+            .Some(value) => value,
+            .None => "".clone(),
+        }
+        let ring_index = group_index
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, .. } => .Send(StatusMsg.AvatarPressed {
+                key: ring_key.clone(),
+                at_ns: ev.time_ns,
+            }),
+            .Up { button: .Left } => .Send(StatusMsg.AvatarClicked {
+                key: ring_key.clone(),
+                at_ns: ev.time_ns,
+                path: ring_path.clone(),
+                name: ring_name.clone(),
+                group_index: ring_index,
+                sender_id: ring_sender.clone(),
+            }),
+            .Cancel => .Send(StatusMsg.AvatarPressCancelled),
+            _ => .Pass,
+        })
         v.col("row-text", ui.Box {
             w: .Fill
             h: .Hug
@@ -3279,14 +3452,12 @@ priv fn draw_gallery(
                 let gi = visible[k]
                 let group = groups[gi].clone()
                 let sender_id = group.sender_id.clone()
-                let name = sender_label(group.clone())
-                let mark = state.strip.seen.lookup_str(sender_id.clone())
-                let segments = status_segments(group.clone(), mark)
+                let own = group_is_own(group.clone())
+                let name = if own { catalog.t(TEXT_MY_STATUS) } else { sender_label(group.clone()) }
                 let unseen = has_unseen(state.strip.clone(), group.clone())
                 let newest = newest_status_ms(group.clone())
-                let when = status_time(newest, now_ms, tz_offset_min, catalog)
+                let when = status_time(newest, now_ms, tz_offset_min, catalog.clone())
                 let avatar_img = avatar_image_of(avatars.clone(), group.clone())
-                let avatar_size = 34.0 * scale
                 let name_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
                 let time_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
                 let dot_st = v.style(ui.Style {
@@ -3298,79 +3469,97 @@ priv fn draw_gallery(
                     sender_id: sender_id.clone()
                     initial_message: Option<u64>.None
                 }
-                let header_group = group.clone()
-                let header_segments = segments.clone()
-                v.row("gallery-author-${gi}", ui.Box {
+                // oraculo render_gallery_row: cabecera con avatar simple (sin
+                // anillo), nombre (Mi estado si es propio), punto unseen y
+                // hora; pb 12 y borde inferior por autor.
+                v.col("gallery-author-block-${gi}", ui.Box {
                     w: .Fill
                     h: .Hug
-                    gap: 10.0 * scale
-                    align: .Center
+                    gap: 0.0
                 }, { mut v =>
-                    v.on_click(header_open)
-                    status_avatar(
-                        mut v,
-                        "author-avatar",
-                        header_group.clone(),
-                        header_segments.clone(),
-                        avatar_img,
-                        avatar_size,
-                        pal,
-                    )
-                    v.col("author-text", ui.Box {
+                    v.col("gallery-author-${gi}", ui.Box {
                         w: .Fill
                         h: .Hug
-                        gap: 1.0 * scale
+                        gap: 8.0 * scale
                     }, { mut v =>
-                        v.row("author-name-row", ui.Box {
+                        v.row("author-header", ui.Box {
                             w: .Fill
                             h: .Hug
-                            gap: 6.0 * scale
+                            gap: 10.0 * scale
                             align: .Center
                         }, { mut v =>
-                            v.text("author-name", name.clone(), name_st)
-                            if unseen {
-                                v.rect("unseen-dot", ui.Box {
-                                    w: .Fixed { pt: 7.0 * scale }
-                                    h: .Fixed { pt: 7.0 * scale }
-                                    style: dot_st
-                                })
-                            }
-                        })
-                        v.text("author-time", when.clone(), time_st)
-                    })
-                })
-                let count = group.messages.len()
-                let rows = (count + cols - 1u64) / cols
-                for row_ix in 0..rows {
-                    let start = row_ix * cols
-                    let end = if start + cols < count { start + cols } else { count }
-                    v.row("gallery-cards-${gi}-${row_ix}", ui.Box {
-                        w: .Fill
-                        h: .Hug
-                        gap: gap
-                        align: .Start
-                    }, { mut v =>
-                        for mi in start..end {
-                            let message = group.messages[mi].clone()
-                            draw_gallery_card(
+                            v.on_click(header_open)
+                            wf.app.helpers.avatar_element_of(
                                 mut v,
-                                "gallery-card-${gi}-${mi}",
-                                state.clone(),
-                                group.clone(),
-                                gi,
-                                mi,
-                                message,
-                                unseen,
-                                images.clone(),
+                                "author-avatar",
+                                name.clone(),
+                                avatar_img,
+                                34.0 * scale,
+                                false,
                                 pal,
-                                scale,
-                                tz_offset_min,
-                                catalog,
-                                now_ms,
                             )
+                            v.col("author-text", ui.Box {
+                                w: .Fill
+                                h: .Hug
+                                gap: 1.0 * scale
+                            }, { mut v =>
+                                v.row("author-name-row", ui.Box {
+                                    w: .Fill
+                                    h: .Hug
+                                    gap: 6.0 * scale
+                                    align: .Center
+                                }, { mut v =>
+                                    v.text("author-name", wf.app.uix.ellipsize_chars(name.clone(), 48u64), name_st)
+                                    if unseen {
+                                        v.rect("unseen-dot", ui.Box {
+                                            w: .Fixed { pt: 7.0 * scale }
+                                            h: .Fixed { pt: 7.0 * scale }
+                                            style: dot_st
+                                        })
+                                    }
+                                })
+                                v.text("author-time", when.clone(), time_st)
+                            })
+                        })
+                        let count = group.messages.len()
+                        let rows = (count + cols - 1u64) / cols
+                        for row_ix in 0..rows {
+                            let start = row_ix * cols
+                            let end = if start + cols < count { start + cols } else { count }
+                            v.row("gallery-cards-${gi}-${row_ix}", ui.Box {
+                                w: .Fill
+                                h: .Hug
+                                gap: gap
+                                align: .Start
+                            }, { mut v =>
+                                for mi in start..end {
+                                    let message = group.messages[mi].clone()
+                                    draw_gallery_card(
+                                        mut v,
+                                        "gallery-card-${gi}-${mi}",
+                                        state.clone(),
+                                        group.clone(),
+                                        gi,
+                                        mi,
+                                        message,
+                                        unseen,
+                                        images.clone(),
+                                        pal,
+                                        scale,
+                                        tz_offset_min,
+                                        catalog.clone(),
+                                        now_ms,
+                                    )
+                                }
+                            })
                         }
                     })
-                }
+                    v.rect("author-gap", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 12.0 * scale }
+                    })
+                    wf.app.uix.divider_h(mut v, "author-divider", pal.border)
+                })
             }
         })
     })
@@ -3392,13 +3581,18 @@ priv fn draw_gallery_card(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
 ) {
+    let _ = (state.clone(), group.clone(), catalog.clone(), now_ms)
     let card_w = GALLERY_CARD_WIDTH * scale
     let card_h = GALLERY_CARD_HEIGHT * scale
+    // oraculo render_gallery_card: rounded_lg, borde 1 (accent si no visto),
+    // fondo secondary (= bg_elevated) y hover muted (= bg_hover).
     let card_st = v.style(ui.Style {
-        bg: .Some(if pal.is_dark { pal.bg_elevated } else { pal.bg_input })
+        bg: .Some(pal.bg_elevated)
+        hover_bg: .Some(pal.bg_hover)
         border: .Some(if unseen { pal.accent } else { pal.border })
-        border_w: if unseen { 2.0 * scale } else { 1.0 }
-        radius: 12.0 * scale
+        border_w: 1.0 * scale
+        radius: 8.0 * scale
+        clip_children: true
     })
     let open_msg = StatusMsg.OpenViewer {
         group_index: group_index
@@ -3412,133 +3606,110 @@ priv fn draw_gallery_card(
     let is_text = matches_text(message.clone())
     let caption = match message.content.clone() {
         .Some(.Image(image)) => image.caption.clone(),
-        .Some(.Attachment(attachment)) => attachment.caption.clone(),
-        .Some(.Text(text_content)) => text_content.text.clone(),
         _ => "".clone(),
     }
     let hour = status_hour(message.timestamp_ms, tz_offset_min)
-    let image_opt = image_of(images.clone(), message.id.clone())
-    let bg_ink = if is_text {
-        viewer_background(state.clone(), message.clone())
-    } else {
-        ui.Color.srgb(0x1fu8, 0x2cu8, 0x33u8, 1.0)
+    // Miniatura JPEG embebida primero (oraculo gallery_thumbnail); si no
+    // esta, la ruta ya subida de la foto.
+    let thumb_id: Option<ui.ImageId> = match images.lookup_str("${message.id}#thumb") {
+        .Some(id) => if !id.is_none() { Option<ui.ImageId>.Some(id) } else { Option<ui.ImageId>.None },
+        .None => image_of(images.clone(), message.id.clone()),
     }
-    let cover_st = v.style(ui.Style {
-        bg: .Some(bg_ink)
-        radius: 10.0 * scale
-        clip_children: true
-    })
+    let painted = !thumb_id.is_none()
+    let text_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg))
+    let muted_title = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg_muted))
     let white_title = v.style(ui.Style {
-        font: ui.Font.aligned(12.0 * scale, ui.FACE_SEMIBOLD, .Center)
+        font: ui.Font.aligned(12.0 * scale, ui.FACE_REGULAR, .Center)
         color: .Some(white(1.0))
-    })
-    let white_small = v.style(ui.Style {
-        font: ui.Font.aligned(11.0 * scale, ui.FACE_REGULAR, .Center)
-        color: .Some(white(0.85))
-    })
-    let meta_st = v.style(ui.Style {
-        font: ui.Font.aligned(11.5 * scale, ui.FACE_REGULAR, .Right)
-        color: .Some(white(0.9))
     })
     let caption_st = v.style(ui.Style {
         font: ui.Font.aligned(11.5 * scale, ui.FACE_REGULAR, .Left)
-        color: .Some(if is_text { white(1.0) } else { pal.fg })
+        color: .Some(white(0.95))
     })
-    let text_fallback = if caption.trim().is_empty() {
-        catalog.t(TEXT_STATUS)
-    } else {
-        wf.app.uix.ellipsize_chars(caption.trim().clone(), 28u64)
-    }
-    let _ = (tz_offset_min, catalog.clone(), now_ms, group.clone())
-    v.col(key.clone(), ui.Box {
+    let hour_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_REGULAR, .Left)
+        color: .Some(white(1.0))
+    })
+    let caption_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.4)) })
+    let hour_bg = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.53)) })
+    v.stack(key.clone(), ui.Box {
         w: .Fixed { pt: card_w }
         h: .Fixed { pt: card_h }
-        gap: 6.0 * scale
-        pad: ui.Insets.all(6.0 * scale)
         style: card_st
     }, { mut v =>
         v.on_click(open_msg)
-        v.col("cover", ui.Box {
-            w: .Fill
-            h: .Fill
-            align: .Center
-            justify: .Center
-            style: cover_st
-        }, { mut v =>
-            match image_opt {
-                .Some(image_id) => {
-                    let img_h = card_w - 12.0 * scale
-                    v.row("cover-img-wrap", ui.Box {
-                        w: .Fill
-                        h: .Fill
-                        align: .Center
-                        justify: .Center
-                    }, { mut v =>
-                        v.image("cover-img", ui.Size { w: card_w - 12.0 * scale, h: std.f32.max(img_h, 1.0) }, image_id)
+        match thumb_id.clone() {
+            .Some(id) => v.image("img", ui.Size { w: card_w, h: card_h }, id),
+            .None => (),
+        }
+        if !painted {
+            if is_video_msg {
+                v.col("video-fallback", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: 8.0 * scale
+                    align: .Center
+                    justify: .Center
+                }, { mut v =>
+                    let play_size = 34.0 * scale
+                    v.canvas_static("play", ui.Size { w: play_size, h: play_size }, { mut c =>
+                        wf.app.icons.paint_at(mut c, play_size * 0.5, play_size * 0.5, play_size, .Play, white(1.0), 1.7)
                     })
-                },
-                .None => {
-                    if is_video_msg {
-                        v.col("video-fallback", ui.Box {
-                            w: .Fill
-                            h: .Fill
-                            gap: 4.0 * scale
-                            align: .Center
-                            justify: .Center
-                        }, { mut v =>
-                            let play_size = 34.0 * scale
-                            v.canvas_static("play", ui.Size { w: play_size, h: play_size }, { mut c =>
-                                wf.app.icons.paint_at(mut c, play_size * 0.5, play_size * 0.5, play_size, .Play, white(1.0), 1.7)
-                            })
-                            v.text("video-label", catalog.t(TEXT_VIDEO), white_small)
-                        })
+                    v.text("video-label", catalog.t("Video"), white_title)
+                })
+            } else {
+                let label = match message.content.clone() {
+                    .Some(.Text(text)) => text.text.clone(),
+                    .Some(.Attachment(attachment)) => if attachment.kind == "audio" {
+                        catalog.t("Audio")
                     } else {
-                        v.col("text-fallback", ui.Box {
-                            w: .Fill
-                            h: .Fill
-                            gap: 8.0 * scale
-                            pad: ui.Insets.all(8.0 * scale)
-                            align: .Center
-                            justify: .Center
-                        }, { mut v =>
-                            let icon_size = 30.0 * scale
-                            let ink = white(0.75)
-                            v.canvas_static("text-icon", ui.Size { w: icon_size, h: icon_size }, { mut c =>
-                                wf.app.icons.paint_at(mut c, icon_size * 0.5, icon_size * 0.5, icon_size, .Image, ink, 1.7)
-                            })
-                            v.text_box("text-fallback-label", text_fallback.clone(), .Fill, .Hug, white_title)
+                        catalog.t("Document")
+                    },
+                    _ => catalog.t("Photo"),
+                }
+                v.col("fallback", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: 8.0 * scale
+                    pad: ui.Insets.all(10.0 * scale)
+                    align: .Center
+                    justify: .Center
+                }, { mut v =>
+                    if !is_text {
+                        let icon_size = 30.0 * scale
+                        let ink = pal.fg_muted
+                        v.canvas_static("fallback-icon", ui.Size { w: icon_size, h: icon_size }, { mut c =>
+                            wf.app.icons.paint_at(mut c, icon_size * 0.5, icon_size * 0.5, icon_size, .Image, ink, 1.7)
                         })
                     }
-                },
+                    let style = if is_text { text_st } else { muted_title }
+                    v.text_box("fallback-label", wf.app.uix.ellipsize_chars(label.trim().clone(), 90u64), .Fill, .Hug, style)
+                })
             }
-        })
-        v.col("card-meta", ui.Box {
+        }
+        v.col("bottom", ui.Box {
             w: .Fill
-            h: .Hug
-            gap: 2.0 * scale
-            pad: ui.Insets.xy(6.0 * scale, 2.0 * scale)
+            h: .Fill
+            justify: .End
+            gap: 0.0
         }, { mut v =>
-            if !caption.trim().is_empty() && !is_text {
-                let cap = wf.app.uix.ellipsize_chars(caption.trim().clone(), 28u64)
-                v.text("card-caption", cap, caption_st)
+            if painted && !caption.trim().is_empty() {
+                v.row("caption-bar", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
+                    style: caption_bg
+                }, { mut v =>
+                    v.text_box("caption", caption.trim().clone(), .Fill, .Hug, caption_st)
+                })
             }
-            v.row("card-hour-row", ui.Box {
+            v.row("hour-bar", ui.Box {
                 w: .Fill
                 h: .Hug
-                align: .Center
-                justify: .End
+                pad: ui.Insets.xy(8.0 * scale, 3.0 * scale)
+                style: hour_bg
             }, { mut v =>
-                v.row("card-hour-pill", ui.Box {
-                    w: .Hug
-                    h: .Hug
-                    pad: ui.Insets.xy(8.0 * scale, 3.0 * scale)
-                    style: v.style(ui.Style {
-                        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.53))
-                        radius: 6.0 * scale
-                    })
-                }, { mut v =>
-                    v.text("hour", hour.clone(), meta_st)
-                })
+                v.text("hour", hour.clone(), hour_st)
             })
         })
     })
@@ -4036,6 +4207,20 @@ priv fn draw_message_content(
             if is_video {
                 let path = attachment.local_path.clone()
                 let id = message.id.clone()
+                // Solo se pinta la sesion que pertenece a este estado: otro
+                // video del chat abierto no contagia cuadro ni posicion.
+                let own_playback: Option<wf.app.video.VideoPlayback> = match playback.clone() {
+                    .Some(pb) => if wf.app.video.VideoPlayback.is_for(pb, (message.chat_id.clone(), id.clone())) {
+                        Option<wf.app.video.VideoPlayback>.Some(pb)
+                    } else {
+                        Option<wf.app.video.VideoPlayback>.None
+                    },
+                    .None => Option<wf.app.video.VideoPlayback>.None,
+                }
+                let downloading = match own_playback.clone() {
+                    .Some(pb) => pb.waiting,
+                    .None => false,
+                }
                 wf.app.video.render_status_video_fraction(
                     mut v,
                     "status-video",
@@ -4043,8 +4228,8 @@ priv fn draw_message_content(
                     pal,
                     scale,
                     catalog,
-                    playback.clone(),
-                    false,
+                    own_playback,
+                    downloading,
                     false,
                     content_w,
                     std.f32.max(content_h * 0.82, 1.0),
@@ -4053,6 +4238,7 @@ priv fn draw_message_content(
                     Option<StatusMsg>.Some(StatusMsg.VideoExpand { message_id: id.clone() }),
                     { fraction => StatusMsg.VideoSeekTo { message_id: id.clone(), fraction: fraction } },
                     Option<StatusMsg>.Some(StatusMsg.VideoMute),
+                    { volume => Option<StatusMsg>.Some(StatusMsg.VideoSetVolume { volume: volume }) },
                 )
                 draw_caption(mut v, "status-video-caption", caption.clone(), content_w, scale, emoji.clone())
             } else {

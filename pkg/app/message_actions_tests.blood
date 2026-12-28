@@ -5,14 +5,6 @@ namespace wf.app.message_actions_tests
 // highlight/update del menu, floating_origin, escalado, filtrado y
 // seleccion del reenvio, poll y clip, y smoke render en ui.View.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.001
-}
-
 priv fn text_message(id: str, from_me: bool, timestamp_ms: i64, body: str) -> wf.protocol.Message {
     wf.protocol.Message {
         id: id.clone()
@@ -341,10 +333,10 @@ test "message_actions: estimated height, highlight and update" {
     let now = 1_700_000_000_000i64
     let menu = wf.app.message_actions.MessageMenu.new("chat-1", text_message("m1", true, now, "hola"), false, false, now, 1.0, 1u64)
     // 10 items * 28 + divider (1 + 3*2) + padding (4*2 + 2) = 280 + 7 + 10 = 297.
-    assert approx(menu.estimated_height(), 297.0)
+    assert wf.app.test_support.approx(menu.estimated_height(), 297.0)
     let scaled = wf.app.message_actions.MessageMenu.new("chat-1", text_message("m1", true, now, "hola"), false, false, now, 1.25, 1u64)
     assert scaled.scale == 1.3
-    assert approx(scaled.estimated_height(), 297.0 * 1.3)
+    assert wf.app.test_support.approx(scaled.estimated_height(), 297.0 * 1.3)
 
     // Escala normalizada: clamp [1, 1.5] y decimas.
     assert wf.app.message_actions.normalized_ui_scale(1.0) == 1.0
@@ -435,24 +427,24 @@ test "message_actions: estimated height, highlight and update" {
 test "message_actions: floating_origin clamps and flips" {
     // Entra abajo y a la derecha: no se mueve.
     let inside = wf.app.message_actions.floating_origin(100.0, 100.0, 800.0, 600.0, 230.0, 200.0, 8.0)
-    assert approx(inside.x, 100.0) && approx(inside.y, 100.0)
+    assert wf.app.test_support.approx(inside.x, 100.0) && wf.app.test_support.approx(inside.y, 100.0)
     // Se pasa a la derecha: se clampa al borde (800 - 230 - 8 = 562).
     let right = wf.app.message_actions.floating_origin(700.0, 100.0, 800.0, 600.0, 230.0, 200.0, 8.0)
-    assert approx(right.x, 562.0) && approx(right.y, 100.0)
+    assert wf.app.test_support.approx(right.x, 562.0) && wf.app.test_support.approx(right.y, 100.0)
     // Izquierda y arriba fuera del margen: quedan en el margen.
     let corner = wf.app.message_actions.floating_origin(-50.0, -20.0, 800.0, 600.0, 230.0, 200.0, 8.0)
-    assert approx(corner.x, 8.0) && approx(corner.y, 8.0)
+    assert wf.app.test_support.approx(corner.x, 8.0) && wf.app.test_support.approx(corner.y, 8.0)
     // No entra abajo pero si arriba: se abre hacia arriba (y - height).
     let up = wf.app.message_actions.floating_origin(100.0, 500.0, 800.0, 600.0, 230.0, 200.0, 8.0)
-    assert approx(up.x, 100.0) && approx(up.y, 300.0)
+    assert wf.app.test_support.approx(up.x, 100.0) && wf.app.test_support.approx(up.y, 300.0)
     // No entra ni arriba ni abajo: se ajusta al alto visible
     // (max_y = 300 - 200 - 8 = 92).
     let squeeze = wf.app.message_actions.floating_origin(100.0, 120.0, 800.0, 300.0, 230.0, 200.0, 8.0)
-    assert approx(squeeze.x, 100.0) && approx(squeeze.y, 92.0)
+    assert wf.app.test_support.approx(squeeze.x, 100.0) && wf.app.test_support.approx(squeeze.y, 92.0)
     // Ventana mas chica que el panel: x queda en el margen.
     let tiny = wf.app.message_actions.floating_origin(100.0, 100.0, 200.0, 200.0, 230.0, 200.0, 8.0)
-    assert approx(tiny.x, 8.0)
-    assert approx(tiny.y, 8.0)
+    assert wf.app.test_support.approx(tiny.x, 8.0)
+    assert wf.app.test_support.approx(tiny.y, 8.0)
 }
 
 test "message_actions: forward chat matching, filter and selection toggle" {
@@ -525,10 +517,8 @@ test "message_actions: forward picker state, update and labels" {
     let shared = wf.app.message_actions.ForwardPicker.new_share("hola")
     assert shared.source_chat_id.is_empty()
     assert shared.message_ids.is_empty()
-    match shared.share_text.clone() {
-        .Some(text) => assert text == "hola",
-        .None => assert false,
-    }
+    let .Some(text) = shared.share_text.clone() else { assert false; return }
+    assert text == "hola"
     assert wf.app.message_actions.dialog_title(shared.clone(), cat.clone()) == "Share"
 
     let contact = wf.app.message_actions.ForwardPicker.new_share_contact()
@@ -616,8 +606,8 @@ test "message_actions: forward picker state, update and labels" {
 
     assert wf.app.message_actions.forward_chat_title(chats[0u64].clone()) == "Familia"
     assert wf.app.message_actions.forward_chat_title(chats[1u64].clone()) == wf.core.phone.format("5493816041868")
-    assert approx(wf.app.message_actions.forward_list_max_height(1.0), 460.0)
-    assert approx(wf.app.message_actions.forward_list_max_height(1.25), 575.0)
+    assert wf.app.test_support.approx(wf.app.message_actions.forward_list_max_height(1.0), 460.0)
+    assert wf.app.test_support.approx(wf.app.message_actions.forward_list_max_height(1.25), 575.0)
 }
 
 test "message_actions: poll form, composer update and actions" {

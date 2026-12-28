@@ -5,10 +5,6 @@ namespace wf.app.conversation_tests
 // local, seleccion multiple, grabacion, banners, wallpaper, update y smoke
 // render en ui.View claro/oscuro.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    std.f32.abs(a - b) < 0.01
-}
-
 priv fn group_chat(id: str, title: str) -> wf.protocol.Chat {
     wf.protocol.Chat {
         id: id.clone()
@@ -409,6 +405,16 @@ test "conversation: authors, status preview, reply context and bubble reply info
             text: "mensaje original".clone()
         }))
     })
+    msgs.push(wf.protocol.Message {
+        id: "r2".clone()
+        chat_id: "g1".clone()
+        sender_name: "Luis".clone()
+        timestamp_ms: 1_500i64
+        content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+            local_path: "media/foto.jpg".clone()
+            thumbnail_path: "media/foto_thumb.jpg".clone()
+        }))
+    })
     store.set_messages("g1", msgs.clone())
     let state3 = wf.app.conversation.ConversationState.new()
     state3.replying_to_message_id = Option.Some("r1".clone())
@@ -444,7 +450,7 @@ test "conversation: authors, status preview, reply context and bubble reply info
 
     let mention_reply = own_text_msg("sr2", "g1", 2_000i64, "x")
     mention_reply.status_mention = true
-    let info_m = wf.app.conversation.bubble_reply_info(mention_reply.clone(), store.clone(), chat.clone(), cat.clone())
+    let info_m = wf.app.conversation.bubble_reply_info(mention_reply.clone(), store.clone(), chat.clone(), cat.clone(), Map.new(), Map.new())
     match info_m.author.clone() {
         Option.Some(name) => assert name == cat.t("Your status")
         Option.None => assert false
@@ -457,7 +463,7 @@ test "conversation: authors, status preview, reply context and bubble reply info
         chat_id: "g1".clone()
         reply_to_message_id: "r1".clone()
     }
-    let info_n = wf.app.conversation.bubble_reply_info(normal_reply.clone(), store.clone(), chat.clone(), cat.clone())
+    let info_n = wf.app.conversation.bubble_reply_info(normal_reply.clone(), store.clone(), chat.clone(), cat.clone(), Map.new(), Map.new())
     assert info_n.author == Option.Some("Luis".clone())
     assert info_n.preview == Option.Some("mensaje original".clone())
     assert !info_n.status_reply && !info_n.status_mention
@@ -467,14 +473,58 @@ test "conversation: authors, status preview, reply context and bubble reply info
         chat_id: "g1".clone()
         reply_to_message_id: "nope".clone()
     }
-    let info_x = wf.app.conversation.bubble_reply_info(missing_reply.clone(), store.clone(), chat.clone(), cat.clone())
+    let info_x = wf.app.conversation.bubble_reply_info(missing_reply.clone(), store.clone(), chat.clone(), cat.clone(), Map.new(), Map.new())
     assert info_x.author == Option.Some(cat.t("Original message"))
     assert info_x.preview == Option.Some(cat.t("Message unavailable"))
 
     let no_reply = wf.protocol.Message { id: "nr3".clone(), chat_id: "g1".clone() }
-    let info_empty = wf.app.conversation.bubble_reply_info(no_reply.clone(), store.clone(), chat.clone(), cat.clone())
+    let info_empty = wf.app.conversation.bubble_reply_info(no_reply.clone(), store.clone(), chat.clone(), cat.clone(), Map.new(), Map.new())
     assert info_empty.author is Option.None
     assert info_empty.preview is Option.None
+
+    // La cita de una foto resuelve su miniatura por id de mensaje o por ruta.
+    let img_id = ui.ImageId { raw: 7u32 }
+    let by_id: Map<str, ui.ImageId> = Map.new()
+    by_id.insert("r2".clone(), img_id)
+    let reply_img = wf.protocol.Message {
+        id: "nr4".clone()
+        chat_id: "g1".clone()
+        reply_to_message_id: "r2".clone()
+    }
+    let info_img = wf.app.conversation.bubble_reply_info(
+        reply_img.clone(),
+        store.clone(),
+        chat.clone(),
+        cat.clone(),
+        Map.new(),
+        by_id.clone(),
+    )
+    assert info_img.author == Option.Some("Luis".clone())
+    assert info_img.reply_image == img_id
+    let by_path: Map<str, ui.ImageId> = Map.new()
+    by_path.insert("media/foto_thumb.jpg".clone(), img_id)
+    let info_path = wf.app.conversation.bubble_reply_info(
+        reply_img.clone(),
+        store.clone(),
+        chat.clone(),
+        cat.clone(),
+        by_path,
+        Map.new(),
+    )
+    assert info_path.reply_image == img_id
+    let state_img = wf.app.conversation.ConversationState.new()
+    state_img.replying_to_message_id = Option.Some("r2".clone())
+    state_img.message_images = by_id.clone()
+    let bar_img = wf.app.conversation.reply_context(
+        state_img.clone(),
+        store.clone(),
+        chat.clone(),
+        cat.clone(),
+    )
+    match bar_img {
+        Option.Some(value) => assert value.image == img_id,
+        Option.None => assert false
+    }
 }
 
 test "conversation: header subtitle and identity line" {
@@ -1350,10 +1400,10 @@ test "conversation: recording pill geometry, wave levels and labels" {
     assert wf.app.conversation.recording_timer_label(rec.clone()) == "0:00"
 
     // Altura de barra: 4 + nivel*20 con piso 0.08.
-    assert approx(wf.app.conversation.recording_bar_height(0.0, 1.0), 5.6)
-    assert approx(wf.app.conversation.recording_bar_height(0.5, 1.0), 14.0)
-    assert approx(wf.app.conversation.recording_bar_height(1.0, 1.0), 24.0)
-    assert approx(wf.app.conversation.recording_bar_height(2.0, 2.0), 48.0)
+    assert wf.app.test_support.approx_loose(wf.app.conversation.recording_bar_height(0.0, 1.0), 5.6)
+    assert wf.app.test_support.approx_loose(wf.app.conversation.recording_bar_height(0.5, 1.0), 14.0)
+    assert wf.app.test_support.approx_loose(wf.app.conversation.recording_bar_height(1.0, 1.0), 24.0)
+    assert wf.app.test_support.approx_loose(wf.app.conversation.recording_bar_height(2.0, 2.0), 48.0)
 
     let levels: Vec<f32> = [0.2, 0.4, 0.6]
     let padded = wf.app.conversation.recording_wave_levels(levels.clone(), 32u64)
@@ -1431,19 +1481,19 @@ test "conversation: composer content, banners and wallpaper" {
     let ox = ((h0 % 21u64).to_f32() - 10.0) * 2.5
     let h1 = wf.app.conversation.hash_u64(1u64)
     let oy = ((h1 % 15u64).to_f32() - 7.0) * 2.5
-    assert approx(cells[0u64].left, ox)
-    assert approx(cells[0u64].top, oy)
-    assert approx(cells[0u64].size, 54.0 * 0.85)
+    assert wf.app.test_support.approx_loose(cells[0u64].left, ox)
+    assert wf.app.test_support.approx_loose(cells[0u64].top, oy)
+    assert wf.app.test_support.approx_loose(cells[0u64].size, 54.0 * 0.85)
     assert cells[0u64].glyph == 0u64
     assert cells[1u64].glyph == 1u64
     assert cells[3u64].glyph == 3u64
-    assert approx(cells[1u64].size, 54.0 * 0.95)
-    assert approx(cells[2u64].size, 54.0 * 1.05)
-    assert approx(cells[3u64].size, 54.0 * 1.15)
+    assert wf.app.test_support.approx_loose(cells[1u64].size, 54.0 * 0.95)
+    assert wf.app.test_support.approx_loose(cells[2u64].size, 54.0 * 1.05)
+    assert wf.app.test_support.approx_loose(cells[3u64].size, 54.0 * 1.15)
     // Fila siguiente: celda indice 2, top = 104 + offset_y(hash(3)).
     let h3 = wf.app.conversation.hash_u64(3u64)
     let oy_row = ((h3 % 15u64).to_f32() - 7.0) * 2.5
-    assert approx(cells[2u64].top, 104.0 + oy_row)
+    assert wf.app.test_support.approx_loose(cells[2u64].top, 104.0 + oy_row)
     // glyph_count 0 no divide por cero.
     let no_glyphs = wf.app.conversation.wallpaper_cells(1.0, 1.0, 0u64)
     assert no_glyphs.len() == 4u64
@@ -2761,15 +2811,15 @@ test "conversation: edit, message menu, forward and load newer (A5)" {
     ) {
         wf.app.conversation.ConversationAction.OpenMessageMenu { message_id, x, y } => {
             assert message_id == "m1"
-            assert approx(x, 120.0) && approx(y, 80.0)
+            assert wf.app.test_support.approx_loose(x, 120.0) && wf.app.test_support.approx_loose(y, 80.0)
         }
         _ => assert false,
     }
     match state.message_menu.clone() {
         Option.Some(menu) => {
             assert menu.message_id == "m1"
-            assert approx(menu.position_x, 120.0) && approx(menu.position_y, 80.0)
-            assert approx(menu.scale, 1.3)
+            assert wf.app.test_support.approx_loose(menu.position_x, 120.0) && wf.app.test_support.approx_loose(menu.position_y, 80.0)
+            assert wf.app.test_support.approx_loose(menu.scale, 1.3)
         }
         Option.None => assert false,
     }
@@ -2803,7 +2853,7 @@ test "conversation: edit, message menu, forward and load newer (A5)" {
         cat.clone(),
     ) {
         wf.app.conversation.ConversationAction.OpenMessageMenu { message_id, x, y } => {
-            assert message_id == "m1" && approx(x, 10.0) && approx(y, 20.0)
+            assert message_id == "m1" && wf.app.test_support.approx_loose(x, 10.0) && wf.app.test_support.approx_loose(y, 20.0)
         }
         _ => assert false,
     }
@@ -3527,7 +3577,7 @@ test "conversation: reactions, attachments and bubble hits (A5)" {
         cat.clone(),
     ) {
         wf.app.conversation.ConversationAction.OpenMessageMenu { message_id, x, y } => {
-            assert message_id == "m1" && approx(x, 33.0) && approx(y, 44.0)
+            assert message_id == "m1" && wf.app.test_support.approx_loose(x, 33.0) && wf.app.test_support.approx_loose(y, 44.0)
         }
         _ => assert false,
     }
@@ -3660,7 +3710,7 @@ test "conversation: voice note messages resolve the attachment for playback acti
             assert chat_id == "c-voice"
             assert message_id == "m-voice"
             assert path == "C:/tmp/nota.ogg"
-            assert approx(duration, 9.0)
+            assert wf.app.test_support.approx_loose(duration, 9.0)
         },
         _ => assert false,
     }
@@ -3675,9 +3725,9 @@ test "conversation: voice note messages resolve the attachment for playback acti
     )
     match seek {
         .VoiceSeekFraction { fraction, path, duration, .. } => {
-            assert approx(fraction, 0.5)
+            assert wf.app.test_support.approx_loose(fraction, 0.5)
             assert path == "C:/tmp/nota.ogg"
-            assert approx(duration, 9.0)
+            assert wf.app.test_support.approx_loose(duration, 9.0)
         },
         _ => assert false,
     }
@@ -3689,7 +3739,7 @@ test "conversation: voice note messages resolve the attachment for playback acti
         cat.clone(),
     )
     match speed {
-        .VoiceSpeed { speed, .. } => assert approx(speed, expected_speed),
+        .VoiceSpeed { speed, .. } => assert wf.app.test_support.approx_loose(speed, expected_speed),
         _ => assert false,
     }
     match wf.app.conversation.update(
@@ -3724,15 +3774,15 @@ test "conversation: motion timings and easing curves match the oracle" {
     assert wf.app.motion.QUICK_MS == 220u64
     assert wf.app.motion.DIALOG_MS == 320u64
     assert wf.app.motion.PULSE_MS == 1200u64
-    assert approx(wf.app.motion.clamp01(-1.0f32), 0.0)
-    assert approx(wf.app.motion.clamp01(2.0f32), 1.0)
-    assert approx(wf.app.motion.ease_out(0.0f32), 0.0)
-    assert approx(wf.app.motion.ease_out(1.0f32), 1.0)
-    assert approx(wf.app.motion.progress_since(50u64, 0u64, 100u64), 0.5)
-    assert approx(wf.app.motion.enter_offset(0.0f32, 12.0f32), -12.0)
-    assert approx(wf.app.motion.pop_offset(1.0f32, 12.0f32), 0.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.clamp01(-1.0f32), 0.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.clamp01(2.0f32), 1.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.ease_out(0.0f32), 0.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.ease_out(1.0f32), 1.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.progress_since(50u64, 0u64, 100u64), 0.5)
+    assert wf.app.test_support.approx_loose(wf.app.motion.enter_offset(0.0f32, 12.0f32), -12.0)
+    assert wf.app.test_support.approx_loose(wf.app.motion.pop_offset(1.0f32, 12.0f32), 0.0)
     assert wf.app.motion.record_pulse_alpha(123u64, true) == 1.0
-    assert approx(wf.app.motion.record_pulse_alpha(0u64, false), wf.app.motion.record_pulse_alpha(wf.app.motion.PULSE_MS, false))
+    assert wf.app.test_support.approx_loose(wf.app.motion.record_pulse_alpha(0u64, false), wf.app.motion.record_pulse_alpha(wf.app.motion.PULSE_MS, false))
     assert wf.app.motion.zap_pulse_alpha(123u64, true) == 1.0
     assert wf.app.motion.record_pulse_alpha(0u64, false) <= 1.0
     assert wf.app.motion.record_pulse_alpha(0u64, false) >= 0.45

@@ -31,10 +31,8 @@ test "shell: bootstrap loads fake chats and selects the first one" {
         assert app.total_chats == wf.protocol.TOTAL_CHATS
         assert app.next_request_id == 4u64
         let first = app.store.chats[0u64].clone()
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == first.id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == first.id
         assert app.loaded_chat == first.id
         let messages = app.store.messages_for(first.id.clone())
         assert messages.len() == wf.app.shell.MESSAGE_LIMIT.to_u64()
@@ -42,14 +40,10 @@ test "shell: bootstrap loads fake chats and selects the first one" {
         let last = messages[messages.len() - 1u64].clone()
         assert last.id == "message-999"
         // The fake reply of ListChats is paged: chat-1 is a known direct chat.
-        match app.store.chat_by_id("chat-1") {
-            .Some(bruno) => {
+        let .Some(bruno) = app.store.chat_by_id("chat-1") else { assert false; return }
                 assert bruno.title == "Bruno Salazar"
                 assert bruno.phone_number == "+54 9 381 550-102"
                 assert bruno.pinned
-            },
-            .None => assert false,
-        }
         app.close()
     }
 }
@@ -94,10 +88,8 @@ test "shell: chat rows reflect search, selection and archive nav" {
                 assert all_rows[i].id == selected_id
             }
             // Archived chats never appear in the Chats section.
-            match app.store.chat_by_id(all_rows[i].id.clone()) {
-                .Some(chat) => assert !chat.archived,
-                .None => assert false,
-            }
+            let .Some(chat) = app.store.chat_by_id(all_rows[i].id.clone()) else { assert false; return }
+            assert !chat.archived
             assert all_rows[i].time.len() == 5u64
         }
         assert selected_rows == 1u64
@@ -131,10 +123,8 @@ test "shell: chat rows reflect search, selection and archive nav" {
         assert !archived.is_empty()
         assert archived.len() < all_rows.len()
         for i in 0..archived.len() {
-            match app.store.chat_by_id(archived[i].id.clone()) {
-                .Some(chat) => assert chat.archived,
-                .None => assert false,
-            }
+            let .Some(chat) = app.store.chat_by_id(archived[i].id.clone()) else { assert false; return }
+            assert chat.archived
         }
         // Query composes with the section.
         app.query = "zzzz-no-such-chat"
@@ -205,17 +195,13 @@ test "shell: selecting a chat loads its messages and clears unread" {
         assert target_unread > 0u32
 
         assert app.select_chat(target_id.clone())
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == target_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == target_id
         assert app.loaded_chat == target_id
         let messages = app.store.messages_for(target_id.clone())
         assert messages.len() == wf.app.shell.MESSAGE_LIMIT.to_u64()
-        match app.store.chat_by_id(target_id.clone()) {
-            .Some(chat) => assert chat.unread_count == 0u32,
-            .None => assert false,
-        }
+        let .Some(chat) = app.store.chat_by_id(target_id.clone()) else { assert false; return }
+        assert chat.unread_count == 0u32
         // In the row list the selected row moved to the new chat.
         let rows = wf.app.shell.chat_rows(app)
         let selected_rows = 0u64
@@ -300,14 +286,10 @@ test "shell: sending text appends the bubble and updates the row" {
         assert sent.id.starts_with("blood-")
         assert sent.time.len() == 5u64
 
-        match app.store.chat_by_id(selected_id.clone()) {
-            .Some(chat) => {
+        let .Some(chat) = app.store.chat_by_id(selected_id.clone()) else { assert false; return }
                 assert chat.last_message_from_me
                 assert chat.last_message_preview == "Hola desde Blood"
                 assert chat.last_message_timestamp_ms == TEST_NOW_MS
-            },
-            .None => assert false,
-        }
 
         let after_rows = wf.app.shell.chat_rows(app)
         let own_row = match after_rows.get_cloned(0u64) {
@@ -355,10 +337,8 @@ test "shell: Msg transitions update the state" {
         assert app.draft == "abc"
         // SelectChat through Msg selects and loads.
         app.apply(wf.app.shell.Msg.SelectChat { id: "chat-1" })
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == "chat-1",
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == "chat-1"
         // Send through Msg consumes the draft.
         app.apply(wf.app.shell.Msg.Send)
         assert app.draft.is_empty()
@@ -528,14 +508,10 @@ test "shell: bubble ctx carries group sender, quote and reactions" {
     assert ctx.scale == 1.25
     assert ctx.tz_offset_min == 0i32
     assert ctx.starts_cluster
-    match ctx.reply_author.clone() {
-        .Some(author) => assert author == "Ana",
-        .None => assert false,
-    }
-    match ctx.reply_preview.clone() {
-        .Some(preview) => assert preview == "Hola mundo",
-        .None => assert false,
-    }
+    let .Some(author) = ctx.reply_author.clone() else { assert false; return }
+    assert author == "Ana"
+    let .Some(preview) = ctx.reply_preview.clone() else { assert false; return }
+    assert preview == "Hola mundo"
     // Reactions and read ticks travel in the message the bubble draws.
     assert rows[2u64].message.reactions.len() == 2u64
     assert wf.app.message_view.reaction_counts(rows[2u64].message.clone()).len() == 1u64
@@ -544,22 +520,16 @@ test "shell: bubble ctx carries group sender, quote and reactions" {
 
     // A reply to an own message names it "You".
     let own_ctx = wf.app.shell.bubble_ctx(app, chat.clone(), rows[3u64].clone(), pal, 1.0)
-    match own_ctx.reply_author.clone() {
-        .Some(author) => assert author == "You",
-        .None => assert false,
-    }
+    let .Some(author) = own_ctx.reply_author.clone() else { assert false; return }
+    assert author == "You"
 
     // A missing quote leaves the context empty so the bubble says unavailable.
     let missing_ctx = wf.app.shell.bubble_ctx(app, chat.clone(), rows[4u64].clone(), pal, 1.0)
     assert missing_ctx.reply_author is .None
     assert missing_ctx.reply_preview is .None
-    match wf.app.message_view.reply_meta(rows[4u64].message.clone(), missing_ctx.clone()) {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.message_view.reply_meta(rows[4u64].message.clone(), missing_ctx.clone()) else { assert false; return }
             assert pair.0 == "Original message"
             assert pair.1 == "Message unavailable"
-        },
-        .None => assert false,
-    }
 
     // A direct chat does not show the group sender header.
     let direct = wf.protocol.Chat { id: "c1@s.whatsapp.net", title: "Ana", kind: .Direct }
@@ -782,16 +752,12 @@ test "shell: sidebar selects a chat and loads its thread" {
         app.apply(wf.app.shell.Msg.Sidebar {
             msg: wf.app.sidebar.SidebarMsg.RowClicked { chat_id: target_id.clone() }
         })
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == target_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == target_id
         assert app.loaded_chat == target_id
         assert app.store.messages_for(target_id.clone()).len() == wf.app.shell.MESSAGE_LIMIT.to_u64()
-        match app.store.chat_by_id(target_id.clone()) {
-            .Some(chat) => assert chat.unread_count == 0u32,
-            .None => assert false,
-        }
+        let .Some(chat) = app.store.chat_by_id(target_id.clone()) else { assert false; return }
+        assert chat.unread_count == 0u32
         // The sidebar search query is mirrored into the legacy helper field.
         app.apply(wf.app.shell.Msg.Sidebar {
             msg: wf.app.sidebar.SidebarMsg.SearchChanged { text: "bruno" }
@@ -941,15 +907,10 @@ test "shell: every main_boot key binding parses to a key and modifiers" {
     assert bindings.len() == 39u64
     for i in 0..bindings.len() {
         let binding = bindings[i].clone()
-        match wf.app.shell.parse_binding_key(binding.key.clone()) {
-            .Some(pair) => {
+        let .Some(pair) = wf.app.shell.parse_binding_key(binding.key.clone()) else { assert false; return }
                 let _ = pair
-            },
-            .None => assert false,
-        }
     }
-    match wf.app.shell.parse_binding_key("ctrl-shift-tab") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.shell.parse_binding_key("ctrl-shift-tab") else { assert false; return }
             match pair.0 {
                 ui.KeyIn.Tab => (),
                 _ => assert false,
@@ -958,11 +919,7 @@ test "shell: every main_boot key binding parses to a key and modifiers" {
             assert pair.1.shift
             assert !pair.1.cmd
             assert !pair.1.opt
-        },
-        .None => assert false,
-    }
-    match wf.app.shell.parse_binding_key("cmd-k") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.shell.parse_binding_key("cmd-k") else { assert false; return }
             match pair.0 {
                 ui.KeyIn.Char { ch } => assert ch == 107u32,
                 _ => assert false,
@@ -970,40 +927,25 @@ test "shell: every main_boot key binding parses to a key and modifiers" {
             assert pair.1.cmd
             assert !pair.1.ctrl
             assert !pair.1.shift
-        },
-        .None => assert false,
-    }
-    match wf.app.shell.parse_binding_key("alt-down") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.shell.parse_binding_key("alt-down") else { assert false; return }
             match pair.0 {
                 ui.KeyIn.Down => (),
                 _ => assert false,
             }
             assert pair.1.opt
             assert !pair.1.ctrl
-        },
-        .None => assert false,
-    }
-    match wf.app.shell.parse_binding_key("f6") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.shell.parse_binding_key("f6") else { assert false; return }
             match pair.0 {
                 ui.KeyIn.F { n } => assert n == 6u8,
                 _ => assert false,
             }
             assert !pair.1.ctrl && !pair.1.shift && !pair.1.cmd && !pair.1.opt
-        },
-        .None => assert false,
-    }
-    match wf.app.shell.parse_binding_key("ctrl-/") {
-        .Some(pair) => {
+    let .Some(pair) = wf.app.shell.parse_binding_key("ctrl-/") else { assert false; return }
             match pair.0 {
                 ui.KeyIn.Char { ch } => assert ch == 47u32,
                 _ => assert false,
             }
             assert pair.1.ctrl
-        },
-        .None => assert false,
-    }
     assert wf.app.shell.parse_binding_key("nope") is .None
     let keys: Vec<str> = ["ctrl-f".clone(), "cmd-k".clone()]
     assert wf.app.shell.list_has_str(keys.clone(), "cmd-k")
@@ -1106,10 +1048,8 @@ test "shell: keyboard actions drive navigation, overlays and focus" {
         assert !second_id.is_empty()
         assert second_id != first_id
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.SelectPreviousChat })
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == first_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == first_id
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.CycleRecentChat })
         assert app.chat_switcher.is_some()
         assert app.sidebar.switcher.is_some()
@@ -1164,17 +1104,13 @@ test "shell: tabs and mini player drive chat selection and playback" {
         assert app.select_chat(other_id.clone())
         assert app.tabs.tabs.len() == 2u64
         app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Select { chat_id: first_id.clone() } })
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == first_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == first_id
         app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Close { chat_id: first_id.clone() } })
         assert std.text.contains(app.last_effect.clone(), "closed")
         assert app.recent_chat_ids.len() == 1u64
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == other_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == other_id
         assert !app.toasts.is_empty()
         app.apply(wf.app.shell.Msg.Tabs { msg: wf.app.tabs.TabsMsg.Add })
         assert app.last_effect == "tab-add"
@@ -1194,13 +1130,9 @@ test "shell: tabs and mini player drive chat selection and playback" {
         app.voice = voice
         app.sync_derived()
         let now_u64 = app.now_ms.to_u64()
-        match wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) {
-            .Some(model) => {
+        let .Some(model) = wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) else { assert false; return }
                 assert model.chat_id == other_id
                 assert model.is_voice
-            },
-            .None => assert false,
-        }
         app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.TogglePlay { is_voice: true } })
         assert app.voice.paused
         assert app.last_effect == "mini-player"
@@ -1210,10 +1142,8 @@ test "shell: tabs and mini player drive chat selection and playback" {
         assert app.voice.speed == 2.0f32
         app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.SelectChat { chat_id: other_id.clone() } })
         assert app.last_effect == "mini-player"
-        match app.store.selected_chat_id.clone() {
-            .Some(id) => assert id == other_id,
-            .None => assert false,
-        }
+        let .Some(id) = app.store.selected_chat_id.clone() else { assert false; return }
+        assert id == other_id
         app.apply(wf.app.shell.Msg.MiniPlayer { msg: wf.app.mini_player.Msg.Stop { is_voice: true } })
         assert app.voice.key.is_none()
 
@@ -1655,10 +1585,8 @@ test "shell: compact layout, tabs and mini player draw at real viewports" {
         app.voice = voice
         app.sync_derived()
         let now_u64 = app.now_ms.to_u64()
-        match wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) {
-            .Some(model) => assert model.chat_id == "chat-0",
-            .None => assert false,
-        }
+        let .Some(model) = wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) else { assert false; return }
+        assert model.chat_id == "chat-0"
         let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
         wf.app.shell.draw(app, mut v)
         assert v.node_count() > 20u64
@@ -1801,10 +1729,8 @@ test "shell: overlays pairing, app lock, dialogs, create group and logout" {
         assert app.last_effect == "favorite-toggled"
         app.apply(wf.app.shell.Msg.ChatInfo { msg: wf.app.chat_info.ChatInfoMsg.ClearChat { chat_id: chat_id.clone() } })
         assert app.last_effect == "clear-chat-confirm"
-        match app.screens.overlays.confirm_chat_action.clone() {
-            .Some(confirm) => assert !confirm.delete && confirm.chat_id == chat_id,
-            .None => assert false,
-        }
+        let .Some(confirm) = app.screens.overlays.confirm_chat_action.clone() else { assert false; return }
+        assert !confirm.delete && confirm.chat_id == chat_id
         assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
         app.apply(wf.app.shell.Msg.Escape)
         assert app.screens.overlays.confirm_chat_action.is_none()
@@ -1869,10 +1795,8 @@ test "shell: overlays pairing, app lock, dialogs, create group and logout" {
         })
         assert app.last_effect == "group-created"
         assert app.screens.overlays.create_group.is_none()
-        match app.store.selected_chat() {
-            .Some(chat) => assert chat.title == "Equipo",
-            .None => assert false,
-        }
+        let .Some(chat) = app.store.selected_chat() else { assert false; return }
+        assert chat.title == "Equipo"
         assert app.last_toast == app.catalog.t("Group created")
 
         // Logout clears the account state in fake mode.
@@ -2015,10 +1939,8 @@ test "shell: overlay host bubble clicks route through from_bubble_click" {
         })
         assert app.overlays.message_menu.is_none()
         assert app.last_effect == "message-reply:m-text"
-        match app.conversation.replying_to_message_id.clone() {
-            .Some(id) => assert id == "m-text",
-            .None => assert false,
-        }
+        let .Some(id) = app.conversation.replying_to_message_id.clone() else { assert false; return }
+        assert id == "m-text"
 
         // Sender opens the participant menu; Escape closes it.
         app.apply(wf.app.shell.Msg.Conversation {
@@ -2041,10 +1963,8 @@ test "shell: overlay host bubble clicks route through from_bubble_click" {
             }
         })
         assert app.last_effect == "scroll-to:m-text"
-        match app.conversation.search_target_message_id.clone() {
-            .Some(id) => assert id == "m-text",
-            .None => assert false,
-        }
+        let .Some(id) = app.conversation.search_target_message_id.clone() else { assert false; return }
+        assert id == "m-text"
 
         // Image opens the viewer; Escape closes it.
         app.apply(wf.app.shell.Msg.Conversation {
@@ -2067,8 +1987,7 @@ test "shell: overlay host bubble clicks route through from_bubble_click" {
             }
         })
         assert app.last_effect == "reaction-sent"
-        match app.store.message_by_id(chat_id.clone(), "m-rx".clone()) {
-            .Some(message) => {
+        let .Some(message) = app.store.message_by_id(chat_id.clone(), "m-rx".clone()) else { assert false; return }
                 let mine = false
                 for i in 0..message.reactions.len() {
                     if message.reactions[i].from_me && message.reactions[i].emoji == "🔥" {
@@ -2076,9 +1995,6 @@ test "shell: overlay host bubble clicks route through from_bubble_click" {
                     }
                 }
                 assert mine
-            },
-            .None => assert false,
-        }
         app.apply(wf.app.shell.Msg.Conversation {
             msg: wf.app.conversation.ConversationMsg.Bubble {
                 message_id: "m-rx".clone()
@@ -2404,10 +2320,8 @@ test "shell: overlay host sidebar menus, sound, attachments and light/dark draw"
         })
         assert app.overlays.chat_sound_menu.is_none()
         assert app.last_effect == "chat-sound-saved"
-        match app.screens.settings.settings.chat_sound(chat_id.clone()) {
-            .Some(sound) => assert sound == "ping",
-            .None => assert false,
-        }
+        let .Some(sound) = app.screens.settings.settings.chat_sound(chat_id.clone()) else { assert false; return }
+        assert sound == "ping"
 
         // Attachment bar is painted by conversation from the mirrored host state.
         app.apply(wf.app.shell.Msg.Conversation {
@@ -2662,8 +2576,9 @@ priv fn photo_app() -> wf.app.shell.App needs { std.sys.Fs } {
     app
 }
 
-test "shell: image pipeline decodes, uploads and wires chat, album and avatar maps" {
+test "shell: image pipeline decodes, wires maps, evicts, re-uploads and skips broken files" {
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
+        // 1) Foto de chat: decodifica, sube y cablea los mapas derivados.
         let app = photo_app()
         let path = "wf-test-photo.png".clone()
         let sh = ui.Window.open(400.0, 300.0, "wf-pipeline", .Dark, .Headless {})
@@ -2691,75 +2606,32 @@ test "shell: image pipeline decodes, uploads and wires chat, album and avatar ma
         assert app.image_ids.len() == 1u64
         assert app.conversation.header_avatar == id
         assert app.conversation.wallpaper_image.is_none()
-        match app.conversation.message_images.lookup_str("m-img".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match app.conversation.album_images.lookup_str(path.clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
+        let .Some(value) = app.conversation.message_images.lookup_str("m-img".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = app.conversation.album_images.lookup_str(path.clone()) else { assert false; return }
+        assert value == id
         let avatars = app.avatar_images()
-        match avatars.lookup_str("c-img".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match avatars.lookup_str("member-1".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match avatars.lookup_str("status-fallback".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match avatars.lookup_str("person-1".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match avatars.lookup_str("+54 9 381 000-0001".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match avatars.lookup_str("reactor-1".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
+        let .Some(value) = avatars.lookup_str("c-img".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = avatars.lookup_str("member-1".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = avatars.lookup_str("status-fallback".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = avatars.lookup_str("person-1".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = avatars.lookup_str("+54 9 381 000-0001".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = avatars.lookup_str("reactor-1".clone()) else { assert false; return }
+        assert value == id
         let images = app.screen_images()
-        match images.lookup_str("m-img".clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
-        match images.lookup_str(path.clone()) {
-            .Some(value) => assert value == id,
-            .None => assert false,
-        }
+        let .Some(value) = images.lookup_str("m-img".clone()) else { assert false; return }
+        assert value == id
+        let .Some(value) = images.lookup_str(path.clone()) else { assert false; return }
+        assert value == id
         // Segundo pump: exito de cache, sin decodificar ni subir de nuevo.
         app.pump_images(mut sh, 100u64)
         assert app.image_decodes == 1u64 && app.image_uploads == 1u64
         assert app.image_releases == 0u64
-        app.close()
-    }
-}
-
-test "shell: image pipeline releases evicted GPU images and re-uploads them" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
-        let app = photo_app()
-        let path = "wf-test-photo.png".clone()
-        let sh = ui.Window.open(400.0, 300.0, "wf-pipeline-evict", .Dark, .Headless {})
-        defer sh.close()
-        let pumps: u64 = 0u64
-        while pumps < 8u64 {
-            app.pump_images(mut sh, 0u64)
-            pumps += 1u64
-            if !app.images_pending() {
-                break
-            }
-        }
-        assert app.image_uploads == 1u64 && app.image_releases == 0u64
-        match app.image_of(path.clone()) {
-            .Some(value) => assert !value.is_none(),
-            .None => assert false,
-        }
         // Presupuesto minimo: el siguiente pump recorta, libera en GPU y sube
         // de nuevo la foto al recrear la entrada.
         app.set_image_limits(1u64, 2u64)
@@ -2774,78 +2646,16 @@ test "shell: image pipeline releases evicted GPU images and re-uploads them" {
             },
         }
         assert !second.is_none()
-        match app.conversation.message_images.lookup_str("m-img".clone()) {
-            .Some(value) => assert value == second,
-            .None => assert false,
-        }
+        let .Some(value) = app.conversation.message_images.lookup_str("m-img".clone()) else { assert false; return }
+        assert value == second
         // Restaurar el presupuesto deja el cache estable, sin otra subida.
         app.set_image_limits(wf.app.image_cache.MAX_BYTES, wf.app.image_cache.MAX_ENTRIES)
         app.pump_images(mut sh, 200u64)
         assert app.image_uploads == 2u64 && app.image_releases == 1u64
         app.close()
-    }
-}
 
-test "shell: image pipeline skips svg and missing files do not spin pending" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
-        let app = make_app()
-        app.store.upsert_chat(wf.protocol.Chat {
-            id: "c-bad".clone()
-            title: "Rota".clone()
-            avatar_path: "wf-test/vector.svg".clone()
-        })
-        app.store.select_chat("c-bad".clone())
-        app.store.upsert_message(wf.protocol.Message {
-            id: "m-missing".clone()
-            chat_id: "c-bad".clone()
-            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
-                mime_type: "image/png".clone()
-                local_path: "wf-test/missing.png".clone()
-                thumbnail_path: "wf-test/missing.png".clone()
-                width: 2u32
-                height: 2u32
-            }))
-        })
-        app.sync_derived()
-        let sh = ui.Window.open(400.0, 300.0, "wf-pipeline-bad", .Dark, .Headless {})
-        defer sh.close()
-        app.pump_images(mut sh, 0u64)
-        assert app.image_ids.is_empty()
-        assert app.image_decodes == 0u64
-        assert app.image_failures == 1u64
-        assert !app.images_pending()
-        // Dentro de la ventana de reintento no se vuelve a pedir.
-        app.pump_images(mut sh, 200u64)
-        assert app.image_failures == 1u64
-        assert !app.images_pending()
-        // Cumplido FAILED_RETRY_MS, se reintenta una vez.
-        app.pump_images(mut sh, 1000u64)
-        assert app.image_failures == 2u64
-        assert app.image_ids.is_empty() && !app.images_pending()
-        app.close()
-    }
-}
-
-priv fn assert_image_eq(images: Map<str, ui.ImageId>, key: str, expected: ui.ImageId) {
-    match images.lookup_str(key.clone()) {
-        .Some(value) => assert value == expected,
-        .None => assert false,
-    }
-}
-
-priv fn image_by_path(app: wf.app.shell.App, path: str) -> ui.ImageId {
-    match app.image_of(path.clone()) {
-        .Some(value) => value,
-        .None => {
-            assert false
-            ui.ImageId.none()
-        },
-    }
-}
-
-test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels and overlays" {
-    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
-        let app = make_app()
+        // 2) Todas las fuentes de imagen: stickers, gifs, wallpaper, estados, canales y overlays.
+        let app2 = make_app()
         let made_dir: bool = try {
             std.sys.Fs.make_dir_all("wf-test".clone())?
             true
@@ -2873,14 +2683,14 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
         write_test_png("wf-test/poster.png".clone(), 52u8, 53u8, 54u8)
         write_test_png("wf-test/reaction-details.png".clone(), 55u8, 56u8, 57u8)
 
-        app.store.upsert_chat(wf.protocol.Chat {
+        app2.store.upsert_chat(wf.protocol.Chat {
             id: "c-src".clone()
             title: "Fuentes".clone()
             kind: .Direct
             avatar_path: "wf-test/chat.png".clone()
         })
-        app.store.select_chat("c-src".clone())
-        app.store.upsert_message(wf.protocol.Message {
+        app2.store.select_chat("c-src".clone())
+        app2.store.upsert_message(wf.protocol.Message {
             id: "m-src".clone()
             chat_id: "c-src".clone()
             sender_id: "u1".clone()
@@ -2903,7 +2713,7 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
                 downloadable: true
             }))
         })
-        app.conversation.sticker_packs = [wf.protocol.StickerPack {
+        app2.conversation.sticker_packs = [wf.protocol.StickerPack {
             id: "pack-1".clone()
             name: "Pack".clone()
             stickers: [wf.protocol.Sticker {
@@ -2911,19 +2721,19 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
                 local_path: "wf-test/sticker.png".clone()
             }]
         }]
-        let gif_state = app.conversation.gif_state.clone()
+        let gif_state = app2.conversation.gif_state.clone()
         gif_state.items = [wf.app.gif_tray.GifItem {
             id: "gif-1".clone()
             local_path: Option<str>.Some("wf-test/gif.png".clone())
         }]
-        app.conversation.gif_state = gif_state
+        app2.conversation.gif_state = gif_state
 
-        let settings_state = app.screens.settings.clone()
+        let settings_state = app2.screens.settings.clone()
         settings_state.settings.chat_background = wf.model.ChatBackground.Image
         settings_state.settings.chat_wallpaper = "wf-test/wall.png".clone()
-        app.screens.settings = settings_state
+        app2.screens.settings = settings_state
 
-        let status_state = app.screens.statuses.clone()
+        let status_state = app2.screens.statuses.clone()
         status_state.groups = [wf.protocol.StatusGroup {
             sender_id: "st-sender".clone()
             sender_name: "Estado".clone()
@@ -2943,9 +2753,9 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
                 }))
             }]
         }]
-        app.screens.statuses = status_state
+        app2.screens.statuses = status_state
 
-        let newsletter_state = app.screens.newsletters.clone()
+        let newsletter_state = app2.screens.newsletters.clone()
         newsletter_state.posts.insert("chan@newsletter".clone(), [wf.protocol.Message {
             id: "post-1".clone()
             chat_id: "chan@newsletter".clone()
@@ -2959,9 +2769,9 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
                 downloadable: true
             }))
         }])
-        app.screens.newsletters = newsletter_state
+        app2.screens.newsletters = newsletter_state
 
-        let overlays = app.overlays.clone()
+        let overlays = app2.overlays.clone()
         overlays.viewers.avatar_viewer = Option.Some(wf.app.viewers.AvatarViewer {
             path: "wf-test/avatar-viewer.png".clone()
             name: "Ana".clone()
@@ -2995,46 +2805,44 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
                 sender_avatar_path: "wf-test/reaction-details.png".clone()
             }]
         })
-        app.overlays = overlays
-        app.sync_derived()
+        app2.overlays = overlays
+        app2.sync_derived()
 
-        let sh = ui.Window.open(800.0, 600.0, "wf-pipeline-all", .Dark, .Headless {})
-        defer sh.close()
-        let pumps: u64 = 0u64
-        while pumps < 32u64 {
-            app.pump_images(mut sh, 0u64)
-            pumps += 1u64
-            if !app.images_pending() {
+        let pumps2: u64 = 0u64
+        while pumps2 < 32u64 {
+            app2.pump_images(mut sh, 0u64)
+            pumps2 += 1u64
+            if !app2.images_pending() {
                 break
             }
-            assert pumps < 32u64
+            assert pumps2 < 32u64
         }
-        assert app.image_failures == 0u64
-        assert app.image_decodes == 19u64
-        assert app.image_uploads == 19u64
-        assert !app.images_pending()
-        assert app.image_ids.len() == 19u64
+        assert app2.image_failures == 0u64
+        assert app2.image_decodes == 19u64
+        assert app2.image_uploads == 19u64
+        assert !app2.images_pending()
+        assert app2.image_ids.len() == 19u64
 
-        let chat_id = image_by_path(app, "wf-test/chat.png".clone())
-        let msg_id = image_by_path(app, "wf-test/msg.png".clone())
-        let sender_id = image_by_path(app, "wf-test/sender.png".clone())
-        let reaction_id = image_by_path(app, "wf-test/reaction.png".clone())
-        let sticker_id = image_by_path(app, "wf-test/sticker.png".clone())
-        let gif_id = image_by_path(app, "wf-test/gif.png".clone())
-        let wall_id = image_by_path(app, "wf-test/wall.png".clone())
-        let status_id = image_by_path(app, "wf-test/status.png".clone())
-        let status_avatar_id = image_by_path(app, "wf-test/status-avatar.png".clone())
-        let post_id = image_by_path(app, "wf-test/post.png".clone())
-        let rd_id = image_by_path(app, "wf-test/reaction-details.png".clone())
+        let chat_id = image_by_path(app2, "wf-test/chat.png".clone())
+        let msg_id = image_by_path(app2, "wf-test/msg.png".clone())
+        let sender_id = image_by_path(app2, "wf-test/sender.png".clone())
+        let reaction_id = image_by_path(app2, "wf-test/reaction.png".clone())
+        let sticker_id = image_by_path(app2, "wf-test/sticker.png".clone())
+        let gif_id = image_by_path(app2, "wf-test/gif.png".clone())
+        let wall_id = image_by_path(app2, "wf-test/wall.png".clone())
+        let status_id = image_by_path(app2, "wf-test/status.png".clone())
+        let status_avatar_id = image_by_path(app2, "wf-test/status-avatar.png".clone())
+        let post_id = image_by_path(app2, "wf-test/post.png".clone())
+        let rd_id = image_by_path(app2, "wf-test/reaction-details.png".clone())
 
-        assert app.conversation.header_avatar == chat_id
-        assert app.conversation.wallpaper_image == wall_id
-        assert_image_eq(app.conversation.message_images.clone(), "m-src".clone(), msg_id)
-        assert_image_eq(app.conversation.album_images.clone(), "wf-test/msg.png".clone(), msg_id)
-        assert_image_eq(app.conversation.sticker_images.clone(), "stk-1".clone(), sticker_id)
-        assert_image_eq(app.conversation.gif_images.clone(), "gif-1".clone(), gif_id)
+        assert app2.conversation.header_avatar == chat_id
+        assert app2.conversation.wallpaper_image == wall_id
+        assert_image_eq(app2.conversation.message_images.clone(), "m-src".clone(), msg_id)
+        assert_image_eq(app2.conversation.album_images.clone(), "wf-test/msg.png".clone(), msg_id)
+        assert_image_eq(app2.conversation.sticker_images.clone(), "stk-1".clone(), sticker_id)
+        assert_image_eq(app2.conversation.gif_images.clone(), "gif-1".clone(), gif_id)
 
-        let avatars = app.avatar_images()
+        let avatars = app2.avatar_images()
         assert_image_eq(avatars.clone(), "c-src".clone(), chat_id)
         assert_image_eq(avatars.clone(), "u1".clone(), sender_id)
         assert_image_eq(avatars.clone(), "+54".clone(), sender_id)
@@ -3043,18 +2851,68 @@ test "shell: image pipeline covers stickers, gifs, wallpaper, statuses, channels
         assert_image_eq(avatars.clone(), "555".clone(), status_avatar_id)
         assert_image_eq(avatars.clone(), "rd1".clone(), rd_id)
 
-        let images = app.screen_images()
+        let images = app2.screen_images()
         assert_image_eq(images.clone(), "m-src".clone(), msg_id)
         assert_image_eq(images.clone(), "st-msg".clone(), status_id)
         assert_image_eq(images.clone(), "post-1".clone(), post_id)
-        assert_image_eq(images.clone(), "wf-test/viewer.png".clone(), image_by_path(app, "wf-test/viewer.png".clone()))
-        assert_image_eq(images.clone(), "wf-test/gallery.png".clone(), image_by_path(app, "wf-test/gallery.png".clone()))
+        assert_image_eq(images.clone(), "wf-test/viewer.png".clone(), image_by_path(app2, "wf-test/viewer.png".clone()))
+        assert_image_eq(images.clone(), "wf-test/gallery.png".clone(), image_by_path(app2, "wf-test/gallery.png".clone()))
 
         // La shell completa dibuja con los mapas nuevos sin romper.
         let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v)
+        wf.app.shell.draw(app2, mut v)
         assert v.node_count() > 20u64
-        app.close()
+        app2.close()
+
+        // 3) SVG y archivos faltantes no giran pending.
+        let app3 = make_app()
+        app3.store.upsert_chat(wf.protocol.Chat {
+            id: "c-bad".clone()
+            title: "Rota".clone()
+            avatar_path: "wf-test/vector.svg".clone()
+        })
+        app3.store.select_chat("c-bad".clone())
+        app3.store.upsert_message(wf.protocol.Message {
+            id: "m-missing".clone()
+            chat_id: "c-bad".clone()
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                mime_type: "image/png".clone()
+                local_path: "wf-test/missing.png".clone()
+                thumbnail_path: "wf-test/missing.png".clone()
+                width: 2u32
+                height: 2u32
+            }))
+        })
+        app3.sync_derived()
+        app3.pump_images(mut sh, 0u64)
+        assert app3.image_ids.is_empty()
+        assert app3.image_decodes == 0u64
+        assert app3.image_failures == 1u64
+        assert !app3.images_pending()
+        // Dentro de la ventana de reintento no se vuelve a pedir.
+        app3.pump_images(mut sh, 200u64)
+        assert app3.image_failures == 1u64
+        assert !app3.images_pending()
+        // Cumplido FAILED_RETRY_MS, se reintenta una vez.
+        app3.pump_images(mut sh, 1000u64)
+        assert app3.image_failures == 2u64
+        assert app3.image_ids.is_empty() && !app3.images_pending()
+        app3.close()
+    }
+}
+
+priv fn assert_image_eq(images: Map<str, ui.ImageId>, key: str, expected: ui.ImageId) {
+    let .Some(value) = images.lookup_str(key.clone()) else { assert false; return }
+    assert value == expected
+}
+
+priv fn image_by_path(app: wf.app.shell.App, path: str) -> ui.ImageId {
+    match app.image_of(path.clone()) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            ui.ImageId.none()
+        },
     }
 }
 
@@ -3338,14 +3196,10 @@ test "shell: link preview thumbnails materialize and enter the image list" {
         let exists = try { std.sys.Fs.exists(path.clone())? } catch { _ => false }
         assert exists
         let read: Option<Vec<u8>> = try { Option<Vec<u8>>.Some(std.sys.Fs.read(path.clone())?) } catch { _ => Option<Vec<u8>>.None }
-        match read {
-            .Some(bytes) => {
+        let .Some(bytes) = read else { assert false; return }
                 assert bytes.len() == 3u64
                 assert bytes[0u64] == 1u8
                 assert bytes[2u64] == 3u8
-            },
-            .None => assert false,
-        }
         let ids = app.message_image_ids([msg])
         assert ids.lookup_str("lp1#link").is_none()
         app.close()
@@ -3373,6 +3227,63 @@ test "w3-f1: toast info/error push, timestamps and dismiss" {
     }
 }
 
+
+test "shell: archive list routes wheel and bar to the persistent sidebar scroll" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        for i in 0..40u64 {
+            app.store.upsert_chat(wf.protocol.Chat {
+                id: "arch-${i}@s.whatsapp.net"
+                title: "Archivado ${i}"
+                kind: .Direct
+                archived: true
+            })
+        }
+        app.sync_derived()
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.Open { screen: wf.app.screens.ScreenKind.Archive } })
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Archive)
+        app.sidebar.chat_list_view_h = 120.0
+        app.sidebar.chat_list_scroll = 0.0
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListWheel { dy: 84.0 }
+        } })
+        assert app.sidebar.chat_list_scroll > 0.0
+        let after_wheel = app.sidebar.chat_list_scroll
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarDown { y: 10.0 }
+        } })
+        assert app.sidebar.chat_list_bar_drag
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarMove { y: 90.0 }
+        } })
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.ArchiveSidebar {
+            msg: wf.app.sidebar.SidebarMsg.ChatListBarUp
+        } })
+        assert !app.sidebar.chat_list_bar_drag
+        assert app.sidebar.chat_list_scroll != after_wheel
+        app.close()
+    }
+}
+
+test "shell: sidebar settings button toggles the settings overlay over the chat layout" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        assert app.sidebar.view == wf.app.navrail.SidebarView.Chats
+        app.apply(wf.app.shell.Msg.Sidebar { msg: wf.app.sidebar.SidebarMsg.ToggleSettingsView })
+        assert app.nav == .Settings
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Settings)
+        assert app.sidebar.view == wf.app.navrail.SidebarView.Settings
+        // El layout de fondo sigue dibujandose: la capa de ajustes no
+        // reemplaza la conversacion.
+        let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
+        wf.app.shell.draw(app, mut v)
+        assert v.node_count() > 40u64
+        app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.Back })
+        assert app.nav == .Chats
+        assert app.sidebar.view != wf.app.navrail.SidebarView.Settings
+        app.close()
+    }
+}
 
 test "shell: image paths only collect the route the UI draws (not full photos)" {
     provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {

@@ -5,18 +5,6 @@ namespace wf.app.viewers_tests
 // reacciones, menu, info, visualizacion unica, confirmar borrado y escape) y
 // smoke render de cada capa en un ui.View.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    std.f32.abs(a - b) < 0.001
-}
-
-priv fn pal_dark() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-dark")
-}
-
-priv fn pal_light() -> wf.app.theme.Palette {
-    wf.app.theme.palette_for_id("whatsapp-light")
-}
-
 priv fn make_viewer(count: u64) -> wf.app.viewers.ImageViewer {
     let gallery: Vec<wf.app.viewers.ViewerItem> = []
     for i in 0..count {
@@ -257,76 +245,76 @@ test "viewers: labels, quick reactions, date format and status names" {
 // ---------------------------------------------------------------------------
 
 test "viewers: avatar side, zoom clamp and picture layout" {
-    assert approx(wf.app.viewers.avatar_viewer_side(1000.0, 600.0), 432.0)
-    assert approx(wf.app.viewers.avatar_viewer_side(400.0, 900.0), 288.0)
-    assert approx(wf.app.viewers.avatar_viewer_side(100.0, 100.0), 72.0)
-    assert approx(wf.app.viewers.avatar_viewer_side(0.0, 500.0), 0.0)
+    assert wf.app.test_support.approx(wf.app.viewers.avatar_viewer_side(1000.0, 600.0), 432.0)
+    assert wf.app.test_support.approx(wf.app.viewers.avatar_viewer_side(400.0, 900.0), 288.0)
+    assert wf.app.test_support.approx(wf.app.viewers.avatar_viewer_side(100.0, 100.0), 72.0)
+    assert wf.app.test_support.approx(wf.app.viewers.avatar_viewer_side(0.0, 500.0), 0.0)
 
-    assert approx(wf.app.viewers.clamp_viewer_zoom(0.1), 0.5)
-    assert approx(wf.app.viewers.clamp_viewer_zoom(10.0), 4.0)
-    assert approx(wf.app.viewers.clamp_viewer_zoom(1.0), 1.0)
-    assert approx(wf.app.viewers.clamp_viewer_zoom(0.5), 0.5)
-    assert approx(wf.app.viewers.clamp_viewer_zoom(4.0), 4.0)
+    assert wf.app.test_support.approx(wf.app.viewers.clamp_viewer_zoom(0.1), 0.5)
+    assert wf.app.test_support.approx(wf.app.viewers.clamp_viewer_zoom(10.0), 4.0)
+    assert wf.app.test_support.approx(wf.app.viewers.clamp_viewer_zoom(1.0), 1.0)
+    assert wf.app.test_support.approx(wf.app.viewers.clamp_viewer_zoom(0.5), 0.5)
+    assert wf.app.test_support.approx(wf.app.viewers.clamp_viewer_zoom(4.0), 4.0)
 
     let solo = wf.app.viewers.viewer_picture_layout(1200.0, 800.0, 1.0, false, "", 1u64)
-    assert approx(solo.header_h, 64.0)
-    assert approx(solo.footer_h, 0.0)
-    assert approx(solo.reactions_h, 0.0)
-    assert approx(solo.caption_h, 0.0)
-    assert approx(solo.available_w, 1040.0)
-    assert approx(solo.available_h, 688.0)
+    assert wf.app.test_support.approx(solo.header_h, 64.0)
+    assert wf.app.test_support.approx(solo.footer_h, 0.0)
+    assert wf.app.test_support.approx(solo.reactions_h, 0.0)
+    assert wf.app.test_support.approx(solo.caption_h, 0.0)
+    assert wf.app.test_support.approx(solo.available_w, 1040.0)
+    assert wf.app.test_support.approx(solo.available_h, 688.0)
     assert !solo.show_footer
     assert !solo.show_reactions
     assert !solo.show_caption
 
     let full = wf.app.viewers.viewer_picture_layout(1200.0, 800.0, 1.0, true, "  hola  ", 3u64)
-    assert approx(full.header_h, 64.0)
-    assert approx(full.footer_h, 112.0)
-    assert approx(full.reactions_h, 48.0)
-    assert approx(full.caption_h, 56.0)
-    assert approx(full.available_w, 1040.0)
-    assert approx(full.available_h, 472.0)
+    assert wf.app.test_support.approx(full.header_h, 64.0)
+    assert wf.app.test_support.approx(full.footer_h, 112.0)
+    assert wf.app.test_support.approx(full.reactions_h, 48.0)
+    assert wf.app.test_support.approx(full.caption_h, 56.0)
+    assert wf.app.test_support.approx(full.available_w, 1040.0)
+    assert wf.app.test_support.approx(full.available_h, 472.0)
     assert full.show_footer
     assert full.show_reactions
     assert full.show_caption
 
     let blank_caption = wf.app.viewers.viewer_picture_layout(1200.0, 800.0, 1.0, false, "   ", 2u64)
     assert !blank_caption.show_caption
-    assert approx(blank_caption.caption_h, 0.0)
-    assert approx(blank_caption.footer_h, 112.0)
+    assert wf.app.test_support.approx(blank_caption.caption_h, 0.0)
+    assert wf.app.test_support.approx(blank_caption.footer_h, 112.0)
 
     let tiny = wf.app.viewers.viewer_picture_layout(200.0, 140.0, 1.0, false, "", 1u64)
-    assert approx(tiny.available_w, 120.0)
-    assert approx(tiny.available_h, 120.0)
+    assert wf.app.test_support.approx(tiny.available_w, 120.0)
+    assert wf.app.test_support.approx(tiny.available_h, 120.0)
 
     let scaled = wf.app.viewers.viewer_picture_layout(1200.0, 800.0, 1.25, false, "", 2u64)
-    assert approx(scaled.header_h, 80.0)
-    assert approx(scaled.footer_h, 140.0)
-    assert approx(scaled.available_w, 1000.0)
-    assert approx(scaled.available_h, 800.0 - 80.0 - 140.0 - 60.0)
+    assert wf.app.test_support.approx(scaled.header_h, 80.0)
+    assert wf.app.test_support.approx(scaled.footer_h, 140.0)
+    assert wf.app.test_support.approx(scaled.available_w, 1000.0)
+    assert wf.app.test_support.approx(scaled.available_h, 800.0 - 80.0 - 140.0 - 60.0)
     let narrow_scaled = wf.app.viewers.viewer_picture_layout(200.0, 300.0, 1.25, false, "", 1u64)
-    assert approx(narrow_scaled.available_w, 120.0)
-    assert approx(narrow_scaled.available_h, 160.0)
+    assert wf.app.test_support.approx(narrow_scaled.available_w, 120.0)
+    assert wf.app.test_support.approx(narrow_scaled.available_h, 160.0)
 
     let fit = wf.app.viewers.viewer_picture_fit(solo.clone(), 100u32, 50u32)
-    assert approx(fit.0, 1040.0)
-    assert approx(fit.1, 520.0)
+    assert wf.app.test_support.approx(fit.0, 1040.0)
+    assert wf.app.test_support.approx(fit.1, 520.0)
     let tall = wf.app.viewers.viewer_picture_fit(solo.clone(), 50u32, 100u32)
-    assert approx(tall.0, 344.0)
-    assert approx(tall.1, 688.0)
+    assert wf.app.test_support.approx(tall.0, 344.0)
+    assert wf.app.test_support.approx(tall.1, 688.0)
     let square = wf.app.viewers.viewer_picture_fit(solo.clone(), 0u32, 0u32)
-    assert approx(square.0, 688.0)
-    assert approx(square.1, 688.0)
+    assert wf.app.test_support.approx(square.0, 688.0)
+    assert wf.app.test_support.approx(square.1, 688.0)
     let square_tiny = wf.app.viewers.viewer_picture_fit(tiny.clone(), 0u32, 10u32)
-    assert approx(square_tiny.0, 120.0)
-    assert approx(square_tiny.1, 120.0)
+    assert wf.app.test_support.approx(square_tiny.0, 120.0)
+    assert wf.app.test_support.approx(square_tiny.1, 120.0)
 
     let zoomed = wf.app.viewers.zoomed_picture_size(400.0, 200.0, 1.25)
-    assert approx(zoomed.0, 500.0)
-    assert approx(zoomed.1, 250.0)
+    assert wf.app.test_support.approx(zoomed.0, 500.0)
+    assert wf.app.test_support.approx(zoomed.1, 250.0)
     let shrunk = wf.app.viewers.zoomed_picture_size(400.0, 200.0, 0.8)
-    assert approx(shrunk.0, 320.0)
-    assert approx(shrunk.1, 160.0)
+    assert wf.app.test_support.approx(shrunk.0, 320.0)
+    assert wf.app.test_support.approx(shrunk.1, 160.0)
 }
 
 test "viewers: image menu dimensions, origin clamping and dialog widths" {
@@ -335,41 +323,41 @@ test "viewers: image menu dimensions, origin clamping and dialog widths" {
     assert wf.app.viewers.image_menu_rows(3u64) == 8u64
     assert wf.app.viewers.image_menu_rows(9u64) == 8u64
 
-    assert approx(wf.app.viewers.image_menu_height(7u64, 1.0), 268.0)
-    assert approx(wf.app.viewers.image_menu_height(8u64, 1.0), 304.0)
-    assert approx(wf.app.viewers.image_menu_height(7u64, 1.25), 335.0)
-    assert approx(wf.app.viewers.image_menu_height(8u64, 1.25), 380.0)
+    assert wf.app.test_support.approx(wf.app.viewers.image_menu_height(7u64, 1.0), 268.0)
+    assert wf.app.test_support.approx(wf.app.viewers.image_menu_height(8u64, 1.0), 304.0)
+    assert wf.app.test_support.approx(wf.app.viewers.image_menu_height(7u64, 1.25), 335.0)
+    assert wf.app.test_support.approx(wf.app.viewers.image_menu_height(8u64, 1.25), 380.0)
 
     let natural = wf.app.viewers.image_menu_origin(100.0, 100.0, 1200.0, 800.0, 7u64, 1.0)
-    assert approx(natural.0, 100.0)
-    assert approx(natural.1, 100.0)
+    assert wf.app.test_support.approx(natural.0, 100.0)
+    assert wf.app.test_support.approx(natural.1, 100.0)
 
     let clamped = wf.app.viewers.image_menu_origin(1150.0, 780.0, 1200.0, 800.0, 8u64, 1.0)
-    assert approx(clamped.0, 944.0)
-    assert approx(clamped.1, 488.0)
+    assert wf.app.test_support.approx(clamped.0, 944.0)
+    assert wf.app.test_support.approx(clamped.1, 488.0)
 
     let negative = wf.app.viewers.image_menu_origin(-50.0, -20.0, 1200.0, 800.0, 8u64, 1.0)
-    assert approx(negative.0, 8.0)
-    assert approx(negative.1, 8.0)
+    assert wf.app.test_support.approx(negative.0, 8.0)
+    assert wf.app.test_support.approx(negative.1, 8.0)
 
     let tiny = wf.app.viewers.image_menu_origin(100.0, 100.0, 200.0, 200.0, 8u64, 1.0)
-    assert approx(tiny.0, 8.0)
-    assert approx(tiny.1, 8.0)
+    assert wf.app.test_support.approx(tiny.0, 8.0)
+    assert wf.app.test_support.approx(tiny.1, 8.0)
 
     let anchor = wf.app.viewers.more_button_menu_anchor(1200.0, 1.0)
-    assert approx(anchor.0, 1184.0)
-    assert approx(anchor.1, 72.0)
+    assert wf.app.test_support.approx(anchor.0, 1184.0)
+    assert wf.app.test_support.approx(anchor.1, 72.0)
     let anchor_left = wf.app.viewers.more_button_menu_anchor(0.0, 1.0)
-    assert approx(anchor_left.0, 0.0)
-    assert approx(anchor_left.1, 72.0)
+    assert wf.app.test_support.approx(anchor_left.0, 0.0)
+    assert wf.app.test_support.approx(anchor_left.1, 72.0)
     let anchor_scaled = wf.app.viewers.more_button_menu_anchor(1200.0, 1.25)
-    assert approx(anchor_scaled.0, 1180.0)
-    assert approx(anchor_scaled.1, 90.0)
+    assert wf.app.test_support.approx(anchor_scaled.0, 1180.0)
+    assert wf.app.test_support.approx(anchor_scaled.1, 90.0)
 
-    assert approx(wf.app.viewers.confirm_delete_status_width(1200.0, 1.0), 380.0)
-    assert approx(wf.app.viewers.confirm_delete_status_width(400.0, 1.0), 368.0)
-    assert approx(wf.app.viewers.confirm_delete_status_width(1500.0, 1.25), 475.0)
-    assert approx(wf.app.viewers.confirm_delete_status_width(400.0, 1.25), 368.0)
+    assert wf.app.test_support.approx(wf.app.viewers.confirm_delete_status_width(1200.0, 1.0), 380.0)
+    assert wf.app.test_support.approx(wf.app.viewers.confirm_delete_status_width(400.0, 1.0), 368.0)
+    assert wf.app.test_support.approx(wf.app.viewers.confirm_delete_status_width(1500.0, 1.25), 475.0)
+    assert wf.app.test_support.approx(wf.app.viewers.confirm_delete_status_width(400.0, 1.25), 368.0)
 }
 
 // ---------------------------------------------------------------------------
@@ -386,17 +374,13 @@ test "viewers: ImageViewer navigation, show resets zoom and zoom clamps" {
     assert viewer.width == 640u32
     assert viewer.height == 480u32
     assert !viewer.sticker
-    assert approx(viewer.zoom, 1.0)
+    assert wf.app.test_support.approx(viewer.zoom, 1.0)
     assert viewer.album_ids.is_empty()
     assert !viewer.has_previous()
     assert viewer.has_next()
-    match viewer.current() {
-        .Some(item) => {
+    let .Some(item) = viewer.current() else { assert false; return }
             assert item.message_id == "m0"
             assert item.sender_name == " Ana "
-        },
-        .None => assert false,
-    }
 
     viewer.zoom = 2.5
     viewer.show(1u64)
@@ -404,7 +388,7 @@ test "viewers: ImageViewer navigation, show resets zoom and zoom clamps" {
     assert viewer.message_id == "m1"
     assert viewer.path == "C:/img/1.jpg"
     assert viewer.caption.is_empty()
-    assert approx(viewer.zoom, 1.0)
+    assert wf.app.test_support.approx(viewer.zoom, 1.0)
     assert viewer.has_previous()
     assert viewer.has_next()
 
@@ -420,29 +404,29 @@ test "viewers: ImageViewer navigation, show resets zoom and zoom clamps" {
     viewer.zoom = 3.0
     viewer.step(true)
     assert viewer.index == 2u64
-    assert approx(viewer.zoom, 3.0)
+    assert wf.app.test_support.approx(viewer.zoom, 3.0)
     viewer.step(false)
     assert viewer.index == 1u64
-    assert approx(viewer.zoom, 1.0)
+    assert wf.app.test_support.approx(viewer.zoom, 1.0)
     viewer.step(false)
     assert viewer.index == 0u64
     viewer.step(false)
     assert viewer.index == 0u64
 
     viewer.zoom_by(1.25)
-    assert approx(viewer.zoom, 1.25)
+    assert wf.app.test_support.approx(viewer.zoom, 1.25)
     viewer.zoom_by(1.25)
-    assert approx(viewer.zoom, 1.5625)
+    assert wf.app.test_support.approx(viewer.zoom, 1.5625)
     viewer.zoom_by(100.0)
-    assert approx(viewer.zoom, 4.0)
+    assert wf.app.test_support.approx(viewer.zoom, 4.0)
     viewer.zoom_by(100.0)
-    assert approx(viewer.zoom, 4.0)
+    assert wf.app.test_support.approx(viewer.zoom, 4.0)
     viewer.zoom_by(0.001)
-    assert approx(viewer.zoom, 0.5)
+    assert wf.app.test_support.approx(viewer.zoom, 0.5)
     viewer.zoom_by(0.001)
-    assert approx(viewer.zoom, 0.5)
+    assert wf.app.test_support.approx(viewer.zoom, 0.5)
     viewer.show(1u64)
-    assert approx(viewer.zoom, 1.0)
+    assert wf.app.test_support.approx(viewer.zoom, 1.0)
 
     let empty = wf.app.viewers.ImageViewer { chat_id: "c2" }
     assert empty.current() is .None
@@ -480,13 +464,9 @@ test "viewers: update avatar, image, zoom, step, reactions and toggles" {
         .None => (),
         _ => assert false,
     }
-    match state.avatar_viewer.clone() {
-        .Some(v) => {
+    let .Some(v) = state.avatar_viewer.clone() else { assert false; return }
             assert v.path == "C:/a.png"
             assert v.name == " Ana "
-        },
-        .None => assert false,
-    }
     let closed_avatar = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.CloseAvatar)
     match closed_avatar {
         .None => (),
@@ -540,28 +520,24 @@ test "viewers: update avatar, image, zoom, step, reactions and toggles" {
     assert !state.viewer_reactions_open
     assert !state.viewer_info_open
     assert state.image_context_menu is .None
-    match state.image_viewer.clone() {
-        .Some(v) => {
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
             assert v.index == 1u64
             assert v.message_id == "m1"
-        },
-        .None => assert false,
-    }
 
     // Zoom con tope 0.5..4.0 y escritura en el estado.
     let z1 = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ZoomIn)
     match z1 {
-        .Zoomed { zoom } => assert approx(zoom, 1.25),
+        .Zoomed { zoom } => assert wf.app.test_support.approx(zoom, 1.25),
         _ => assert false,
     }
     let z2 = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ZoomIn)
     match z2 {
-        .Zoomed { zoom } => assert approx(zoom, 1.5625),
+        .Zoomed { zoom } => assert wf.app.test_support.approx(zoom, 1.5625),
         _ => assert false,
     }
     let z3 = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ZoomOut)
     match z3 {
-        .Zoomed { zoom } => assert approx(zoom, 1.25),
+        .Zoomed { zoom } => assert wf.app.test_support.approx(zoom, 1.25),
         _ => assert false,
     }
     let i = 0u64
@@ -569,19 +545,15 @@ test "viewers: update avatar, image, zoom, step, reactions and toggles" {
         wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ZoomIn)
         i += 1u64
     }
-    match state.image_viewer.clone() {
-        .Some(v) => assert approx(v.zoom, 4.0),
-        .None => assert false,
-    }
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
+    assert wf.app.test_support.approx(v.zoom, 4.0)
     let j = 0u64
     while j < 30u64 {
         wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ZoomOut)
         j += 1u64
     }
-    match state.image_viewer.clone() {
-        .Some(v) => assert approx(v.zoom, 0.5),
-        .None => assert false,
-    }
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
+    assert wf.app.test_support.approx(v.zoom, 0.5)
 
     // Paso y seleccion de miniatura.
     let shown = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.Show { index: 2u64 })
@@ -589,14 +561,10 @@ test "viewers: update avatar, image, zoom, step, reactions and toggles" {
         .ImageShown { index } => assert index == 2u64,
         _ => assert false,
     }
-    match state.image_viewer.clone() {
-        .Some(v) => {
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
             assert v.index == 2u64
-            assert approx(v.zoom, 1.0)
+            assert wf.app.test_support.approx(v.zoom, 1.0)
             assert v.message_id == "m2"
-        },
-        .None => assert false,
-    }
     let shown_bad = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.Show { index: 99u64 })
     match shown_bad {
         .None => (),
@@ -607,28 +575,22 @@ test "viewers: update avatar, image, zoom, step, reactions and toggles" {
         .ImageStepped { forward } => assert !forward,
         _ => assert false,
     }
-    match state.image_viewer.clone() {
-        .Some(v) => assert v.index == 1u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
+    assert v.index == 1u64
     let step_fwd = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.Step { forward: true })
     match step_fwd {
         .ImageStepped { forward } => assert forward,
         _ => assert false,
     }
-    match state.image_viewer.clone() {
-        .Some(v) => assert v.index == 2u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
+    assert v.index == 2u64
     let step_end = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.Step { forward: true })
     match step_end {
         .None => (),
         _ => assert false,
     }
-    match state.image_viewer.clone() {
-        .Some(v) => assert v.index == 2u64,
-        .None => assert false,
-    }
+    let .Some(v) = state.image_viewer.clone() else { assert false; return }
+    assert v.index == 2u64
 
     // Reacciones rapidas: abren/cierran y emiten con la foto actual.
     let rx_open = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.ToggleReactions)
@@ -729,13 +691,9 @@ test "viewers: image menu state, menu actions and info card" {
         .None => (),
         _ => assert false,
     }
-    match state.image_context_menu.clone() {
-        .Some(menu) => {
-            assert approx(menu.x, 120.0)
-            assert approx(menu.y, 80.0)
-        },
-        .None => assert false,
-    }
+    let .Some(menu) = state.image_context_menu.clone() else { assert false; return }
+            assert wf.app.test_support.approx(menu.x, 120.0)
+            assert wf.app.test_support.approx(menu.y, 80.0)
 
     // Mostrar info cierra el menu y abre la tarjeta.
     wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.MenuShowInfo)
@@ -895,10 +853,8 @@ test "viewers: view once, confirm delete status and escape priority" {
         .None => (),
         _ => assert false,
     }
-    match state.confirm_delete_status.clone() {
-        .Some(id) => assert id == "s1",
-        .None => assert false,
-    }
+    let .Some(id) = state.confirm_delete_status.clone() else { assert false; return }
+    assert id == "s1"
     let cancel = wf.app.viewers.update(mut state, wf.app.viewers.ViewerMsg.CancelDeleteStatus)
     match cancel {
         .None => (),
@@ -1005,8 +961,8 @@ test "viewers: view once, confirm delete status and escape priority" {
 
 test "viewers: render avatar viewer, info card, view once and confirm delete" {
     let cat = wf.i18n.Catalog.fallback()
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
 
     // Avatar con nombre y sin foto resuelta: fondo, placeholder y nombre.
     let v = ui.View.new<wf.app.viewers.ViewerMsg>(512u64, 1000.0, 700.0)
@@ -1065,8 +1021,8 @@ test "viewers: render avatar viewer, info card, view once and confirm delete" {
 
 test "viewers: render image viewer layers in ui views" {
     let cat = wf.i18n.Catalog.fallback()
-    let dark = pal_dark()
-    let light = pal_light()
+    let dark = wf.app.test_support.pal_dark()
+    let light = wf.app.test_support.pal_light()
     let images: Map<str, ui.ImageId> = Map.new()
 
     // Foto 1 de 2, abierta al frente: encabezado, acciones, cuerpo con

@@ -3,14 +3,6 @@ namespace wf.app.app_impl_tests
 // Tests de wf.app.app_impl: constantes, cola inercial, visor, borradores,
 // busqueda, notificaciones, nombres de archivo, acciones y render raiz.
 
-priv fn approx(a: f32, b: f32) -> bool {
-    let diff = a - b
-    if diff < 0.0 {
-        diff = -diff
-    }
-    diff < 0.0001
-}
-
 priv fn draft(text: str) -> wf.app.app_impl.ChatDraft {
     let d = wf.app.app_impl.ChatDraft.default()
     d.text = text.clone()
@@ -122,8 +114,8 @@ test "app_impl: smooth scroll accumulates, clamps, decays and stops" {
     // advance: generacion equivocada no produce nada.
     assert wf.app.app_impl.SmoothScrollState.advance(mut s, 99u64, 0.016) is .None
     let distance = wf.app.app_impl.SmoothScrollState.advance(mut s, 1u64, 0.016) ?? 0.0
-    assert approx(distance, 900.0 * 0.016)
-    assert approx(s.velocity_y, 900.0 * std.f32.exp(-10.0 * 0.016))
+    assert wf.app.test_support.approx_tight(distance, 900.0 * 0.016)
+    assert wf.app.test_support.approx_tight(s.velocity_y, 900.0 * std.f32.exp(-10.0 * 0.016))
     // finish detiene y sube la generacion; el siguiente advance es None.
     wf.app.app_impl.SmoothScrollState.finish(mut s)
     assert !s.running
@@ -167,10 +159,8 @@ test "app_impl: focus zones, viewer and selections behave like the oracle" {
     }
     assert wf.app.app_impl.ImageViewer.has_previous(viewer) == false
     assert wf.app.app_impl.ImageViewer.has_next(viewer)
-    match wf.app.app_impl.ImageViewer.current(viewer) {
-        .Some(cur) => assert cur.message_id == "a",
-        .None => assert false,
-    }
+    let .Some(cur) = wf.app.app_impl.ImageViewer.current(viewer) else { assert false; return }
+    assert cur.message_id == "a"
     wf.app.app_impl.ImageViewer.show(mut viewer, 1u64)
     assert viewer.index == 1u64
     assert viewer.message_id == "b"
@@ -210,21 +200,19 @@ test "app_impl: focus zones, viewer and selections behave like the oracle" {
 
 test "app_impl: recording elapsed subtracts pauses and note_target drops discarded" {
     let rec = wf.app.app_impl.RecordingState.new("c1".clone(), 1000u64)
-    assert approx(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 2.0)
+    assert wf.app.test_support.approx_tight(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 2.0)
     rec.paused_total_ms = 200u64
-    assert approx(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 1.8)
+    assert wf.app.test_support.approx_tight(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 1.8)
     rec.paused_at_ms = Option<u64>.Some(2500u64)
-    assert approx(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 1.3)
+    assert wf.app.test_support.approx_tight(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 3000u64), 1.3)
     // Saturating: un reloj anterior al inicio da 0.
-    assert approx(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 500u64), 0.0)
+    assert wf.app.test_support.approx_tight(wf.app.app_impl.RecordingState.elapsed_seconds(rec, 500u64), 0.0)
     rec.paused_at_ms = Option<u64>.None
     rec.discarded = true
     assert wf.app.app_impl.note_target(Option<wf.app.app_impl.RecordingState>.Some(rec)) is .None
     let live = wf.app.app_impl.RecordingState.new("c2".clone(), 0u64)
-    match wf.app.app_impl.note_target(Option<wf.app.app_impl.RecordingState>.Some(live)) {
-        .Some(id) => assert id == "c2",
-        .None => assert false,
-    }
+    let .Some(id) = wf.app.app_impl.note_target(Option<wf.app.app_impl.RecordingState>.Some(live)) else { assert false; return }
+    assert id == "c2"
     assert wf.app.app_impl.note_target(Option<wf.app.app_impl.RecordingState>.None) is .None
 }
 
@@ -269,10 +257,8 @@ test "app_impl: chat drafts, switcher, search rows and targets" {
     two.push("c".clone())
     let sw = wf.app.app_impl.ChatSwitcher.new(two.clone(), false, true) ?? wf.app.app_impl.ChatSwitcher { chat_ids: two.clone(), highlighted: 0u64 }
     assert sw.highlighted == 1u64
-    match wf.app.app_impl.ChatSwitcher.selected_chat_id(sw.clone()) {
-        .Some(id) => assert id == "b",
-        .None => assert false,
-    }
+    let .Some(id) = wf.app.app_impl.ChatSwitcher.selected_chat_id(sw.clone()) else { assert false; return }
+    assert id == "b"
     let rev = wf.app.app_impl.ChatSwitcher.new(two.clone(), true, false) ?? sw.clone()
     assert rev.highlighted == 2u64
     match wf.app.app_impl.ChatSwitcher.new(two.clone(), false, false) {
@@ -378,18 +364,12 @@ test "app_impl: chat drafts, switcher, search rows and targets" {
 }
 
 test "app_impl: phone, participant jid, recent history and draft remap" {
-    match wf.app.app_impl.phone_of_chat("5491122334455@s.whatsapp.net") {
-        .Some(phone) => assert phone == "5491122334455",
-        .None => assert false,
-    }
-    match wf.app.app_impl.phone_of_chat("5491122334455:12@s.whatsapp.net") {
-        .Some(phone) => assert phone == "5491122334455",
-        .None => assert false,
-    }
-    match wf.app.app_impl.phone_of_chat("15550001111@c.us") {
-        .Some(phone) => assert phone == "15550001111",
-        .None => assert false,
-    }
+    let .Some(phone) = wf.app.app_impl.phone_of_chat("5491122334455@s.whatsapp.net") else { assert false; return }
+    assert phone == "5491122334455"
+    let .Some(phone) = wf.app.app_impl.phone_of_chat("5491122334455:12@s.whatsapp.net") else { assert false; return }
+    assert phone == "5491122334455"
+    let .Some(phone) = wf.app.app_impl.phone_of_chat("15550001111@c.us") else { assert false; return }
+    assert phone == "15550001111"
     assert wf.app.app_impl.phone_of_chat("1234@g.us") is .None
     assert wf.app.app_impl.phone_of_chat("sinarroba") is .None
     assert wf.app.app_impl.phone_of_chat("@s.whatsapp.net") is .None
@@ -427,31 +407,23 @@ test "app_impl: phone, participant jid, recent history and draft remap" {
     let other = draft("otro".clone())
     drafts.insert("other".clone(), other)
     let selected = wf.app.app_impl.remap_chat_draft(drafts.clone(), "old", "new", true)
-    match selected.lookup("new") {
-        .Some(d) => assert d.text == "viejo",
-        .None => assert false,
-    }
+    let .Some(d) = selected.lookup("new") else { assert false; return }
+    assert d.text == "viejo"
     assert selected.lookup("old") is .None
-    match selected.lookup("other") {
-        .Some(d) => assert d.text == "otro",
-        .None => assert false,
-    }
+    let .Some(d) = selected.lookup("other") else { assert false; return }
+    assert d.text == "otro"
     let existing: Map<str, wf.app.app_impl.ChatDraft> = Map.new()
     existing.insert("old".clone(), draft("viejo".clone()))
     existing.insert("new".clone(), draft("existente".clone()))
     let kept_new = wf.app.app_impl.remap_chat_draft(existing, "old", "new", false)
-    match kept_new.lookup("new") {
-        .Some(d) => assert d.text == "existente",
-        .None => assert false,
-    }
+    let .Some(d) = kept_new.lookup("new") else { assert false; return }
+    assert d.text == "existente"
     assert kept_new.lookup("old") is .None
     let only_old: Map<str, wf.app.app_impl.ChatDraft> = Map.new()
     only_old.insert("old".clone(), draft("viejo".clone()))
     let moved = wf.app.app_impl.remap_chat_draft(only_old, "old", "new", false)
-    match moved.lookup("new") {
-        .Some(d) => assert d.text == "viejo",
-        .None => assert false,
-    }
+    let .Some(d) = moved.lookup("new") else { assert false; return }
+    assert d.text == "viejo"
     // Un id que no esta no cambia nada.
     let untouched = wf.app.app_impl.remap_chat_draft(drafts.clone(), "missing", "x", true)
     assert untouched.lookup("old") is .Some(_)
@@ -727,10 +699,8 @@ test "app_impl: failed requests, attachment requests and scale wrapper" {
     assert unchanged.error is .None
     let failed = wf.app.app_impl.report_failed_request(wf.app.app_impl.FatalState.new(), true, cat)
     assert failed.fatal
-    match failed.error {
-        .Some(message) => assert message == "Whatfast lost the connection with its backend. Restart Whatfast.",
-        .None => assert false,
-    }
+    let .Some(message) = failed.error else { assert false; return }
+    assert message == "Whatfast lost the connection with its backend. Restart Whatfast."
 
     let req = Option<(str, str)>.Some(("c1".clone(), "m1".clone()))
     assert wf.app.app_impl.forget_attachment_request(req.clone(), ("c1".clone(), "m2".clone())) is .Some(_)
@@ -738,8 +708,8 @@ test "app_impl: failed requests, attachment requests and scale wrapper" {
     assert wf.app.app_impl.forget_attachment_request(Option<(str, str)>.None, ("c1".clone(), "m1".clone())) is .None
 
     let scale = wf.app.app_impl.apply_theme_scale(1.25)
-    assert approx(scale.scale, 1.3)
-    assert approx(scale.rem, 16.0 * 1.3)
+    assert wf.app.test_support.approx_tight(scale.scale, 1.3)
+    assert wf.app.test_support.approx_tight(scale.rem, 16.0 * 1.3)
     let fallback = wf.app.app_impl.apply_theme_scale(9.0)
     assert fallback.scale == 1.5
 }
@@ -838,15 +808,15 @@ test "app_impl: actions update WhatfastState and emit the expected effects" {
 
         // Zoom.
         let zin = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.ZoomInAction, cat)
-        assert approx(state.ui_scale, 1.1)
+        assert wf.app.test_support.approx_tight(state.ui_scale, 1.1)
         match zin[0u64] {
-            .ApplyThemeScale { scale } => assert approx(scale, 1.1),
+            .ApplyThemeScale { scale } => assert wf.app.test_support.approx_tight(scale, 1.1),
             _ => assert false,
         }
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.ZoomInAction, cat)
-        assert approx(state.ui_scale, 1.2)
+        assert wf.app.test_support.approx_tight(state.ui_scale, 1.2)
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.ZoomOutAction, cat)
-        assert approx(state.ui_scale, 1.1)
+        assert wf.app.test_support.approx_tight(state.ui_scale, 1.1)
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.ZoomResetAction, cat)
         assert state.ui_scale == 1.0
         // No baja de 1.0 ni sube de 1.5.
@@ -888,10 +858,8 @@ test "app_impl: actions update WhatfastState and emit the expected effects" {
         // OpenQuickAsk usa el chat seleccionado.
         state.store.selected_chat_id = Option<str>.Some("c1".clone())
         let qa = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.OpenQuickAsk, cat)
-        match state.quick_ask.chat_id {
-            .Some(id) => assert id == "c1",
-            .None => assert false,
-        }
+        let .Some(id) = state.quick_ask.chat_id else { assert false; return }
+        assert id == "c1"
         match qa[0u64] {
             .OpenQuickAsk { chat_id } => assert chat_id == "c1",
             _ => assert false,
@@ -948,30 +916,24 @@ test "app_impl: chat cycling actions walk the recent list and the store" {
         state.recent_chat_ids.push("c".clone())
         // Sin chat seleccionado arranca por el primero.
         let e1 = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.CycleRecentChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "a",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "a"
         match e1[0u64] {
             .SelectChat { chat_id } => assert chat_id == "a",
             _ => assert false,
         }
         // Con el primero seleccionado, el siguiente es el segundo.
         let e2 = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.CycleRecentChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "b",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "b"
         match e2[0u64] {
             .SelectChat { chat_id } => assert chat_id == "b",
             _ => assert false,
         }
         // En reversa va al ultimo.
         let e3 = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.CycleRecentChatReverse, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "c",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "c"
         match e3[0u64] {
             .SelectChat { chat_id } => assert chat_id == "c",
             _ => assert false,
@@ -983,43 +945,31 @@ test "app_impl: chat cycling actions walk the recent list and the store" {
         state.store.chats.push(wf.protocol.Chat { id: "z".clone(), title: "Z".clone() })
         state.store.selected_chat_id = Option<str>.Some("x".clone())
         let n1 = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectNextChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "y",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "y"
         match n1[0u64] {
             .SelectChat { chat_id } => assert chat_id == "y",
             _ => assert false,
         }
         let n2 = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectNextChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "z",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "z"
         let _ = n2
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectNextChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "x",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "x"
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectPreviousChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "z",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "z"
         // Sin seleccion, Previous va al ultimo y Next al primero.
         state.store.selected_chat_id = Option<str>.None
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectPreviousChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "z",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "z"
         state.store.selected_chat_id = Option<str>.None
         let _ = wf.app.app_impl.update(mut state, wf.app.app_impl.Action.SelectNextChat, cat)
-        match state.store.selected_chat_id {
-            .Some(id) => assert id == "x",
-            .None => assert false,
-        }
+        let .Some(id) = state.store.selected_chat_id else { assert false; return }
+        assert id == "x"
         wf.app.app_impl.WhatfastState.close(move state)
     }
 }
@@ -1040,16 +990,12 @@ test "app_impl: reaction details pick the matching emoji" {
         id: "m7".clone()
         reactions: reactions
     }
-    match wf.app.app_impl.ReactionDetails.new("c1".clone(), message.clone(), "👍".clone()) {
-        .Some(details) => {
+    let .Some(details) = wf.app.app_impl.ReactionDetails.new("c1".clone(), message.clone(), "👍".clone()) else { assert false; return }
             assert details.chat_id == "c1"
             assert details.message_id == "m7"
             assert details.emoji == "👍"
             assert details.reactions.len() == 1u64
             assert details.reactions[0u64].sender_name == "Ana"
-        },
-        .None => assert false,
-    }
     assert wf.app.app_impl.ReactionDetails.new("c1".clone(), message, "🔥".clone()) is .None
 }
 

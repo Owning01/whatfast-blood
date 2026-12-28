@@ -131,16 +131,12 @@ test "Builtin ids, ALL table and lookups match the oracle" {
     assert wf.app.sounds.Builtin.from_id("trash") is .None
     assert wf.app.sounds.Builtin.from_id("") is .None
     assert wf.app.sounds.Builtin.from_id("POP") is .None
-    match wf.app.sounds.Builtin.from_id("bell") {
-        .Some(value) => assert value == wf.app.sounds.Builtin.Bell,
-        .None => assert false,
-    }
+    let .Some(value) = wf.app.sounds.Builtin.from_id("bell") else { assert false; return }
+    assert value == wf.app.sounds.Builtin.Bell
     for sound in all {
         let id = wf.app.sounds.Builtin.id(sound)
-        match wf.app.sounds.Builtin.from_id(id) {
-            .Some(back) => assert back == sound,
-            .None => assert false,
-        }
+        let .Some(back) = wf.app.sounds.Builtin.from_id(id) else { assert false; return }
+        assert back == sound
     }
 }
 
@@ -199,35 +195,21 @@ test "Choice parses, encodes and falls back per the profile rules" {
 }
 
 test "Choice file_name takes the last component and falls back to the full path" {
-    match file_name_of("C:\\Music\\ding.wav") {
-        .Some(name) => assert name == "ding.wav",
-        .None => assert false,
-    }
-    match file_name_of("a/b/ding.wav") {
-        .Some(name) => assert name == "ding.wav",
-        .None => assert false,
-    }
-    match file_name_of("/a/b/") {
-        .Some(name) => assert name == "b",
-        .None => assert false,
-    }
-    match file_name_of("ding.wav") {
-        .Some(name) => assert name == "ding.wav",
-        .None => assert false,
-    }
-    match file_name_of("C:/a/.") {
-        .Some(name) => assert name == "a",
-        .None => assert false,
-    }
+    let .Some(name) = file_name_of("C:\\Music\\ding.wav") else { assert false; return }
+    assert name == "ding.wav"
+    let .Some(name) = file_name_of("a/b/ding.wav") else { assert false; return }
+    assert name == "ding.wav"
+    let .Some(name) = file_name_of("/a/b/") else { assert false; return }
+    assert name == "b"
+    let .Some(name) = file_name_of("ding.wav") else { assert false; return }
+    assert name == "ding.wav"
+    let .Some(name) = file_name_of("C:/a/.") else { assert false; return }
+    assert name == "a"
     // Paths without a normal final component fall back to the full path.
-    match file_name_of("a/..") {
-        .Some(name) => assert name == "a/..",
-        .None => assert false,
-    }
-    match file_name_of("C:") {
-        .Some(name) => assert name == "C:",
-        .None => assert false,
-    }
+    let .Some(name) = file_name_of("a/..") else { assert false; return }
+    assert name == "a/.."
+    let .Some(name) = file_name_of("C:") else { assert false; return }
+    assert name == "C:"
     assert wf.app.sounds.Choice.file_name(wf.app.sounds.Choice.None) is .None
     assert wf.app.sounds.Choice.file_name(wf.app.sounds.Choice.Builtin(wf.app.sounds.Builtin.Pop)) is .None
 }
@@ -313,24 +295,16 @@ test "Builtin samples synthesize lengths, silence gaps and bounded amplitudes" {
 test "builtin_wav builds a 48 kHz mono 16-bit RIFF read by wf.media" {
     let wav = wf.app.sounds.builtin_wav(wf.app.sounds.Builtin.Pop)
     assert wav.len() == 44u64 + 3600u64 * 2u64
-    match wf.media.audio.parse_wav_info(wav.view_of()) {
-        .Some(info) => {
+    let .Some(info) = wf.media.audio.parse_wav_info(wav.view_of()) else { assert false; return }
             assert info.sample_rate == 48000
             assert info.channels == 1
             assert info.bits_per_sample == 16
             assert info.data_bytes == 7200
             assert info.duration_ms == 75
-        }
-        .None => assert false,
-    }
     let bell = wf.app.sounds.builtin_wav(wf.app.sounds.Builtin.Bell)
-    match wf.media.audio.parse_wav_info(bell.view_of()) {
-        .Some(info) => {
+    let .Some(info) = wf.media.audio.parse_wav_info(bell.view_of()) else { assert false; return }
             assert info.sample_rate == wf.app.sounds.RATE
             assert info.duration_ms == 400
-        }
-        .None => assert false,
-    }
     let path = wf.app.sounds.builtin_wav_path(wf.app.sounds.Builtin.Pop, "C:/cache")
     assert path.ends_with("builtin-pop.wav")
 

@@ -21,14 +21,10 @@ test "visual_demo: seed syncs preview and autoreply and screens seed curated cha
         let messages = app.store.messages_for("chat-0".clone())
         assert messages.len() == 4u64
         let last = messages[messages.len() - 1u64].clone()
-        match app.store.chat_by_id("chat-0".clone()) {
-            .Some(chat) => {
+        let .Some(chat) = app.store.chat_by_id("chat-0".clone()) else { assert false; return }
                 assert chat.last_message_from_me
                 assert chat.last_message_timestamp_ms == last.timestamp_ms
                 assert !chat.last_message_preview.is_empty()
-            },
-            .None => assert false,
-        }
         assert app.screens.settings.autoreply.state.config.enabled
         let label = wf.app.autoreply_panel.status(app.screens.settings.autoreply.state.clone(), app.catalog.clone())
         assert label.contains("2")
@@ -83,13 +79,9 @@ test "w3-f2: chat-info keeps the curated roster and renders the resolved mention
         assert names.contains("Bruno Salazar")
         assert names.contains("Elena")
         assert names.contains("Lucía")
-        match app.store.group_info_by_chat.lookup_str("chat-0".clone()) {
-            .Some(info) => {
+        let .Some(info) = app.store.group_info_by_chat.lookup_str("chat-0".clone()) else { assert false; return }
                 assert info.participant_count == 3u32
                 assert info.participants.len() == 3u64
-            },
-            .None => assert false,
-        }
 
         let chat = match app.store.chat_by_id("chat-0".clone()) {
             .Some(c) => c,

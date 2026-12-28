@@ -103,6 +103,8 @@ pub struct ChatInfoState {
     /// Imagenes ya cargadas de las miniaturas de media (ruta -> ImageId),
     /// refrescadas por el shell desde image_ids.
     pub media_images: Map<str, ui.ImageId> = Map.new()
+    /// Boton de la foto grande que esta apretado: (clave, instante ns).
+    pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
 }
 
 /// Un panel abierto o cerrado: el equivalente de `self.chat_info: Option<_>`.
@@ -167,6 +169,10 @@ pub enum ChatInfoMsg {
     ClearChat { chat_id: str }
     /// Clic en "Delete chat".
     DeleteChat { chat_id: str }
+    /// Pulsacion sobre la foto grande de la ficha (oraculo avatar_gesture).
+    AvatarPressed { key: str, at_ns: u64 }
+    AvatarClicked { key: str, at_ns: u64, path: str, name: str, chat_id: str }
+    AvatarPressCancelled
 }
 
 /// Las acciones que el shell tiene que ejecutar despues de update.
@@ -181,6 +187,10 @@ pub enum ChatInfoAction {
     ToggleFavorite { chat_id: str }
     ClearChat { chat_id: str }
     DeleteChat { chat_id: str }
+    /// Toque corto en la foto grande: abre el estado del chat.
+    OpenStatus { chat_id: str }
+    /// Toque largo en la foto grande: la amplia a pantalla completa.
+    OpenAvatarViewer { path: str, name: str }
 }
 
 /// La accion de update: pura, sin RPC ni sistema de archivos.
@@ -197,6 +207,51 @@ pub fn update(mut panel: ChatInfoPanel, move msg: ChatInfoMsg) -> ChatInfoAction
         .Close => {
             panel.state = Option.None
             ChatInfoAction.Closed
+        },
+        .AvatarPressed { key, at_ns } => {
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.avatar_press = Option<(str, u64)>.Some((key, at_ns))
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            ChatInfoAction.None
+        },
+        .AvatarPressCancelled => {
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.avatar_press = Option<(str, u64)>.None
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            ChatInfoAction.None
+        },
+        .AvatarClicked { key, at_ns, path, name, chat_id } => {
+            let pressed = match panel.state.clone() {
+                Option.Some(st) => st.avatar_press.clone(),
+                Option.None => Option<(str, u64)>.None,
+            }
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.avatar_press = Option<(str, u64)>.None
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            let held = match pressed {
+                .Some(pair) => pair.0 == key && at_ns >= pair.1.saturating_add(wf.app.helpers.AVATAR_HOLD_NS),
+                .None => false,
+            }
+            if held && !path.is_empty() {
+                ChatInfoAction.OpenAvatarViewer { path: path, name: name }
+            } else {
+                ChatInfoAction.OpenStatus { chat_id: chat_id }
+            }
         },
         .Retry => {
             match panel.state.clone() {
@@ -1404,16 +1459,14 @@ pub fn draw_reaction_details_with(
                 })
             })
             wf.app.uix.divider_h(mut v, "reaction-details-div", pal.border)
-            let shown = if count > REACTION_DETAILS_MAX_ROWS {
-                REACTION_DETAILS_MAX_ROWS
-            } else {
-                count
-            }
-            v.col("reaction-details-list", ui.Box {
+            // El oraculo muestra todas las reacciones en una lista con
+            // scroll y alto maximo de 7 filas (uniform_list "reaction-details-
+            // reactors" con h(clamp(count, 1, 7) * 58)).
+            v.scroll("reaction-details-reactors", ui.Box {
                 w: .Fill
                 h: .Fixed { pt: reaction_details_list_height(count) }
             }, { mut v =>
-                for i in 0..shown {
+                for i in 0..count {
                     let reaction = details.reactions[i].clone()
                     let name = reaction_sender_name(reaction.clone())
                     let detail_text = reaction_sender_detail(reaction.clone())
@@ -1569,6 +1622,8 @@ pub fn draw_with_emoji(
                 pal,
                 scale,
                 emoji.clone(),
+                chat_id.clone(),
+                chat_avatar_path(chat.clone()),
             )
             if state.loading {
                 let loading_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
@@ -1650,6 +1705,8 @@ priv fn draw_identity(
     pal: wf.app.theme.Palette,
     scale: f32,
     emoji: wf.app.emoji_color.EmojiImages,
+    chat_id: str,
+    avatar_path: str,
 ) {
     let title_st = v.style(wf.app.theme.semi_style(20.0 * scale, pal.fg))
     let sub_st = v.style(wf.app.theme.text_style(14.0 * scale, pal.fg_muted))
@@ -1666,9 +1723,30 @@ priv fn draw_identity(
             title.clone(),
             chat_avatar,
             IDENTITY_AVATAR_SIZE * scale,
-            is_group,
+            false,
             pal,
         )
+        // La foto grande de la ficha tambien abre el estado de la persona;
+        // mantenerla apretada la amplia (oraculo avatar_gesture).
+        let info_key = "chat-info-avatar:${chat_id}"
+        let info_chat = chat_id.clone()
+        let info_path = avatar_path.clone()
+        let info_name = title.clone()
+        v.on_input(|move ev| match ev.kind {
+            .Down { button: .Left, .. } => .Send(ChatInfoMsg.AvatarPressed {
+                key: info_key.clone(),
+                at_ns: ev.time_ns,
+            }),
+            .Up { button: .Left } => .Send(ChatInfoMsg.AvatarClicked {
+                key: info_key.clone(),
+                at_ns: ev.time_ns,
+                path: info_path.clone(),
+                name: info_name.clone(),
+                chat_id: info_chat.clone(),
+            }),
+            .Cancel => .Send(ChatInfoMsg.AvatarPressCancelled),
+            _ => .Pass,
+        })
         v.row("chat-info-name-row", ui.Box {
             w: .Fill
             h: .Hug
@@ -2008,43 +2086,49 @@ priv fn draw_media_card(
             v.text("chat-info-media-loading", catalog.t("Loading…"), hint_st)
         } else if !state.media_loading && media_empty {
             v.text("chat-info-media-empty", catalog.t("Nothing shared yet"), hint_st)
-        } else if active_tab == "media" {
-            let count = if state.media_items.len() > MEDIA_TAKE { MEDIA_TAKE } else { state.media_items.len() }
-            draw_media_thumbs(mut v, state.clone(), count, pal, scale)
         } else {
-            let count = if state.media_items.len() > MEDIA_LIST_TAKE {
-                MEDIA_LIST_TAKE
-            } else {
-                state.media_items.len()
-            }
-            v.col("chat-info-media-list", ui.Box {
+            // La grilla/resumen de media va dentro de una lista con scroll y
+            // alto maximo de 210 px escalados (chat-info-media-list del
+            // oraculo), tanto para fotos como para docs y links.
+            v.scroll("chat-info-media-list", ui.Box {
                 w: .Fill
                 h: .Hug
+                max_h: MEDIA_MAX_HEIGHT * scale
                 gap: 4.0 * scale
             }, { mut v =>
-                for i in 0..count {
-                    let shown = media_item_label(state.media_items[i].clone())
-                    let row_st = v.style(ui.Style {
-                        bg: .Some(pal.bg_app)
-                        radius: 4.0 * scale
-                        pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
-                    })
-                    v.row("chat-info-doc-link-${i}", ui.Box {
-                        w: .Fill
-                        h: .Hug
-                        style: row_st
-                    }, { mut v =>
-                        wf.app.emoji_color.text_box_with_emoji(
-                            mut v,
-                            "lbl",
-                            shown.clone(),
-                            ui.Sizing.Hug,
-                            ui.Sizing.Hug,
-                            item_st,
-                            11.0 * scale,
-                            emoji.clone(),
-                        )
-                    })
+                if active_tab == "media" {
+                    let count = if state.media_items.len() > MEDIA_TAKE { MEDIA_TAKE } else { state.media_items.len() }
+                    draw_media_thumbs(mut v, state.clone(), count, pal, scale)
+                } else {
+                    let count = if state.media_items.len() > MEDIA_LIST_TAKE {
+                        MEDIA_LIST_TAKE
+                    } else {
+                        state.media_items.len()
+                    }
+                    for i in 0..count {
+                        let shown = media_item_label(state.media_items[i].clone())
+                        let row_st = v.style(ui.Style {
+                            bg: .Some(pal.bg_app)
+                            radius: 4.0 * scale
+                            pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
+                        })
+                        v.row("chat-info-doc-link-${i}", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            style: row_st
+                        }, { mut v =>
+                            wf.app.emoji_color.text_box_with_emoji(
+                                mut v,
+                                "lbl",
+                                shown.clone(),
+                                ui.Sizing.Hug,
+                                ui.Sizing.Hug,
+                                item_st,
+                                11.0 * scale,
+                                emoji.clone(),
+                            )
+                        })
+                    }
                 }
             })
         }
@@ -2230,7 +2314,7 @@ priv fn draw_members(
                     "member-avatar",
                     display_name.clone(),
                     image_id,
-                    MEMBER_AVATAR_SIZE * scale,
+                    MEMBER_AVATAR_SIZE,
                     false,
                     pal,
                 )

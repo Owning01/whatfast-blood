@@ -2,8 +2,10 @@ namespace wf.app
 
 // Tests de emojis a color reales (parser sfnt/CBDT/GSUB, segmentacion,
 // cache/upload y render). Ver emoji_color.blood.
+// La fuente Noto se lee y parsea una sola vez por test: los escenarios de
+// upload/render comparten app y ventana para no repetir el trabajo pesado.
 
-test "emoji_color parsea la fuente Noto incluida y extrae PNG de color" {
+test "emoji_color parsea la fuente Noto, extrae PNG de color y decodifica ligaduras" {
     provide { std.sys.SystemFs } {
         let bytes = wf.app.emoji_font.bundled_bytes()
         assert bytes.len() > 1000000u64
@@ -19,6 +21,27 @@ test "emoji_color parsea la fuente Noto incluida y extrae PNG de color" {
         let .Some(png) = png_opt else { return }
         assert png.len() > 100u64
         assert png[0u64] == 0x89u8 && png[1u64] == 0x50u8 && png[2u64] == 0x4Eu8 && png[3u64] == 0x47u8
+        let sample = "😅"
+        let seq = wf.app.emoji_color.shape_glyphs(font, sample)
+        assert seq.len() == 1u64
+        let lig_opt = wf.app.emoji_color.cluster_glyph(font, sample)
+        assert lig_opt is .Some(_)
+        let rgba_opt = wf.app.emoji_color.decode_glyph_png(png)
+        assert rgba_opt is .Some(_)
+        let .Some(rgba) = rgba_opt else { return }
+        assert rgba.width > 0u32 && rgba.height > 0u32
+        assert rgba.pixels.len() == rgba.width.to_u64() * rgba.height.to_u64() * 4u64
+        // Ligaduras: corazon con VS16, keycap, bandera, tono y ZWJ -> 1 glifo c/u.
+        let c1 = wf.app.emoji_color.cluster_glyph(font, "❤️")
+        assert c1 is .Some(_)
+        let c2 = wf.app.emoji_color.cluster_glyph(font, "1️⃣")
+        assert c2 is .Some(_)
+        let c3 = wf.app.emoji_color.cluster_glyph(font, "🇺🇸")
+        assert c3 is .Some(_)
+        let c4 = wf.app.emoji_color.cluster_glyph(font, "👍🏽")
+        assert c4 is .Some(_)
+        let c5 = wf.app.emoji_color.cluster_glyph(font, "👨‍👩‍👧")
+        assert c5 is .Some(_)
     }
 }
 
@@ -57,40 +80,6 @@ test "emoji_color segmenta clusters emoji y texto" {
     let he = wf.app.emoji_color.next_cluster(heart, 0u64)
     assert he.emoji && he.end == heart.len()
 }
-
-test "emoji_color shapea ligaduras GSUB y decodifica PNG a RGBA" {
-    provide { std.sys.SystemFs } {
-        let bytes = wf.app.emoji_font.bundled_bytes()
-        let font = wf.app.emoji_color.parse_font(bytes)
-        assert font.valid
-        let sample = "😅"
-        let seq = wf.app.emoji_color.shape_glyphs(font, sample)
-        assert seq.len() == 1u64
-        let gid_opt = wf.app.emoji_color.cluster_glyph(font, sample)
-        assert gid_opt is .Some(_)
-        let .Some(gid) = gid_opt else { return }
-        let png_opt = wf.app.emoji_color.glyph_png(font, gid)
-        assert png_opt is .Some(_)
-        let .Some(png) = png_opt else { return }
-        let rgba_opt = wf.app.emoji_color.decode_glyph_png(png)
-        assert rgba_opt is .Some(_)
-        let .Some(rgba) = rgba_opt else { return }
-        assert rgba.width > 0u32 && rgba.height > 0u32
-        assert rgba.pixels.len() == rgba.width.to_u64() * rgba.height.to_u64() * 4u64
-        // Ligaduras: corazon con VS16, keycap, bandera, tono y ZWJ -> 1 glifo c/u.
-        let c1 = wf.app.emoji_color.cluster_glyph(font, "❤️")
-        assert c1 is .Some(_)
-        let c2 = wf.app.emoji_color.cluster_glyph(font, "1️⃣")
-        assert c2 is .Some(_)
-        let c3 = wf.app.emoji_color.cluster_glyph(font, "🇺🇸")
-        assert c3 is .Some(_)
-        let c4 = wf.app.emoji_color.cluster_glyph(font, "👍🏽")
-        assert c4 is .Some(_)
-        let c5 = wf.app.emoji_color.cluster_glyph(font, "👨‍👩‍👧")
-        assert c5 is .Some(_)
-    }
-}
-
 
 // ---------------------------------------------------------------------------
 // Upload y render (fixture con backend fake y la fuente Noto real)
@@ -159,6 +148,14 @@ priv fn probe_ctx(
     }
 }
 
+priv fn probe_scene(probe: EmojiProbe, cap: u64) -> ui.Scene<u8> {
+    let w = ui.Scene.open<u8>(cap, 520.0, 360.0)
+    let fake = ui.FakeShell {}
+    w.prefer(.Instant)
+    let _ = w.step_with(probe, mut fake, ui.OutlineText {}, emoji_probe_draw)
+    w
+}
+
 priv fn decl_text_nodes(decl: ui.engine.Decl) -> u64 {
     let n: u64 = 0u64
     for i in 0..decl.kind.len() {
@@ -186,14 +183,14 @@ priv fn decl_text_has_4byte(decl: ui.engine.Decl) -> bool {
     false
 }
 
-test "emoji_color sube glifos a color y no gira en vano con glifos ausentes" {
+test "emoji_color sube glifos, renderiza burbujas y cae a texto o monocromo" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
         let app = probe_app()
         probe_seed(mut app, "Hola 😅🏠🧨 y 🫬".clone())
         let bytes = wf.app.emoji_font.bundled_bytes()
         app.install_emoji_font(move bytes)
         assert app.emoji_font_data.valid
-        let sh = ui.Window.open(400.0, 300.0, "wf-emoji-upload", .Dark, .Headless {})
+        let sh = ui.Window.open(400.0, 300.0, "wf-emoji", .Dark, .Headless {})
         defer sh.close()
         let pumps: u64 = 0u64
         while pumps < 8u64 {
@@ -223,27 +220,8 @@ test "emoji_color sube glifos a color y no gira en vano con glifos ausentes" {
         assert app.emoji_decodes == 9u64 && app.emoji_uploads == 9u64
         assert app.emoji_failures == 1u64
         assert app.emoji_queue.is_empty()
-        app.close()
-    }
-}
 
-test "emoji_color renderiza burbujas con imagenes y texto sin emojis en claro y oscuro" {
-    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
-        let app = probe_app()
-        probe_seed(mut app, "Hola 😅🏠🧨".clone())
-        let bytes = wf.app.emoji_font.bundled_bytes()
-        app.install_emoji_font(move bytes)
-        let sh = ui.Window.open(400.0, 300.0, "wf-emoji-render", .Dark, .Headless {})
-        defer sh.close()
-        let pumps: u64 = 0u64
-        while pumps < 8u64 {
-            app.pump_images(mut sh, 0u64)
-            pumps += 1u64
-            if !app.images_pending() {
-                break
-            }
-        }
-        assert app.emoji_uploads == 9u64
+        // Burbujas: imagenes emoji a color y texto sin emojis en claro y oscuro.
         let msg = probe_message("Hola 😅🏠🧨".clone())
         let themes: Vec<str> = ["whatsapp-dark", "whatsapp-light"]
         for ti in 0..themes.len() {
@@ -251,10 +229,7 @@ test "emoji_color renderiza burbujas con imagenes y texto sin emojis en claro y 
                 message: msg.clone()
                 ctx: probe_ctx(themes[ti].clone(), app.emoji_images.clone(), 0.0)
             }
-            let w = ui.Scene.open<u8>(64u64, 520.0, 360.0)
-            let fake = ui.FakeShell {}
-            w.prefer(.Instant)
-            let _ = w.step_with(probe, mut fake, ui.OutlineText {}, emoji_probe_draw)
+            let w = probe_scene(probe, 64u64)
             assert w.slab.v.decl.images.len() == 3u64
             assert decl_text_nodes(w.slab.v.decl) >= 2u64
             assert !decl_text_has_4byte(w.slab.v.decl)
@@ -264,47 +239,29 @@ test "emoji_color renderiza burbujas con imagenes y texto sin emojis en claro y 
             assert rect.h > 12.0 && rect.h < 18.0
         }
         // Envoltura por palabras (texto corto: no va a documento) con ancho chico.
-        let wrap = probe_message("Hola amigos 😅 todos 🏠 juntos 🧨 ya".clone())
-        let probe = EmojiProbe {
-            message: wrap
+        let wrap = EmojiProbe {
+            message: probe_message("Hola amigos 😅 todos 🏠 juntos 🧨 ya".clone())
             ctx: probe_ctx("whatsapp-dark".clone(), app.emoji_images.clone(), 80.0)
         }
-        let w = ui.Scene.open<u8>(128u64, 520.0, 360.0)
-        let fake = ui.FakeShell {}
-        w.prefer(.Instant)
-        let _ = w.step_with(probe, mut fake, ui.OutlineText {}, emoji_probe_draw)
-        assert w.slab.v.decl.images.len() == 3u64
-        assert !decl_text_has_4byte(w.slab.v.decl)
-        app.close()
-    }
-}
-
-test "emoji_color pendiente reserva, fallido cae a texto y spoiler no pinta color" {
-    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform, ui.WindowHost } {
-        let msg = probe_message("Hola 😅🏠🧨".clone())
+        let ww = probe_scene(wrap, 128u64)
+        assert ww.slab.v.decl.images.len() == 3u64
+        assert !decl_text_has_4byte(ww.slab.v.decl)
 
         // Pendiente: sin imagen todavia reserva espacio (no hay texto emoji).
-        let pending = wf.app.emoji_color.EmojiImages { enabled: true }
-        let probe = EmojiProbe {
+        let pending = EmojiProbe {
             message: msg.clone()
-            ctx: probe_ctx("whatsapp-dark".clone(), pending, 0.0)
+            ctx: probe_ctx("whatsapp-dark".clone(), wf.app.emoji_color.EmojiImages { enabled: true }, 0.0)
         }
-        let w1 = ui.Scene.open<u8>(64u64, 520.0, 360.0)
-        let f1 = ui.FakeShell {}
-        w1.prefer(.Instant)
-        let _ = w1.step_with(probe, mut f1, ui.OutlineText {}, emoji_probe_draw)
+        let w1 = probe_scene(pending, 64u64)
         assert w1.slab.v.decl.images.len() == 0u64
         assert !decl_text_has_4byte(w1.slab.v.decl)
 
         // Con fuente deshabilitada se conserva el camino original (monocromo).
-        let probe_off = EmojiProbe {
+        let off = EmojiProbe {
             message: msg.clone()
             ctx: probe_ctx("whatsapp-dark".clone(), wf.app.emoji_color.EmojiImages.empty(), 0.0)
         }
-        let w2 = ui.Scene.open<u8>(64u64, 520.0, 360.0)
-        let f2 = ui.FakeShell {}
-        w2.prefer(.Instant)
-        let _ = w2.step_with(probe_off, mut f2, ui.OutlineText {}, emoji_probe_draw)
+        let w2 = probe_scene(off, 64u64)
         assert w2.slab.v.decl.images.len() == 0u64
         assert decl_text_has_4byte(w2.slab.v.decl)
 
@@ -313,37 +270,22 @@ test "emoji_color pendiente reserva, fallido cae a texto y spoiler no pinta colo
         failed.failed.insert("😅".clone())
         failed.failed.insert("🏠".clone())
         failed.failed.insert("🧨".clone())
-        let probe_fail = EmojiProbe {
+        let fail_probe = EmojiProbe {
             message: msg.clone()
             ctx: probe_ctx("whatsapp-dark".clone(), failed, 0.0)
         }
-        let w3 = ui.Scene.open<u8>(64u64, 520.0, 360.0)
-        let f3 = ui.FakeShell {}
-        w3.prefer(.Instant)
-        let _ = w3.step_with(probe_fail, mut f3, ui.OutlineText {}, emoji_probe_draw)
+        let w3 = probe_scene(fail_probe, 64u64)
         assert w3.slab.v.decl.images.len() == 0u64
         assert decl_text_has_4byte(w3.slab.v.decl)
 
         // Spoiler: hay imagenes disponibles pero el run oculto usa texto original.
-        let sh = ui.Window.open(64.0, 64.0, "wf-emoji-spoiler", .Dark, .Headless {})
-        defer sh.close()
-        let px: Vec<u8> = [255u8, 0u8, 0u8, 255u8]
-        let id = sh.upload_image(px.view_of(), 1u64, 1u64)
-        assert !id.is_none()
-        let ready = wf.app.emoji_color.EmojiImages { enabled: true }
-        ready.ids.insert("😅".clone(), id)
-        ready.ids.insert("🏠".clone(), id)
-        ready.ids.insert("🧨".clone(), id)
-        let secret = probe_message("Secreto ||😅🏠🧨||".clone())
-        let probe_sp = EmojiProbe {
-            message: secret
-            ctx: probe_ctx("whatsapp-dark".clone(), ready, 0.0)
+        let secret = EmojiProbe {
+            message: probe_message("Secreto ||😅🏠🧨||".clone())
+            ctx: probe_ctx("whatsapp-dark".clone(), app.emoji_images.clone(), 0.0)
         }
-        let w4 = ui.Scene.open<u8>(64u64, 520.0, 360.0)
-        let f4 = ui.FakeShell {}
-        w4.prefer(.Instant)
-        let _ = w4.step_with(probe_sp, mut f4, ui.OutlineText {}, emoji_probe_draw)
+        let w4 = probe_scene(secret, 64u64)
         assert w4.slab.v.decl.images.len() == 0u64
         assert decl_text_has_4byte(w4.slab.v.decl)
+        app.close()
     }
 }
