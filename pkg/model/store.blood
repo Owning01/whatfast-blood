@@ -79,6 +79,10 @@ pub struct Store {
     pub message_index: Map<str, u64>
     /// Rutas de media que no estan en el disco (oraculo media_presence).
     pub media_missing: Set<str> = Set.new()
+    /// Revision de la lista de chats: cambia con cualquier mutacion de chats.
+    pub chats_rev: u64 = 0u64
+    /// Revision de los hilos de mensajes cargados.
+    pub messages_rev: u64 = 0u64
 }
 
 /// An empty store.
@@ -133,7 +137,11 @@ pub fn Store.forget_media_presence(mut store: Store) {
 
 /// An empty store, dropping every chat, message and account field.
 pub fn Store.clear_account_state(mut store: Store) {
+    let chats_rev: u64 = store.chats_rev
+    let messages_rev: u64 = store.messages_rev
     store = Store.new()
+    store.chats_rev = chats_rev + 1u64
+    store.messages_rev = messages_rev + 1u64
 }
 
 // ---------------------------------------------------------------------------
@@ -192,11 +200,13 @@ pub fn Store.upsert_chat(mut store: Store, chat: wf.protocol.Chat) {
                 updated.avatar_path = store.chats[index].avatar_path.clone()
             }
             store.chats[index] = updated
+            store.chats_rev += 1u64
             store.sort_chats()
             return
         }
     }
     store.chats.push(chat.clone())
+    store.chats_rev += 1u64
     store.sort_chats()
 }
 
@@ -204,6 +214,7 @@ pub fn Store.upsert_chat(mut store: Store, chat: wf.protocol.Chat) {
 /// list are dropped along with their index entries.
 pub fn Store.set_chats(mut store: Store, chats: Vec<wf.protocol.Chat>) {
     store.chats = chats.clone()
+    store.chats_rev += 1u64
     store.sort_chats()
     let keep: Map<str, bool> = Map.new()
     for i in 0..store.chats.len() {
@@ -233,6 +244,7 @@ pub fn Store.remove_chat(mut store: Store, chat_id: str) -> bool {
         }
     }
     store.chats = kept
+    store.chats_rev += 1u64
     store.reindex_chats()
     store.clear_chat_messages(chat_id)
     let selected = store.selected_chat_id.clone()
@@ -259,6 +271,7 @@ pub fn Store.merge_chat_id(mut store: Store, old_id: str, new_id: str) -> bool {
         }
     }
     store.chats = kept
+    store.chats_rev += 1u64
     store.reindex_chats()
     let old_messages = store.take_messages(old_id)
     if old_messages.len() > 0 {
@@ -280,6 +293,7 @@ pub fn Store.merge_chat_id(mut store: Store, old_id: str, new_id: str) -> bool {
 pub fn Store.sort_chats(mut store: Store) {
     store_sort_chats(mut store.chats)
     store.reindex_chats()
+    store.chats_rev += 1u64
 }
 
 /// Marks a conversation as read; returns its previous unread count.
@@ -289,6 +303,7 @@ pub fn Store.mark_chat_read(mut store: Store, chat_id: str) -> u32 {
         if index < store.chats.len() && store.chats[index].id == chat_id {
             let previous = store.chats[index].unread_count
             store.chats[index].unread_count = 0u32
+            store.chats_rev += 1u64
             return previous
         }
     }
@@ -300,6 +315,7 @@ pub fn Store.mark_all_read(mut store: Store) {
     for chat in mut store.chats {
         chat.unread_count = 0u32
     }
+    store.chats_rev += 1u64
 }
 
 /// Marks a conversation as unread (the count never goes below one).
@@ -309,6 +325,7 @@ pub fn Store.mark_chat_unread(mut store: Store, chat_id: str) {
         if index < store.chats.len() && store.chats[index].id == chat_id {
             let count = store.chats[index].unread_count
             store.chats[index].unread_count = if count >= 4294967295u32 { count } else { count + 1u32 }
+            store.chats_rev += 1u64
         }
     }
 }
@@ -319,6 +336,7 @@ pub fn Store.restore_unread(mut store: Store, chat_id: str, unread: u32) {
         let index = slot
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].unread_count = unread
+            store.chats_rev += 1u64
         }
     }
 }
@@ -329,6 +347,7 @@ pub fn Store.set_chat_avatar(mut store: Store, chat_id: str, avatar_path: str) {
         let index = slot
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].avatar_path = avatar_path.clone()
+            store.chats_rev += 1u64
         }
     }
 }
@@ -339,6 +358,7 @@ pub fn Store.set_chat_pinned(mut store: Store, chat_id: str, pinned: bool) -> bo
         let index = slot
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].pinned = pinned
+            store.chats_rev += 1u64
             store.sort_chats()
             return true
         }
@@ -352,6 +372,7 @@ pub fn Store.set_chat_archived(mut store: Store, chat_id: str, archived: bool) -
         let index = slot
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].archived = archived
+            store.chats_rev += 1u64
             return true
         }
     }
@@ -365,6 +386,7 @@ pub fn Store.set_chat_muted(mut store: Store, chat_id: str, muted: bool, mute_un
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].muted = muted
             store.chats[index].mute_until_ms = mute_until_ms
+            store.chats_rev += 1u64
             return true
         }
     }
@@ -377,6 +399,7 @@ pub fn Store.set_chat_blocked(mut store: Store, chat_id: str, blocked: bool) -> 
         let index = slot
         if index < store.chats.len() && store.chats[index].id == chat_id {
             store.chats[index].blocked = blocked
+            store.chats_rev += 1u64
             return true
         }
     }
@@ -406,7 +429,7 @@ pub fn Store.filtered_chats(
     }
     let out: Vec<wf.protocol.Chat> = []
     for i in 0..store.chats.len() {
-        let chat = store.chats[i].clone()
+        let chat = store.chats[i]
         if is_hidden_conversation(chat) {
             continue
         }
@@ -417,12 +440,53 @@ pub fn Store.filtered_chats(
                 .All => !chat.archived,
                 .Unread => !chat.archived && chat.unread_count > 0,
                 .Favorites => !chat.archived && favorites.contains_str(chat.id),
-                .Groups => !chat.archived && store_is_group(chat.kind.clone()),
+                .Groups => !chat.archived && store_is_group(chat.kind),
                 .Archived => chat.archived,
             }
         }
         if keep && store_chat_matches_query(chat, query_lower) {
             out.push(store.chats[i].clone())
+        }
+    }
+    out
+}
+
+/// The ids of the conversations kept by a filter, query and folder, in the
+/// order of the column. Reads chats by borrow and only clones the ids.
+pub fn Store.filtered_chat_ids(
+    store: Store,
+    query: str,
+    filter: ChatFilter,
+    favorites: Set<str>,
+    folder: Option<ChatFolder>,
+) -> Vec<str> {
+    let query_lower = std.text.lower(query.trim())
+    let use_folder = folder.is_some()
+    let folder_ids: Set<str> = Set.new<str>()
+    if folder is .Some(custom) {
+        for id in custom.chat_ids {
+            let _ = folder_ids.insert(id.clone())
+        }
+    }
+    let out: Vec<str> = []
+    for i in 0..store.chats.len() {
+        let chat = store.chats[i]
+        if is_hidden_conversation(chat) {
+            continue
+        }
+        let keep = if use_folder {
+            !chat.archived && folder_ids.contains_str(chat.id)
+        } else {
+            match filter {
+                .All => !chat.archived,
+                .Unread => !chat.archived && chat.unread_count > 0,
+                .Favorites => !chat.archived && favorites.contains_str(chat.id),
+                .Groups => !chat.archived && store_is_group(chat.kind),
+                .Archived => chat.archived,
+            }
+        }
+        if keep && store_chat_matches_query(chat, query_lower) {
+            out.push(chat.id.clone())
         }
     }
     out
@@ -583,6 +647,7 @@ pub fn Store.clear_chat_messages(mut store: Store, chat_id: str) {
             for i in 0..list.len() {
                 let _ = store.message_index.remove(message_key(chat_id, list[i].id.clone()))
             }
+            store.messages_rev += 1u64
         },
         .None => {},
     }
@@ -683,16 +748,16 @@ pub fn message_text(message: wf.protocol.Message) -> str {
     if message.revoked {
         return "This message was deleted"
     }
-    match message.content.clone() {
+    match message.content {
         .Some(.Text(text)) => text.text.clone(),
         .Some(.Image(image)) => image.caption.clone(),
         .Some(.Attachment(attachment)) => {
             if !attachment.caption.is_empty() {
-                attachment.caption
+                attachment.caption.clone()
             } else if !attachment.file_name.is_empty() {
-                attachment.file_name
+                attachment.file_name.clone()
             } else {
-                attachment.kind
+                attachment.kind.clone()
             }
         },
         .Some(.Contacts(contacts)) => {
@@ -706,9 +771,9 @@ pub fn message_text(message: wf.protocol.Message) -> str {
         },
         .Some(.Location(location)) => {
             if !location.name.is_empty() {
-                location.name
+                location.name.clone()
             } else if !location.address.is_empty() {
-                location.address
+                location.address.clone()
             } else {
                 "Location"
             }
@@ -1045,4 +1110,5 @@ priv fn Store.put_messages(mut store: Store, chat_id: str, list: Vec<wf.protocol
         store.message_index.insert(message_key(chat_id, list[i].id.clone()), i)
     }
     store.messages_by_chat.insert(chat_id.clone(), list.clone())
+    store.messages_rev += 1u64
 }

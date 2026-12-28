@@ -1139,9 +1139,9 @@ pub fn rebuild_display_rows(
     let scale = effective_scale(ctx.scale)
     let display_sizes: Vec<MessageSize> = []
     for display_index in 0..rows.len() {
-        let row = rows[display_index].clone()
-        let first = row.clone().first_message_index()
-        let starts_day = wf.app.shell.starts_a_day(messages.clone(), first, ctx.tz_offset_min)
+        let row = rows[display_index]
+        let first = row.first_message_index()
+        let starts_day = wf.app.shell.starts_a_day(messages, first, ctx.tz_offset_min)
         let separator = if starts_day {
             let pad = if is_compact(ctx) {
                 DAY_SEPARATOR_PAD_COMPACT
@@ -1153,7 +1153,7 @@ pub fn rebuild_display_rows(
             0.0
         }
         let starts_cluster = wf.app.shell.starts_cluster(
-            messages.clone(),
+            messages,
             first,
             ctx.tz_offset_min,
         )
@@ -1167,27 +1167,27 @@ pub fn rebuild_display_rows(
         } else {
             0.0
         }
-        let height = match row.clone() {
+        let height = match row {
             .Single { index } => match sizes.get_cloned(index) {
                 Option.Some(entry) => entry.height,
                 Option.None => 0.0,
             },
             .PhotoAlbum { group } => {
-                let indices = group.indices.clone()
+                let indices = group.indices
                 let key = {
-                    let reactions = album_reactions(messages.clone(), indices.clone())
-                    album_measure_key(messages.clone(), indices.clone(), reactions)
+                    let reactions = album_reactions(messages, indices)
+                    album_measure_key(messages, indices, reactions)
                 }
-                let base: f32 = match cached_message_height(store, key.clone(), bucket) {
+                let base: f32 = match cached_message_height(store, key, bucket) {
                     Option.Some(value) => value,
                     Option.None => {
                         let measured = measure_album_height(
-                            messages.clone(),
-                            indices.clone(),
+                            messages,
+                            indices,
                             ctx,
                             shape,
                         )
-                        cache_message_height(mut store, key.clone(), bucket, measured)
+                        cache_message_height(mut store, key, bucket, measured)
                         measured
                     },
                 }

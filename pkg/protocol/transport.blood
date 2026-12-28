@@ -334,7 +334,7 @@ pub const SHUTDOWN_GRACE_MS: u64 = 3_000
 
 /// One parsed step of the inbound frame buffer.
 priv enum FrameStep {
-    Frame(Envelope),
+    Frame(Envelope, u64),
     Incomplete,
     Failed(TransportError),
 }
@@ -347,6 +347,8 @@ pub struct BackendClient {
     incoming: std.Vec<BridgeMessage>,
     /// Raw stdout bytes that do not yet form a complete frame.
     buf: std.Vec<u8>,
+    /// Cursor of the first unconsumed byte inside `buf` (O(1) frame advance).
+    buf_head: u64,
     /// Index of the next queued message in `incoming`.
     incoming_head: u64,
     /// The tail of stderr kept to explain a crash.
@@ -369,6 +371,7 @@ pub fn BackendClient.from_child(move child: std.sys.IoChild) -> Result<BackendCl
         child: .Some(child),
         incoming: [],
         buf: [],
+        buf_head: 0u64,
         incoming_head: 0u64,
         diagnostics: [],
         closed: false,
@@ -383,6 +386,7 @@ pub fn BackendClient.disconnected() -> BackendClient {
         child: .None,
         incoming: [],
         buf: [],
+        buf_head: 0u64,
         incoming_head: 0u64,
         diagnostics: [],
         closed: true,
@@ -391,15 +395,17 @@ pub fn BackendClient.disconnected() -> BackendClient {
     }
 }
 
-/// Take a complete frame off the head of `buf`.
-priv fn parse_frame(mut buf: std.Vec<u8>) -> FrameStep {
-    if buf.len() < 4u64 {
+/// Take the complete frame at `head` without copying the buffer; returns
+/// the frame and its consumed length (advance the cursor in the caller).
+priv fn parse_frame(buf: std.Vec<u8>, head: u64) -> FrameStep {
+    let available: u64 = if buf.len() > head { buf.len() - head } else { 0u64 }
+    if available < 4u64 {
         return .Incomplete
     }
-    let length: u64 = (buf[0].to_u64() << 24u64)
-        | (buf[1].to_u64() << 16u64)
-        | (buf[2].to_u64() << 8u64)
-        | buf[3].to_u64()
+    let length: u64 = (buf[head].to_u64() << 24u64)
+        | (buf[head + 1u64].to_u64() << 16u64)
+        | (buf[head + 2u64].to_u64() << 8u64)
+        | buf[head + 3u64].to_u64()
     if length == 0u64 || length > MAX_FRAME_BYTES {
         return .Failed(TransportError {
             kind: .InvalidFrameLength,
@@ -407,23 +413,72 @@ priv fn parse_frame(mut buf: std.Vec<u8>) -> FrameStep {
         })
     }
     let consumed: u64 = 4u64 + length
-    if buf.len() < consumed {
+    if available < consumed {
         return .Incomplete
     }
-    let data: [u8] = buf[4u64..consumed]
+    let data: [u8] = buf[head + 4u64..head + consumed]
     match decode_envelope(data) {
-        .Some(env) => {
-            let rest: std.Vec<u8> = buf.slice(consumed, buf.len())
-            buf.clear()
-            buf.push_bytes(rest.view_of())
-            .Frame(env)
-        },
+        .Some(env) => .Frame(env, consumed),
         .None => .Failed(TransportError {
             kind: .Decode,
             message: "decode bridge envelope: malformed protobuf",
         }),
     }
 }
+
+/// Compacta el buffer ya consumido (solo cuando no queda nada pendiente o el
+/// cursor paso 64 KB) para no mover memoria en cada frame.
+priv fn compact_buffer(mut client: BackendClient) {
+    if client.buf_head == 0u64 {
+        return
+    }
+    if client.buf_head >= client.buf.len() {
+        client.buf.clear()
+        client.buf_head = 0u64
+    } else if client.buf_head >= 65_536u64 {
+        client.buf.drop_front(client.buf_head)
+        client.buf_head = 0u64
+    }
+}
+
+/// Decodifica todos los frames completos del buffer en una sola pasada.
+priv fn decode_buffered_frames(mut client: BackendClient) {
+    loop {
+        match parse_frame(client.buf, client.buf_head) {
+            .Frame(env, consumed) => {
+                client.buf_head += consumed
+                accept_incoming(mut client, env)
+            },
+            .Incomplete => break,
+            .Failed(err) => {
+                queue_exit(mut client, err.message, .None)
+                break
+            },
+        }
+    }
+    compact_buffer(mut client)
+}
+
+/// Whether the buffer already holds a complete frame (header + payload) without decoding it.
+priv fn buffered_frame_complete(buf: std.Vec<u8>, head: u64) -> bool {
+    let available: u64 = if buf.len() > head { buf.len() - head } else { 0u64 }
+    if available < 4u64 {
+        return false
+    }
+    let length: u64 = (buf[head].to_u64() << 24u64)
+        | (buf[head + 1u64].to_u64() << 16u64)
+        | (buf[head + 2u64].to_u64() << 8u64)
+        | buf[head + 3u64].to_u64()
+    if length == 0u64 || length > MAX_FRAME_BYTES {
+        return true
+    }
+    available >= 4u64 + length
+}
+
+/// Tope de lecturas encadenadas por un mismo poll (una ranura de 4 KB ~ 512 = 2 MB).
+priv const MAX_POLL_READS: u64 = 512u64
+/// Tope de bytes drenados en una misma llamada a poll (8 MB).
+priv const MAX_POLL_DRAIN_BYTES: u64 = 8_388_608u64
 
 /// Keep the last MAX_EXIT_DIAGNOSTIC_BYTES of stderr.
 priv fn append_diagnostics(mut diagnostics: std.Vec<u8>, bytes: [u8]) {
@@ -542,16 +597,7 @@ pub fn BackendClient.poll(mut client: BackendClient, timeout_ns: u64) -> std.Opt
         return .None
     }
     // Consume complete frames that a previous read left buffered.
-    loop {
-        match parse_frame(mut client.buf) {
-            .Frame(env) => accept_incoming(mut client, env),
-            .Incomplete => break,
-            .Failed(err) => {
-                queue_exit(mut client, err.message, .None)
-                break
-            },
-        }
-    }
+    decode_buffered_frames(mut client)
     if has_incoming(client) {
         return pop_incoming(mut client)
     }
@@ -575,6 +621,41 @@ pub fn BackendClient.poll(mut client: BackendClient, timeout_ns: u64) -> std.Opt
                 },
                 .Ok(_) => {
                     client.buf.push_bytes(tmp.view_of())
+                    // Un frame grande llega partido en varios chunks del pipe:
+                    // drenar lo ya disponible sin bloquear el loop de UI.
+                    let reads: u64 = 1u64
+                    let draining: bool = !buffered_frame_complete(client.buf, client.buf_head)
+                    while draining && reads < MAX_POLL_READS && client.buf.len() < MAX_POLL_DRAIN_BYTES {
+                        let more = std.bytes.Bytes.new()
+                        let extra: std.Result<u64, std.sys.IoError> = try {
+                            .Ok(child.read_stdout_within(mut more, 2_000_000u64)?)
+                        } catch { e => .Err(e) }
+                        match extra {
+                            .Ok(0u64) => {
+                                terminal = true
+                                read_error = "io error: unexpected end of stream"
+                                drain_stderr(mut child, mut client.diagnostics)
+                                status_text = poll_wait_status(mut child)
+                                draining = false
+                            },
+                            .Ok(_) => {
+                                client.buf.push_bytes(more.view_of())
+                                reads += 1u64
+                                if buffered_frame_complete(client.buf, client.buf_head) {
+                                    draining = false
+                                }
+                            },
+                            .Err(err) => {
+                                if !io_timed_out(err.clone()) {
+                                    terminal = true
+                                    read_error = "io error: ${err}"
+                                    drain_stderr(mut child, mut client.diagnostics)
+                                    status_text = poll_wait_status(mut child)
+                                }
+                                draining = false
+                            },
+                        }
+                    }
                 },
                 .Err(err) => {
                     let timed_out: bool = io_timed_out(err.clone())
@@ -595,23 +676,13 @@ pub fn BackendClient.poll(mut client: BackendClient, timeout_ns: u64) -> std.Opt
         },
     }
 
-    if terminal {
-        queue_exit(mut client, read_error, status_text)
+    // Decode every complete frame the read delivered before reporting EOF.
+    decode_buffered_frames(mut client)
+    if has_incoming(client) {
         return pop_incoming(mut client)
     }
-
-    // Decode every complete frame the read delivered.
-    loop {
-        match parse_frame(mut client.buf) {
-            .Frame(env) => accept_incoming(mut client, env),
-            .Incomplete => break,
-            .Failed(err) => {
-                queue_exit(mut client, err.message, .None)
-                break
-            },
-        }
-    }
-    if has_incoming(client) {
+    if terminal {
+        queue_exit(mut client, read_error, status_text)
         return pop_incoming(mut client)
     }
     .None
@@ -799,6 +870,7 @@ pub fn BackendClient.restart_with(mut client: BackendClient, move child: std.sys
         },
     }
     client.buf.clear()
+    client.buf_head = 0u64
     client.diagnostics.clear()
     client.closed = false
     client.exited = false

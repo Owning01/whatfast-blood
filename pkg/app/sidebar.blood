@@ -530,14 +530,14 @@ pub fn build_row(
     store: wf.model.Store,
     catalog: wf.i18n.Catalog,
 ) -> SidebarRow {
-    let is_group = chat_is_group(chat.clone())
-    let typing_opt = typing_label(store, chat.id.clone(), is_group, state.now_ms)
+    let is_group = chat_is_group(chat)
+    let typing_opt = typing_label(store, chat.id, is_group, state.now_ms)
     let row_typing = typing_opt.is_some()
     let preview_raw = match typing_opt {
         .Some(label) => label,
-        .None => chat_subtitle(chat.clone(), catalog)
+        .None => chat_subtitle(chat, catalog)
     }
-    let title = wf.app.helpers.one_line(chat.title.clone())
+    let title = wf.app.helpers.one_line(chat.title)
     let preview = wf.app.helpers.one_line(preview_raw)
     let time = chat_time_label(
         chat.last_message_timestamp_ms,
@@ -545,26 +545,26 @@ pub fn build_row(
         state.tz_offset_min,
         date_locale(catalog),
     )
-    let selected = match store.selected_chat_id.clone() {
+    let selected = match store.selected_chat_id {
         .Some(id) => id == chat.id,
         .None => false
     }
-    let favorite = state.favorites.contains_str(chat.id.clone())
+    let favorite = state.favorites.contains_str(chat.id)
     let has_status = false
     let has_unseen_status = false
     let status_segments: Vec<wf.app.statuses.StatusSegment> = []
     let status_seed: str = ""
-    match wf.app.statuses.ring_of_chat(state.status_rings.clone(), chat.clone()) {
+    match wf.app.statuses.ring_of_chat(state.status_rings, chat) {
         .Some(ring) => {
             has_status = true
             status_seed = ring.sender_id.clone()
-            let newest = wf.app.statuses.ring_newest_ms(ring.clone())
-            let last_seen = state.status_seen.lookup_str(ring.sender_id.clone())
-            has_unseen_status = match last_seen.clone() {
+            let newest = wf.app.statuses.ring_newest_ms(ring)
+            let last_seen = state.status_seen.lookup_str(ring.sender_id)
+            has_unseen_status = match last_seen {
                 .Some(mark) => mark < newest,
                 .None => true,
             }
-            status_segments = wf.app.statuses.ring_segments(ring.clone(), last_seen)
+            status_segments = wf.app.statuses.ring_segments(ring, last_seen)
         },
         .None => (),
     }
@@ -596,8 +596,30 @@ pub fn search_active(query: str) -> bool {
     std.text.char_count(query.trim()) >= MIN_SEARCH_CHARS
 }
 
-/// Los ids visibles de la columna para el filtro, la consulta y la carpeta.
-pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> {
+/// Clave de todas las entradas que cambian los ids visibles de la columna.
+pub fn visible_ids_cache_key(state: SidebarState, store: wf.model.Store) -> str {
+    let filter_code: u64 = match state.filter {
+        .All => 0u64,
+        .Unread => 1u64,
+        .Favorites => 2u64,
+        .Groups => 3u64,
+        .Mentions => 4u64,
+        .Archived => 5u64,
+    }
+    let effective_query = if search_active(state.query) {
+        state.query
+    } else {
+        ""
+    }
+    let folder_name = match state.active_folder {
+        .Some(name) => name,
+        .None => "",
+    }
+    "${store.chats_rev}|${store.messages_rev}|${state.favorites_rev}|${state.folders_rev}|${filter_code}|${state.query.len()}|${effective_query}|${folder_name.len()}|${folder_name}"
+}
+
+/// Recalcula los ids visibles para el estado actual (sin cache).
+pub fn compute_visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> {
     let ids: Vec<str> = []
     let model_filter = to_model_filter(state.filter)
     let folder: Option<wf.model.ChatFolder> = Option<wf.model.ChatFolder>.None
@@ -608,7 +630,7 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
     } else {
         ""
     }
-    let chats = wf.model.Store.filtered_chats(
+    let chats = wf.model.Store.filtered_chat_ids(
         store,
         effective_query,
         model_filter,
@@ -617,24 +639,23 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
     )
     if state.filter == SidebarFilter.Mentions {
         for i in 0..chats.len() {
-            let chat = chats[i].clone()
-            if chat_has_mention(store, chat.id.clone()) {
-                ids.push(chat.id.clone())
+            if chat_has_mention(store, chats[i]) {
+                ids.push(chats[i].clone())
             }
         }
     } else {
         for i in 0..chats.len() {
-            ids.push(chats[i].id.clone())
+            ids.push(chats[i].clone())
         }
     }
-    match state.active_folder.clone() {
+    match state.active_folder {
         .Some(name) => {
             let out: Vec<str> = []
             for f in 0..state.folders.len() {
-                let folder_item = state.folders[f].clone()
+                let folder_item = state.folders[f]
                 if folder_item.name == name {
                     for i in 0..ids.len() {
-                        let id = ids[i].clone()
+                        let id = ids[i]
                         for j in 0..folder_item.chat_ids.len() {
                             if folder_item.chat_ids[j] == id {
                                 out.push(id.clone())
@@ -650,9 +671,26 @@ pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> 
     }
 }
 
+/// Recalcula la cache de ids visibles solo si cambio alguna dependencia.
+pub fn SidebarState.ensure_visible_ids(mut state: SidebarState, store: wf.model.Store) {
+    let key = visible_ids_cache_key(state, store)
+    if key == state.cached_visible_key {
+        return
+    }
+    state.cached_visible_ids = compute_visible_chat_ids(state, store)
+    state.cached_visible_key = key
+}
+
+/// Los ids visibles de la columna para el filtro, la consulta y la carpeta.
+pub fn visible_chat_ids(state: SidebarState, store: wf.model.Store) -> Vec<str> {
+    compute_visible_chat_ids(state, store)
+}
+
 /// Los ids de las conversaciones archivadas (vista Archived).
 pub fn archived_chat_ids(store: wf.model.Store) -> Vec<str> {
-    store.chat_ids(wf.model.ChatFilter.Archived)
+    let favorites: Set<str> = Set.new()
+    let folder: Option<wf.model.ChatFolder> = Option<wf.model.ChatFolder>.None
+    wf.model.Store.filtered_chat_ids(store, "", wf.model.ChatFilter.Archived, favorites, folder)
 }
 
 /// Las filas visibles de la columna, en orden.
@@ -661,11 +699,11 @@ pub fn visible_rows(
     store: wf.model.Store,
     catalog: wf.i18n.Catalog,
 ) -> Vec<SidebarRow> {
-    let ids = visible_chat_ids(state.clone(), store)
+    let ids = visible_chat_ids(state, store)
     let rows: Vec<SidebarRow> = []
     for i in 0..ids.len() {
         match store.chat_by_id(ids[i].clone()) {
-            .Some(chat) => rows.push(build_row(state.clone(), chat, store, catalog)),
+            .Some(chat) => rows.push(build_row(state, chat, store, catalog)),
             .None => ()
         }
     }
@@ -686,7 +724,7 @@ pub fn has_more(state: SidebarState) -> bool {
 pub fn unread_chat_count(store: wf.model.Store) -> u64 {
     let count: u64 = 0u64
     for i in 0..store.chats.len() {
-        let chat = store.chats[i].clone()
+        let chat = store.chats[i]
         if chat.unread_count > 0u32 && !wf.model.is_hidden_conversation(chat) {
             count += 1u64
         }
@@ -698,7 +736,7 @@ pub fn unread_chat_count(store: wf.model.Store) -> u64 {
 pub fn unread_message_count(store: wf.model.Store) -> u64 {
     let total: u64 = 0u64
     for i in 0..store.chats.len() {
-        let chat = store.chats[i].clone()
+        let chat = store.chats[i]
         if !wf.model.is_hidden_conversation(chat) {
             total += chat.unread_count.to_u64()
         }
@@ -821,10 +859,20 @@ pub fn chat_list_content_for(state: SidebarState, chats: u64, loading_row: bool)
 /// no tiene fila de carga.
 pub fn chat_list_content_h(state: SidebarState, store: wf.model.Store) -> f32 {
     if state.view == wf.app.navrail.SidebarView.Archived {
-        return chat_list_content_for(state, archived_chat_ids(store).len(), false)
+        let favorites: Set<str> = Set.new()
+        let folder: Option<wf.model.ChatFolder> = Option<wf.model.ChatFolder>.None
+        let count = wf.model.Store.filtered_chat_ids(
+            store, "", wf.model.ChatFilter.Archived, favorites, folder
+        ).len()
+        return chat_list_content_for(state, count, false)
     }
-    let ids = visible_chat_ids(state, store)
-    chat_list_content_for(state, ids.len(), has_more(state))
+    let key = visible_ids_cache_key(state, store)
+    let count = if state.cached_visible_key == key {
+        state.cached_visible_ids.len()
+    } else {
+        compute_visible_chat_ids(state, store).len()
+    }
+    chat_list_content_for(state, count, has_more(state))
 }
 
 /// Offset maximo de la lista de chats para el alto visible dado.
@@ -1099,6 +1147,12 @@ pub struct SidebarState {
     pub status_rings: Vec<wf.app.statuses.StatusRingInfo> = []
     /// Boton de la foto de perfil que esta apretado: (clave, instante en ns).
     pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
+    /// Revision de favoritos/folders para invalidar la cache de ids visibles.
+    pub favorites_rev: u64 = 0u64
+    pub folders_rev: u64 = 0u64
+    /// Cache de ids visibles: clave de dependencias y ultimo resultado.
+    pub cached_visible_key: str = ""
+    pub cached_visible_ids: Vec<str> = []
 }
 
 /// Una columna de chats recien creada.
@@ -1131,12 +1185,34 @@ pub fn SidebarState.mark_sync_ready(mut state: SidebarState) {
 
 /// Anota la lista de carpetas personalizadas.
 pub fn SidebarState.set_folders(mut state: SidebarState, folders: Vec<wf.model.ChatFolder>) {
+    let same = state.folders.len() == folders.len()
+    if same {
+        for i in 0..folders.len() {
+            if state.folders[i].name != folders[i].name
+                || state.folders[i].chat_ids.len() != folders[i].chat_ids.len()
+            {
+                state.folders = folders.clone()
+                state.folders_rev += 1u64
+                return
+            }
+            for j in 0..folders[i].chat_ids.len() {
+                if state.folders[i].chat_ids[j] != folders[i].chat_ids[j] {
+                    state.folders = folders.clone()
+                    state.folders_rev += 1u64
+                    return
+                }
+            }
+        }
+        return
+    }
     state.folders = folders.clone()
+    state.folders_rev += 1u64
 }
 
 /// Anota los favoritos cargados del perfil.
 pub fn SidebarState.set_favorites(mut state: SidebarState, favorites: Set<str>) {
     state.favorites = favorites.clone()
+    state.favorites_rev += 1u64
 }
 
 /// Anota el mapa de sonidos por chat.
@@ -1406,7 +1482,6 @@ pub fn choice_file_name(chosen: Option<wf.app.sounds.Choice>) -> Option<str> {
         .None => Option<str>.None
     }
 }
-
 /// Las filas del selector de sonido del chat.
 pub fn sound_choices(stored: Option<str>, catalog: wf.i18n.Catalog) -> Vec<SoundChoiceRow> {
     let chosen = parse_sound_choice(stored.clone())
@@ -1960,11 +2035,12 @@ pub fn update(
             SidebarAction.None
         },
         .SetFolders { folders } => {
-            state.folders = folders
+            state.set_folders(folders)
             SidebarAction.None
         },
         .SetFavorites { favorites } => {
             state.favorites = favorites
+            state.favorites_rev += 1u64
             SidebarAction.None
         },
         .SetChatSounds { sounds } => {
@@ -2021,16 +2097,19 @@ pub fn update(
             }
         },
         .ChatListWheel { dy } => {
+            state.ensure_visible_ids(store)
             let content_h = chat_list_content_h(state, store)
             let _ = apply_chat_list_wheel(mut state, dy, content_h)
             SidebarAction.None
         },
         .ChatListBarDown { y } => {
+            state.ensure_visible_ids(store)
             let content_h = chat_list_content_h(state, store)
             let _ = apply_chat_list_bar_down(mut state, y, content_h)
             SidebarAction.None
         },
         .ChatListBarMove { y } => {
+            state.ensure_visible_ids(store)
             let content_h = chat_list_content_h(state, store)
             let _ = apply_chat_list_bar_move(mut state, y, content_h)
             SidebarAction.None
@@ -2047,6 +2126,7 @@ priv fn toggle_favorite(mut state: SidebarState, chat_id: str) -> SidebarAction 
     let favorites = state.favorites.clone()
     let favorite = wf.model.toggle_favorite(mut favorites, chat_id.clone())
     state.favorites = favorites
+    state.favorites_rev += 1u64
     SidebarAction.ToggleFavorite { chat_id: chat_id.clone(), favorite: favorite }
 }
 
@@ -2243,7 +2323,7 @@ priv fn draw_header(
             }
         }
         if state.selection is .Some(_selection) {
-            draw_selection_bar(mut v, state.clone(), pal, scale, catalog)
+            draw_selection_bar(mut v, state, pal, scale, catalog)
         }
         v.row("sidebar-search-wrap", ui.Box {
             w: .Fill
@@ -2270,7 +2350,7 @@ priv fn draw_selection_bar(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    let count = selection_count(state.clone())
+    let count = selection_count(state)
     let enabled = count > 0u64
     let count_st = v.style(wf.app.theme.semi_style(13.0 * scale, pal.fg))
     let count_label = catalog.t_args("{count} selected", [("count", "${count}")])
@@ -2483,27 +2563,39 @@ pub fn draw_row(
     }
     let preview_st = v.style(wf.app.theme.text_style(font_size(scale) * PREVIEW_FONT_RATIO, preview_color))
     let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
-    let check_border = if checked { pal.accent } else { pal.fg_muted }
-    let check_bg: Option<ui.Color> = if checked { .Some(pal.accent) } else { .None }
-    let check_st = v.style(ui.Style {
-        bg: check_bg
-        border: .Some(check_border)
-        border_w: 1.0
-        radius: SELECTION_CHECK_SIZE * scale * 0.5
-    })
-    let badge_pop = v.spring("unread-pop-${index}", if row.unread > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
-    let badge_opacity = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
-    let badge_st = v.style(ui.Style {
-        bg: .Some(color_hex(GREEN, 1.0))
-        radius: 999.0
-        opacity: badge_opacity
-    })
-    let badge_txt = v.style(wf.app.theme.semi_style(UNREAD_FONT_SIZE * scale, color_hex(BADGE_TEXT, 1.0)))
+    let check_st_opt = if selecting {
+        let check_border = if checked { pal.accent } else { pal.fg_muted }
+        let check_bg: Option<ui.Color> = if checked { .Some(pal.accent) } else { .None }
+        Option<ui.StyleId>.Some(v.style(ui.Style {
+            bg: check_bg
+            border: .Some(check_border)
+            border_w: 1.0
+            radius: SELECTION_CHECK_SIZE * scale * 0.5
+        }))
+    } else {
+        Option<ui.StyleId>.None
+    }
+    let badge_st_opt = if row.unread > 0u32 {
+        let badge_pop = v.spring("unread-pop-${index}", 1.0, ui.motion.POP)
+        let badge_opacity = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
+        Option<ui.StyleId>.Some(v.style(ui.Style {
+            bg: .Some(color_hex(GREEN, 1.0))
+            radius: 999.0
+            opacity: badge_opacity
+        }))
+    } else {
+        Option<ui.StyleId>.None
+    }
+    let badge_txt_opt = if row.unread > 0u32 {
+        Option<ui.StyleId>.Some(v.style(wf.app.theme.semi_style(UNREAD_FONT_SIZE * scale, color_hex(BADGE_TEXT, 1.0))))
+    } else {
+        Option<ui.StyleId>.None
+    }
     let pad_y = ROW_PAD_Y * scale
     let title_line = title_line_height(scale)
     let preview_line = preview_line_height(scale)
-    let title_text = wf.app.uix.ellipsize_chars(row.title.clone(), 30u64)
-    let preview_text = wf.app.uix.ellipsize_chars(row.preview.clone(), 52u64)
+    let title_text = wf.app.uix.ellipsize_chars(row.title, 30u64)
+    let preview_text = wf.app.uix.ellipsize_chars(row.preview, 52u64)
     v.row("chat-row-${index}", ui.Box {
         w: .Fill
         h: .Fixed { pt: chat_row_pitch(scale) }
@@ -2516,6 +2608,7 @@ pub fn draw_row(
         v.on_click(SidebarMsg.RowClicked { chat_id: chat_id.clone() })
         v.describe_heading()
         if selecting {
+            let check_st = check_st_opt ?? ui.StyleId.none()
             v.row("sel", ui.Box {
                 w: .Fixed { pt: SELECTION_CHECK_SIZE * scale }
                 h: .Fixed { pt: SELECTION_CHECK_SIZE * scale }
@@ -2595,7 +2688,7 @@ pub fn draw_row(
             gap: ROW_LINE_GAP * scale
         }) { mut v =>
             v.row("time-line", ui.Box { w: .Hug, h: .Fixed { pt: title_line }, align: .Center }) { mut v =>
-                v.text("time", row.time.clone(), time_st)
+                v.text("time", row.time, time_st)
             }
             v.row("flags-line", ui.Box {
                 w: .Hug
@@ -2613,7 +2706,9 @@ pub fn draw_row(
                     wf.app.uix.icon_view(mut v, "flag-pin", ROW_FLAG_ICON * scale, wf.app.icons.Icon.Pin, pal.fg_muted, 1.7)
                 }
                 if row.unread > 0u32 {
-                    let label = row.unread_label.clone()
+                    let label = row.unread_label
+                    let badge_st = badge_st_opt ?? ui.StyleId.none()
+                    let badge_txt = badge_txt_opt ?? ui.StyleId.none()
                     v.row("unread-badge", ui.Box {
                         w: .Hug
                         h: .Fixed { pt: UNREAD_HEIGHT * scale }
@@ -2623,7 +2718,7 @@ pub fn draw_row(
                         pad: ui.Insets.xy(UNREAD_PAD_X * scale, 0.0)
                         style: badge_st
                     }) { mut v =>
-                        v.text("unread-count", label.clone(), badge_txt)
+                        v.text("unread-count", label, badge_txt)
                     }
                 }
             }
@@ -2693,7 +2788,7 @@ priv fn draw_footer(
         gap: 4.0 * scale
         pad: ui.Insets { left: 12.0 * scale, top: SYNC_FOOTER_PAD_TOP * scale, right: 12.0 * scale, bottom: 0.0 }
     }) { mut v =>
-        v.text("sync-status", local_status(state.clone()), status_st)
+        v.text("sync-status", local_status(state), status_st)
         v.row("sync-track", ui.Box {
             w: .Fill
             h: .Fixed { pt: SYNC_BAR_HEIGHT * scale }
@@ -2728,8 +2823,27 @@ priv fn draw_list(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
+    let key = visible_ids_cache_key(state, store)
+    if state.cached_visible_key == key {
+        let ids = state.cached_visible_ids
+        draw_list_with_ids(mut v, state, store, avatars, pal, scale, catalog, ids)
+    } else {
+        let ids = compute_visible_chat_ids(state, store)
+        draw_list_with_ids(mut v, state, store, avatars, pal, scale, catalog, ids)
+    }
+}
+
+priv fn draw_list_with_ids(
+    mut v: ui.View<SidebarMsg>,
+    state: SidebarState,
+    store: wf.model.Store,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    ids: Vec<str>,
+) {
     let search_active_now = search_active(state.query)
-    let ids = visible_chat_ids(state, store)
     let selecting = state.selection.is_some()
     if search_active_now {
         let query_len = std.text.char_count(state.query.trim())
@@ -2882,15 +2996,19 @@ priv fn draw_chat_id_row(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
-    match store.chat_by_id(chat_id) {
-        .Some(chat) => {
-            let row = build_row(state, chat, store, catalog)
-            let checked = selection_has(state, row.id)
-            let image_id = match avatars.lookup_str(row.id) {
-                .Some(value) => value,
-                .None => ui.ImageId.none()
+    match store.chat_index.lookup_str(chat_id) {
+        .Some(slot) => {
+            let idx = slot
+            if idx < store.chats.len() && store.chats[idx].id == chat_id {
+                let chat = store.chats[idx]
+                let row = build_row(state, chat, store, catalog)
+                let checked = selection_has(state, row.id)
+                let image_id = match avatars.lookup_str(row.id) {
+                    .Some(value) => value,
+                    .None => ui.ImageId.none()
+                }
+                draw_row(mut v, index, row, selecting, checked, image_id, pal, scale, state.emoji)
             }
-            draw_row(mut v, index, row, selecting, checked, image_id, pal, scale, state.emoji)
         },
         .None => ()
     }
@@ -2915,7 +3033,7 @@ pub fn draw_archived(
     let ids = archived_chat_ids(store)
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.row("archived-column", ui.Box {
-        w: .Fixed { pt: column_width(state.clone()) }
+        w: .Fixed { pt: column_width(state) }
         h: .Fill
         style: root_st
     }) { mut v =>
@@ -3921,7 +4039,7 @@ pub fn draw(
     catalog: wf.i18n.Catalog,
 ) {
     let scale = normalized_scale(state.scale)
-    let width = column_width(state.clone())
+    let width = column_width(state)
     let border_color = if state.chat_list_focused { pal.border_focus } else { pal.border }
     // La columna hereda el fondo de la app (background), como el oraculo.
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
@@ -3946,13 +4064,13 @@ pub fn draw(
                         style: focus_st
                     })
                 }
-                draw_header(mut v, state.clone(), pal, scale, catalog)
-                draw_filters(mut v, state.clone(), pal, scale, catalog)
+                draw_header(mut v, state, pal, scale, catalog)
+                draw_filters(mut v, state, pal, scale, catalog)
                 draw_list(
                     mut v,
-                    state.clone(),
+                    state,
                     store,
-                    avatars.clone(),
+                    avatars,
                     pal,
                     scale,
                     catalog,
@@ -3961,7 +4079,7 @@ pub fn draw(
             wf.app.uix.divider_v(mut v, "sidebar-border", border_color)
         }
         if state.filter_menu_open {
-            draw_filter_menu(mut v, state.clone(), pal, scale, catalog)
+            draw_filter_menu(mut v, state, pal, scale, catalog)
         }
         if state.list_menu_open {
             draw_list_menu(mut v, pal, scale, catalog)
@@ -3970,7 +4088,7 @@ pub fn draw(
             .Some(menu) => draw_context_menu(
                 mut v,
                 menu,
-                state.clone(),
+                state,
                 store,
                 pal,
                 scale,
@@ -3982,7 +4100,7 @@ pub fn draw(
             .Some(menu) => draw_chat_menu(
                 mut v,
                 menu,
-                state.clone(),
+                state,
                 store,
                 pal,
                 scale,
@@ -3994,7 +4112,7 @@ pub fn draw(
             .Some(menu) => draw_sound_menu(
                 mut v,
                 menu,
-                state.clone(),
+                state,
                 store,
                 pal,
                 scale,

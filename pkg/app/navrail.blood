@@ -442,11 +442,11 @@ pub fn draw(
         }, { mut v =>
             let now_u64 = if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
             for i in 0..top.len() {
-                draw_button(mut v, top[i], scale, pal, catalog.clone(), now_u64, state.reduced_motion)
+                draw_button(mut v, top[i], scale, pal, catalog, now_u64, state.reduced_motion)
             }
             v.spacer("nav-rail-spacer", .Fill, .Fill)
             for i in 0..bottom.len() {
-                draw_button(mut v, bottom[i], scale, pal, catalog.clone(), now_u64, state.reduced_motion)
+                draw_button(mut v, bottom[i], scale, pal, catalog, now_u64, state.reduced_motion)
             }
         })
         wf.app.uix.divider_v(mut v, "nav-rail-border", pal.border)
@@ -463,7 +463,7 @@ priv fn draw_button(
     reduced_motion: bool,
 ) {
     let action = button.action
-    let label = action.label(catalog.clone())
+    let label = action.label(catalog)
     let active = button.active
     let enabled = button.enabled
     let size = BUTTON_SIZE * scale
@@ -481,8 +481,12 @@ priv fn draw_button(
         radius: size * 0.5
         opacity: if enabled { 1.0 } else { 0.4 }
     })
-    let badge_pop = v.spring("nav-badge-pop-${label}", if button.badge > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
-    let badge_alpha = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
+    let badge_alpha = if button.badge > 0u32 {
+        let badge_pop = v.spring("nav-badge-pop-${label}", 1.0, ui.motion.POP)
+        if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
+    } else {
+        0.0
+    }
     let key = "nav-rail-button-${label}"
     // v.stack superpone el badge y el punto arriba a la derecha del boton,
     // como el posicionamiento absoluto del oraculo.
@@ -495,7 +499,7 @@ priv fn draw_button(
             v.on_click(NavRailMsg.Select { action: action })
         }
         let flags = if enabled { 0u8 } else { ui.DISABLED }
-        v.describe(flags, label.clone())
+        v.describe(flags, label)
         v.row("nav-rail-glyph", ui.Box {
             w: .Fill
             h: .Fill

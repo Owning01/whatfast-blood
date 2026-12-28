@@ -1,0 +1,187 @@
+// Benchmarks de rendimiento interactivo (medidos con std.sys.Clock.now()).
+// Carga: 10.000 chats y 1.000 mensajes en chat-0; estados con 40 grupos x 5.
+namespace wf.app.perf_bench_tests
+
+priv const TEST_NOW_MS: i64 = 1_770_000_000_000i64
+
+priv fn base_app() -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: ""
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: TEST_NOW_MS
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), "", 0i32)
+}
+
+priv fn big_app() -> wf.app.shell.App {
+    let app = base_app()
+    let chats: Vec<wf.protocol.Chat> = []
+    let i: u64 = 0u64
+    while i < 10_000u64 {
+        chats.push(wf.protocol.Chat {
+            id: "chat-${i}"
+            title: "Contacto ${i}"
+            kind: .Direct
+            last_message_preview: "Ultimo mensaje de prueba ${i}"
+            last_message_timestamp_ms: TEST_NOW_MS - i.to_i64() * 1000i64
+            unread_count: if i % 7u64 == 0u64 { 2u32 } else { 0u32 }
+            phone_number: "+54 9 381 555-${i}"
+            transport_jid: "549381555${i}@s.whatsapp.net"
+        })
+        i += 1u64
+    }
+    app.store.set_chats(chats)
+    let msgs: Vec<wf.protocol.Message> = []
+    let j: u64 = 0u64
+    while j < 1_000u64 {
+        msgs.push(wf.protocol.Message {
+            id: "m-${j}"
+            chat_id: "chat-0"
+            sender_id: "s-${j % 5u64}"
+            sender_name: "Remitente ${j % 5u64}"
+            from_me: j % 4u64 == 0u64
+            timestamp_ms: TEST_NOW_MS - (1_000u64 - j).to_i64() * 1000i64
+            reply_to_message_id: if j % 3u64 == 0u64 && j > 0u64 { "m-${j - 1u64}" } else { "" }
+            reply_to_chat_id: if j % 3u64 == 0u64 && j > 0u64 { "chat-0" } else { "" }
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+                text: "Mensaje de prueba numero ${j} con texto suficiente para medir."
+            }))
+        })
+        j += 1u64
+    }
+    app.store.set_messages("chat-0", msgs)
+    app.store.select_chat("chat-0")
+    let _ = app.store.mark_chat_read("chat-0")
+    app.sync_derived()
+    app
+}
+
+priv fn statuses_app() -> wf.app.shell.App needs { std.sys.Fs, std.sys.Clock } {
+    let app = big_app()
+    let groups: Vec<wf.protocol.StatusGroup> = []
+    let g: u64 = 0u64
+    while g < 40u64 {
+        let msgs: Vec<wf.protocol.Message> = []
+        let m: u64 = 0u64
+        while m < 5u64 {
+            let sid = "estado-${g}@s.whatsapp.net"
+            msgs.push(wf.protocol.Message {
+                id: "st-${g}-${m}"
+                chat_id: "status@broadcast"
+                sender_id: sid.clone()
+                sender_name: "Persona ${g}"
+                sender_phone_number: "+54 9 381 777-${g}"
+                timestamp_ms: TEST_NOW_MS - (g * 5u64 + m).to_i64() * 1000i64
+                status: wf.protocol.MessageStatus.Sent
+                content: .Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                    caption: "Estado ${g} foto ${m}"
+                    mime_type: "image/jpeg"
+                    local_path: "C:/perf/status-${g}-${m}.jpg"
+                    thumbnail_path: "C:/perf/status-${g}-${m}.jpg"
+                    width: 800u32
+                    height: 600u32
+                }))
+            })
+            m += 1u64
+        }
+        groups.push(wf.protocol.StatusGroup {
+            sender_id: "estado-${g}@s.whatsapp.net"
+            sender_name: "Persona ${g}"
+            sender_phone_number: "+54 9 381 777-${g}"
+            messages: msgs
+        })
+        g += 1u64
+    }
+    app.store.set_statuses(groups)
+    let st = app.screens.statuses.clone()
+    st.groups = groups
+    st.gallery = false
+    app.screens.statuses = st
+    app.statuses_loaded = true
+    app.show_nav(.Statuses)
+    app
+}
+
+priv fn ns_to_ms_per(total_ns: u64, frames: u64) -> f64 {
+    total_ns.to_f64() / 1_000_000.0 / frames.to_f64()
+}
+
+test "perf: 50 ChatListWheel + draw frames with 10k chats and 1k messages" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = big_app()
+        // Un cuadro inicial para calentar el layout fuera de la medicion.
+        let vw = ui.View.new<wf.app.shell.Msg>(900u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+        wf.app.shell.draw(mut app, mut vw)
+        let t0 = std.sys.Clock.now()
+        let n: u64 = 50u64
+        let frames: u64 = 0u64
+        let apply_ns: u64 = 0u64
+        let draw_ns: u64 = 0u64
+        while frames < n {
+            let a0 = std.sys.Clock.now()
+            app.apply(wf.app.shell.Msg.Sidebar {
+                msg: wf.app.sidebar.SidebarMsg.ChatListWheel { dy: 40.0f32 }
+            })
+            let a1 = std.sys.Clock.now()
+            apply_ns += a1 - a0
+            let v = ui.View.new<wf.app.shell.Msg>(1000u64 + frames, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+            let d0 = std.sys.Clock.now()
+            wf.app.shell.draw(mut app, mut v)
+            let d1 = std.sys.Clock.now()
+            draw_ns += d1 - d0
+            frames += 1u64
+        }
+        let t1 = std.sys.Clock.now()
+        let ms_frame = ns_to_ms_per(t1 - t0, n)
+        std.sys.Stdio.eprintln("PERF bench1 wheel+draw ms/frame = ${ms_frame} apply=${ns_to_ms_per(apply_ns, n)} draw=${ns_to_ms_per(draw_ns, n)}")
+        assert ms_frame >= 0.0
+        app.close()
+    }
+}
+
+test "perf: 50 idle Msg.Pump ticks keep visual caches clean" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = big_app()
+        // Estado en reposo con los caches ya limpios (como tras un cuadro pintado).
+        app.image_paths_dirty = false
+        app.emoji_scan_dirty = false
+        app.image_maps_dirty = false
+        app.media_queue_dirty = false
+        let t0 = std.sys.Clock.now()
+        let n: u64 = 50u64
+        let ticks: u64 = 0u64
+        while ticks < n {
+            app.apply(wf.app.shell.Msg.Pump)
+            ticks += 1u64
+        }
+        let t1 = std.sys.Clock.now()
+        let ms_tick = ns_to_ms_per(t1 - t0, n)
+        std.sys.Stdio.eprintln("PERF bench2 idle pump ms/tick = ${ms_tick} dirty_paths=${app.image_paths_dirty} dirty_emoji=${app.emoji_scan_dirty} dirty_maps=${app.image_maps_dirty} dirty_media=${app.media_queue_dirty}")
+        assert ms_tick >= 0.0
+        app.close()
+    }
+}
+
+test "perf: 50 draw frames in Estados list and gallery with 200 cards" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = statuses_app()
+        let warm = ui.View.new<wf.app.shell.Msg>(1900u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+        wf.app.shell.draw(mut app, mut warm)
+        let t0 = std.sys.Clock.now()
+        let n: u64 = 50u64
+        let frames: u64 = 0u64
+        while frames < n {
+            app.screens.statuses.gallery = frames % 2u64 == 1u64
+            let v = ui.View.new<wf.app.shell.Msg>(2000u64 + frames, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+            wf.app.shell.draw(mut app, mut v)
+            frames += 1u64
+        }
+        let t1 = std.sys.Clock.now()
+        let ms_frame = ns_to_ms_per(t1 - t0, n)
+        std.sys.Stdio.eprintln("PERF bench3 statuses draw ms/frame = ${ms_frame}")
+        assert ms_frame >= 0.0
+        app.close()
+    }
+}

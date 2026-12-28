@@ -3097,7 +3097,35 @@ priv fn draw_list(
             }, { mut v =>
                 v.text("recent-label", catalog.t(TEXT_RECENT), recent_st)
             })
-            for k in 0..visible.len() {
+            let n_vis = visible.len()
+            let row_h = 68.0 * scale
+            let first: u64 = 0u64
+            let end: u64 = n_vis
+            if n_vis > 25u64 {
+                let s_bits = v.scope_id().child("statuses-list").bits
+                match wf.app.scrollbar.find_sample(state.scrolls, s_bits) {
+                    .Some(s) => {
+                        let overscan = 500.0 * scale
+                        let head_h = 150.0 * scale
+                        let lo = std.f32.max(s.offset - head_h - overscan, 0.0)
+                        let hi = std.f32.max(s.offset - head_h, 0.0) + std.f32.max(s.view_h, 400.0) + overscan
+                        let f_idx = std.f32.floor(lo / row_h).to_u64()
+                        let e_idx = std.f32.ceil(hi / row_h).to_u64() + 1u64
+                        first = if f_idx < n_vis { f_idx } else { n_vis }
+                        end = if e_idx < n_vis { e_idx } else { n_vis }
+                    },
+                    .None => {
+                        first = 0u64
+                        end = if 25u64 < n_vis { 25u64 } else { n_vis }
+                    },
+                }
+            }
+            let top_h = first.to_f32() * row_h
+            let bot_h = (n_vis - end).to_f32() * row_h
+            if top_h > 0.0 {
+                v.rect("status-top-spacer", ui.Box { w: .Fill, h: .Fixed { pt: top_h } })
+            }
+            for k in first..end {
                 let gi = visible[k]
                 let group = groups[gi]
                 draw_status_row(
@@ -3113,6 +3141,9 @@ priv fn draw_list(
                     catalog,
                     now_ms,
                 )
+            }
+            if bot_h > 0.0 {
+                v.rect("status-bot-spacer", ui.Box { w: .Fill, h: .Fixed { pt: bot_h } })
             }
         })
     })
@@ -3476,17 +3507,18 @@ priv fn draw_gallery(
     now_ms: i64,
     avail_override: f32,
 ) {
-    let groups = state.groups.clone()
+    let groups = state.groups
     let visible: Vec<u64> = []
     for i in 0..groups.len() {
-        let group = groups[i].clone()
-        let muted = state.muted_senders.contains(group.sender_id.clone())
+        let group = groups[i]
+        let muted = state.muted_senders.contains(group.sender_id)
         if !muted && !group.messages.is_empty() {
             visible.push(i)
         }
     }
     let vp = v.vp()
     let card_w = GALLERY_CARD_WIDTH * scale
+    let card_h = GALLERY_CARD_HEIGHT * scale
     let gap = GALLERY_CARD_GAP * scale
     let available = if avail_override > 0.0 {
         std.f32.max(avail_override, card_w)
@@ -3495,6 +3527,50 @@ priv fn draw_gallery(
     }
     let raw_cols = std.f32.floor((available + gap) / (card_w + gap))
     let cols = if raw_cols < 1.0 { 1u64 } else if raw_cols > 12.0 { 12u64 } else { raw_cols.to_u64() }
+    let n_vis = visible.len()
+    let g_first: u64 = 0u64
+    let g_end: u64 = n_vis
+    let g_top: f32 = 0.0
+    let g_bot: f32 = 0.0
+    if n_vis > 10u64 {
+        let block_offsets: Vec<f32> = []
+        let block_heights: Vec<f32> = []
+        let y: f32 = 0.0
+        for k in 0..n_vis {
+            let count = groups[visible[k]].messages.len()
+            let nrows = (count + cols - 1u64) / cols
+            let bh = 44.0 * scale + nrows.to_f32() * (card_h + gap) + 14.0 * scale
+            block_offsets.push(y)
+            block_heights.push(bh)
+            y = y + bh + 14.0 * scale
+        }
+        let s_bits = v.scope_id().child("statuses-gallery").bits
+        match wf.app.scrollbar.find_sample(state.scrolls, s_bits) {
+            .Some(s) => {
+                let overscan = 500.0 * scale
+                let lo = std.f32.max(s.offset - overscan, 0.0)
+                let hi = s.offset + std.f32.max(s.view_h, 400.0) + overscan
+                let f_idx: u64 = 0u64
+                while f_idx < n_vis && block_offsets[f_idx] + block_heights[f_idx] < lo {
+                    f_idx += 1u64
+                }
+                let e_idx = f_idx
+                while e_idx < n_vis && block_offsets[e_idx] <= hi {
+                    e_idx += 1u64
+                }
+                g_first = f_idx
+                g_end = if e_idx > f_idx { e_idx } else { std.num.min<u64>(f_idx + 1u64, n_vis) }
+            },
+            .None => {
+                g_first = 0u64
+                g_end = if 8u64 < n_vis { 8u64 } else { n_vis }
+            },
+        }
+        if g_first < n_vis { g_top = block_offsets[g_first] }
+        if g_end > 0u64 && g_end - 1u64 < n_vis {
+            g_bot = std.f32.max(y - (block_offsets[g_end - 1u64] + block_heights[g_end - 1u64]), 0.0)
+        }
+    }
     v.scroll("statuses-gallery", ui.Box {
         w: .Fill
         h: .Fill
@@ -3527,16 +3603,19 @@ priv fn draw_gallery(
                 })
                 return
             }
-            for k in 0..visible.len() {
+            if g_top > 0.0 {
+                v.rect("gallery-top-spacer", ui.Box { w: .Fill, h: .Fixed { pt: g_top } })
+            }
+            for k in g_first..g_end {
                 let gi = visible[k]
-                let group = groups[gi].clone()
-                let sender_id = group.sender_id.clone()
-                let own = group_is_own(group.clone())
-                let name = if own { catalog.t(TEXT_MY_STATUS) } else { sender_label(group.clone()) }
-                let unseen = has_unseen(state.strip.clone(), group.clone())
-                let newest = newest_status_ms(group.clone())
-                let when = status_time(newest, now_ms, tz_offset_min, catalog.clone())
-                let avatar_img = avatar_image_of(avatars.clone(), group.clone())
+                let group = groups[gi]
+                let sender_id = group.sender_id
+                let own = group_is_own(group)
+                let name = if own { catalog.t(TEXT_MY_STATUS) } else { sender_label(group) }
+                let unseen = has_unseen(state.strip, group)
+                let newest = newest_status_ms(group)
+                let when = status_time(newest, now_ms, tz_offset_min, catalog)
+                let avatar_img = avatar_image_of(avatars, group)
                 let name_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
                 let time_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
                 let dot_st = v.style(ui.Style {
@@ -3612,21 +3691,21 @@ priv fn draw_gallery(
                                 align: .Start
                             }, { mut v =>
                                 for mi in start..end {
-                                    let message = group.messages[mi].clone()
+                                    let message = group.messages[mi]
                                     draw_gallery_card(
                                         mut v,
                                         "gallery-card-${gi}-${mi}",
-                                        state.clone(),
-                                        group.clone(),
+                                        state,
+                                        group,
                                         gi,
                                         mi,
                                         message,
                                         unseen,
-                                        images.clone(),
+                                        images,
                                         pal,
                                         scale,
                                         tz_offset_min,
-                                        catalog.clone(),
+                                        catalog,
                                         now_ms,
                                     )
                                 }
@@ -3639,6 +3718,9 @@ priv fn draw_gallery(
                     })
                     wf.app.uix.divider_h(mut v, "author-divider", pal.border)
                 })
+            }
+            if g_bot > 0.0 {
+                v.rect("gallery-bot-spacer", ui.Box { w: .Fill, h: .Fixed { pt: g_bot } })
             }
         })
     })
@@ -3660,7 +3742,9 @@ priv fn draw_gallery_card(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
 ) {
-    let _ = (state.clone(), group.clone(), catalog.clone(), now_ms)
+    let _ = state
+    let _ = catalog
+    let _ = now_ms
     let card_w = GALLERY_CARD_WIDTH * scale
     let card_h = GALLERY_CARD_HEIGHT * scale
     // oraculo render_gallery_card: rounded_lg, borde 1 (accent si no visto),

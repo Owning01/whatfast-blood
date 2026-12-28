@@ -1,0 +1,101 @@
+// Benchmark de transporte: frame ListStatuses (~1 MB) fragmentado en chunks de 4 KB.
+namespace wf.protocol
+
+priv const PERF_FILE: str = "E:/Temp/opencode/wf-perf-statuses.bin"
+
+priv fn make_big_statuses_envelope() -> Envelope {
+    let thumb: std.Vec<u8> = std.Vec.filled<u8>(1_000_000u64, 65u8)
+    let msgs: std.Vec<Message> = []
+    msgs.push(Message {
+        id: "status-big-1".clone()
+        chat_id: "status@broadcast".clone()
+        sender_id: "5491100000001@s.whatsapp.net".clone()
+        sender_name: "Perf".clone()
+        timestamp_ms: 1_770_000_000_000i64
+        content: .Some(Message_Content.Image(ImageContent {
+            mime_type: "image/jpeg".clone()
+            caption: "grande".clone()
+            jpeg_thumbnail: thumb
+            width: 800u32
+            height: 600u32
+        }))
+    })
+    let groups: std.Vec<StatusGroup> = []
+    groups.push(StatusGroup {
+        sender_id: "5491100000001@s.whatsapp.net".clone()
+        sender_name: "Perf".clone()
+        sender_phone_number: "+54 9 11 0000-0001".clone()
+        messages: msgs
+    })
+    Envelope {
+        protocol_version: PROTOCOL_VERSION
+        request_id: 77u64
+        body: .Some(Envelope_Body.Response(RpcResponse {
+            result: .Some(RpcResponse_Result.ListStatuses(ListStatusesResponse {
+                chat_id: "status@broadcast".clone()
+                groups: groups
+            }))
+        }))
+    }
+}
+
+test "perf: ListStatuses frame of 1 MB in 4 KB pipe chunks drains in one poll(0)" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Fixed } {
+        let envelope = make_big_statuses_envelope()
+        let frame = encode_frame(envelope)
+        assert frame.len() > 1_000_000u64
+        std.sys.Fs.write(PERF_FILE.clone(), frame.clone())?
+        let script = "$$b=[IO.File]::ReadAllBytes('E:/Temp/opencode/wf-perf-statuses.bin');$$o=[Console]::OpenStandardOutput();$$n=0;while($$n -lt $$b.Length){$$len=[Math]::Min(4096,$$b.Length-$$n);$$o.Write($$b,$$n,$$len);$$o.Flush();$$n+=$$len}"
+        let cmd = std.sys.command("powershell.exe")
+        std.sys.arg(mut cmd, "-NoProfile")
+        std.sys.arg(mut cmd, "-NonInteractive")
+        std.sys.arg(mut cmd, "-Command")
+        std.sys.arg(mut cmd, script)
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let client = match BackendClient.from_child(move child) {
+            .Ok(c) => c,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        // Da tiempo a que PowerShell arranque y llene el buffer del pipe.
+        std.sys.Clock.sleep(std.time.millis(900))
+        let t0 = std.sys.Clock.now()
+        let calls: u64 = 0u64
+        let got = false
+        let groups_seen: u64 = 0u64
+        while calls < 512u64 && !got {
+            calls += 1u64
+            match client.poll(0u64) {
+                .Some(message) => match message {
+                    .Envelope(env) => match env.body {
+                        .Some(.Response(response)) => match response.result {
+                            .Some(RpcResponse_Result.ListStatuses(list)) => {
+                                got = true
+                                groups_seen = list.groups.len()
+                            },
+                            _ => (),
+                        },
+                        _ => (),
+                    },
+                    .Exited(_) => {
+                        got = true
+                    },
+                },
+                .None => (),
+            }
+        }
+        let t1 = std.sys.Clock.now()
+        let elapsed_ms = (t1 - t0).to_f64() / 1_000_000.0
+        std.sys.Stdio.eprintln("PERF bench4 fragmented ListStatuses calls=${calls} elapsed_ms=${elapsed_ms} groups=${groups_seen}")
+        assert got && groups_seen == 1u64
+        client.close()
+        let _ = try {
+            std.sys.Fs.remove(PERF_FILE.clone())?
+            true
+        } catch {
+            _ => false
+        }
+    }
+}

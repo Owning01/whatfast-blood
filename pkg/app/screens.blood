@@ -1303,16 +1303,16 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             )
             return
         }
-        let groups = statuses.groups.clone()
+        let groups = statuses.groups
         let visible: Vec<u64> = []
         for i in 0..groups.len() {
-            let group = groups[i].clone()
-            let muted = statuses.muted_senders.contains(group.sender_id.clone())
-            if !muted && !wf.app.statuses.group_is_own(group.clone()) && !group.messages.is_empty() {
+            let group = groups[i]
+            let muted = statuses.muted_senders.contains(group.sender_id)
+            if !muted && !wf.app.statuses.group_is_own(group) && !group.messages.is_empty() {
                 visible.push(i)
             }
         }
-        let avatars = ctx.avatars.clone()
+        let avatars = ctx.avatars
         // La barra de estados del oraculo (sidebar.rs:551) va superpuesta al
         // borde derecho del area desplazable, igual para lista y galeria.
         v.stack("inline-statuses-body", ui.Box {
@@ -1328,13 +1328,13 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                 // contactos (draw_list del oraculo la dibuja antes del vacio).
                 draw_inline_own_status(
                     mut v,
-                    statuses.clone(),
-                    avatars.clone(),
+                    statuses,
+                    avatars,
                     pal,
                     scale,
                     tz,
                     now,
-                    catalog.clone(),
+                    catalog,
                 )
                 // El oraculo solo dibuja la fila propia y, si hay grupos, la
                 // seccion RECENT con una fila por autor (sin estados extra de
@@ -1353,27 +1353,58 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                     }, { mut v =>
                         v.text("recent-label", catalog.t(wf.app.statuses.TEXT_RECENT), recent_st)
                     })
-                    for k in 0..visible.len() {
+                    let n_vis = visible.len()
+                    let row_h = 68.0 * scale
+                    let first: u64 = 0u64
+                    let end: u64 = n_vis
+                    if n_vis > 25u64 {
+                        let s_bits = v.scope_id().child("inline-statuses-list").bits
+                        match wf.app.scrollbar.find_sample(ctx.scrolls, s_bits) {
+                            .Some(s) => {
+                                let overscan = 500.0 * scale
+                                let head_h = 150.0 * scale
+                                let lo = std.f32.max(s.offset - head_h - overscan, 0.0)
+                                let hi = std.f32.max(s.offset - head_h, 0.0) + std.f32.max(s.view_h, 400.0) + overscan
+                                let f_idx = std.f32.floor(lo / row_h).to_u64()
+                                let e_idx = std.f32.ceil(hi / row_h).to_u64() + 1u64
+                                first = if f_idx < n_vis { f_idx } else { n_vis }
+                                end = if e_idx < n_vis { e_idx } else { n_vis }
+                            },
+                            .None => {
+                                first = 0u64
+                                end = if 25u64 < n_vis { 25u64 } else { n_vis }
+                            },
+                        }
+                    }
+                    let top_h = first.to_f32() * row_h
+                    let bot_h = (n_vis - end).to_f32() * row_h
+                    if top_h > 0.0 {
+                        v.rect("inline-status-top-spacer", ui.Box { w: .Fill, h: .Fixed { pt: top_h } })
+                    }
+                    for k in first..end {
                         let gi = visible[k]
                         draw_inline_status_row(
                             mut v,
                             gi,
-                            groups[gi].clone(),
-                            statuses.clone(),
-                            avatars.clone(),
+                            groups[gi],
+                            statuses,
+                            avatars,
                             pal,
                             scale,
                             tz,
                             now,
-                            catalog.clone(),
+                            catalog,
                         )
+                    }
+                    if bot_h > 0.0 {
+                        v.rect("inline-status-bot-spacer", ui.Box { w: .Fill, h: .Fixed { pt: bot_h } })
                     }
                 }
             })
             wf.app.scrollbar.draw_overlay(
                 mut v,
                 "inline-statuses-list",
-                ctx.scrolls.clone(),
+                ctx.scrolls,
                 pal,
             )
         })

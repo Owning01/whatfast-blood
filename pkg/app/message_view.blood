@@ -364,6 +364,9 @@ priv fn mention_name_has(items: Vec<str>, value: str) -> bool {
 
 /// Resuelve las menciones de una burbuja con su contexto.
 pub fn resolve_bubble_mentions(text: str, ctx: BubbleCtx) -> ResolvedMentions {
+    if ctx.mention_names.is_empty() && ctx.participants.is_none() && ctx.chats.is_empty() {
+        return ResolvedMentions { text: text.clone(), names: [] }
+    }
     resolve_text_mentions(
         text,
         ctx.participants.clone(),
@@ -531,7 +534,32 @@ priv fn runs_of(segments: Vec<wf.core.whatsapp_formatting.WhatsAppInlineSegment>
 /// usa el oraculo (negrita, cursiva, tachado, monoespaciado, codigo inline,
 /// spoiler, enlaces, menciones, citas, listas, bloques de codigo y lineas en
 /// blanco).
+priv fn plain_single_line(text: str) -> bool {
+    if text.trim().is_empty() {
+        return false
+    }
+    if text.contains("\n") || text.contains("\r") {
+        return false
+    }
+    if text.contains("*") || text.contains("_") || text.contains("~")
+        || text.contains("`") || text.contains("@") || text.contains(">")
+        || text.contains("#") || text.contains("http") || text.contains("www.")
+    {
+        return false
+    }
+    !text.starts_with("- ") && !text.starts_with("* ")
+        && !text.starts_with("+ ") && !text.starts_with("1. ")
+}
+
 pub fn format_lines(text: str, mentions: Option<Vec<str>>) -> Vec<FormatLine> {
+    // Fast path: a single plain line without marks, links, mentions, quotes or
+    // list prefixes is one TextRun; avoids tokenizing/parsing per frame.
+    if plain_single_line(text) {
+        let lines_fast: Vec<FormatLine> = []
+        let runs_fast: Vec<TextRun> = [TextRun { text: text.clone() }]
+        lines_fast.push(FormatLine { kind: .Paragraph, runs: runs_fast })
+        return lines_fast
+    }
     let options = wf.core.whatsapp_formatting.WhatsAppParseOptions { mentions: mentions.clone() }
     let blocks = wf.core.whatsapp_formatting.parse_whatsapp_text(text, options)
     let lines: Vec<FormatLine> = []
@@ -628,8 +656,23 @@ pub fn use_document(text: str, ctx: BubbleCtx) -> bool {
     if !ctx.rich_documents || !is_multiline_text(text) {
         return false
     }
+    // Sin saltos de linea, un bloque markdown solo puede empezar por marca al
+    // inicio del texto; el texto comun de una linea se rechaza sin parsear.
+    if !text.contains("\n") && !text.contains("\r") {
+        let first = text.trim()
+        if first.is_empty() {
+            return false
+        }
+        let c0 = std.text.decode_char(first, 0u64).c
+        let block_start = c0 == 0x23u32 || c0 == 0x3Eu32 || c0 == 0x2Du32
+            || c0 == 0x2Bu32 || c0 == 0x2Au32 || c0 == 0x60u32
+            || c0 == 0x7Cu32 || (c0 >= 0x30u32 && c0 <= 0x39u32)
+        if !block_start {
+            return false
+        }
+    }
     let resolved = resolve_bubble_mentions(text, ctx)
-    let opts = resolved_mention_options(resolved.clone())
+    let opts = resolved_mention_options(resolved)
     wf.app.document.parts(resolved.text, opts).is_some()
 }
 
@@ -672,7 +715,7 @@ pub fn bubble_text_of(m: wf.protocol.Message, catalog: wf.i18n.Catalog) -> str {
     if is_sticker(m) || is_view_once(m) {
         return ""
     }
-    match m.content.clone() {
+    match m.content {
         .Some(.Poll(_)) => return "",
         .Some(.Location(_)) => return "",
         .Some(.Contacts(_)) => return "",
@@ -1416,12 +1459,12 @@ pub fn bubble_with<Msg>(
     let justify = if own { ui.Justify.End } else { ui.Justify.Start }
     let tail_side = BUBBLE_TAIL_SIZE * effective_scale(ctx)
     let tail_bg = if own { ctx.pal.bubble_out_bg } else { ctx.pal.bubble_in_bg }
-    let show_tail = !is_sticker(m.clone()) && ctx.starts_cluster
-    v.row(key.clone(), ui.Box { w: .Fill, h: .Hug, justify: justify, align: .Start }, { mut v =>
+    let show_tail = !is_sticker(m) && ctx.starts_cluster
+    v.row(key, ui.Box { w: .Fill, h: .Hug, justify: justify, align: .Start }, { mut v =>
         if show_tail && !own {
             bubble_tail_canvas(mut v, "${key}-b-tail", tail_side, tail_bg, false)
         }
-        bubble_surface(mut v, "${key}-b", m.clone(), ctx, on_hit)
+        bubble_surface(mut v, "${key}-b", m, ctx, on_hit)
         if show_tail && own {
             bubble_tail_canvas(mut v, "${key}-b-tail", tail_side, tail_bg, true)
         }
@@ -1438,7 +1481,7 @@ priv fn bubble_surface<Msg>(
     let pal = ctx.pal
     let scale = effective_scale(ctx)
     let own = m.from_me
-    let sticker = is_sticker(m.clone())
+    let sticker = is_sticker(m)
     let fg = if own { pal.bubble_out_fg } else { pal.bubble_in_fg }
     let bg = if own { pal.bubble_out_bg } else { pal.bubble_in_bg }
     let meta_fg = if own { pal.bubble_out_fg.with_alpha(0.72) } else { pal.fg_muted }
@@ -1474,26 +1517,26 @@ priv fn bubble_surface<Msg>(
         style: bubble_st
     }, { mut v =>
         if ctx.is_group && !own {
-            sender_header(mut v, "${key}-sender", m.clone(), ctx, on_hit)
+            sender_header(mut v, "${key}-sender", m, ctx, on_hit)
         }
         if m.forwarding_score > 0u32 {
             forwarded_badge(mut v, "${key}-fwd", ctx)
         }
-        match reply_meta(m.clone(), ctx) {
+        match reply_meta(m, ctx) {
             .Some(meta) => quote_block(mut v, "${key}-quote", meta, ctx, fg, meta_fg, on_hit),
             .None => (),
         }
-        if is_view_once(m.clone()) {
-            view_once_block(mut v, "${key}-viewonce", m.clone(), ctx, fg, meta_fg)
+        if is_view_once(m) {
+            view_once_block(mut v, "${key}-viewonce", m, ctx, fg, meta_fg)
         }
-        match m.content.clone() {
-            .Some(.Text(text_content)) => match text_content.link_preview.clone() {
+        match m.content {
+            .Some(.Text(text_content)) => match text_content.link_preview {
                 .Some(preview) => link_preview_block(mut v, "${key}-link", preview, ctx, fg, meta_fg),
                 .None => (),
             },
             .Some(.Image(image)) => image_block(mut v, "${key}-image", image, ctx, meta_fg, on_hit),
             .Some(.Attachment(attachment)) => {
-                if wf.app.attachments.is_video(attachment.clone()) {
+                if wf.app.attachments.is_video(attachment) {
                     video_block(mut v, "${key}-video", attachment, ctx, on_hit)
                 } else {
                     attachment_block(mut v, "${key}-att", attachment, ctx, fg, meta_fg)
@@ -1514,38 +1557,60 @@ priv fn bubble_surface<Msg>(
             }
             _ => (),
         }
-        let text = bubble_text_of(m.clone(), ctx.catalog)
-        if !text.is_empty() {
-            if m.revoked {
-                let deleted_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, pal.fg_muted))
-                wf.app.emoji_color.text_with_emoji(mut v, "${key}-deleted", text.clone(), deleted_st, BUBBLE_FONT_SIZE * scale, ctx.emoji.clone())
-            } else if use_document(text.clone(), ctx.clone()) {
-                let resolved = resolve_bubble_mentions(text.clone(), ctx.clone())
-                let opts = resolved_mention_options(resolved.clone())
-                match wf.app.document.parts(resolved.text, opts) {
-                    .Some(parts) => {
-                        let doc_style = wf.app.document.DocumentStyle {
-                            scale: scale
-                            font_size: BUBBLE_FONT_SIZE * scale
-                            text: fg
-                            muted: meta_fg
-                            border: pal.border
-                            surface: pal.bg_elevated
-                            accent: pal.accent
-                            dark: pal.is_dark
-                            max_width: text_width(ctx)
-                            emoji: ctx.emoji.clone()
-                        }
-                        wf.app.document.render_document(mut v, "${key}-doc", parts, doc_style, ctx.catalog)
+        let text_drawn = false
+        if !m.revoked {
+            match m.content {
+                .Some(.Text(tc)) => {
+                    let raw = tc.text
+                    if plain_single_line(raw)
+                        && !(ctx.emoji.enabled && wf.app.emoji_color.has_emoji(raw))
+                        && !use_document(raw, ctx)
+                    {
+                        let body_st = v.style(ui.Style {
+                            color: .Some(fg)
+                            font: ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR)
+                        })
+                        v.text_box("${key}-text-wrap", raw, ui.Sizing.Hug, ui.Sizing.Hug, body_st)
+                        text_drawn = true
                     }
-                    .None => draw_formatted(mut v, "${key}-text", text.clone(), ctx, fg),
                 }
-            } else {
-                draw_formatted(mut v, "${key}-text", text.clone(), ctx, fg)
+                _ => ()
             }
         }
-        meta_row(mut v, "${key}-meta", m.clone(), ctx, meta_fg)
-        let reactions = reaction_counts(m.clone())
+        if !text_drawn {
+            let text = bubble_text_of(m, ctx.catalog)
+            if !text.is_empty() {
+                if m.revoked {
+                    let deleted_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, pal.fg_muted))
+                    wf.app.emoji_color.text_with_emoji(mut v, "${key}-deleted", text, deleted_st, BUBBLE_FONT_SIZE * scale, ctx.emoji)
+                } else if use_document(text, ctx) {
+                    let resolved = resolve_bubble_mentions(text, ctx)
+                    let opts = resolved_mention_options(resolved)
+                    match wf.app.document.parts(resolved.text, opts) {
+                        .Some(parts) => {
+                            let doc_style = wf.app.document.DocumentStyle {
+                                scale: scale
+                                font_size: BUBBLE_FONT_SIZE * scale
+                                text: fg
+                                muted: meta_fg
+                                border: pal.border
+                                surface: pal.bg_elevated
+                                accent: pal.accent
+                                dark: pal.is_dark
+                                max_width: text_width(ctx)
+                                emoji: ctx.emoji.clone()
+                            }
+                            wf.app.document.render_document(mut v, "${key}-doc", parts, doc_style, ctx.catalog)
+                        }
+                        .None => draw_formatted(mut v, "${key}-text", text, ctx, fg),
+                    }
+                } else {
+                    draw_formatted(mut v, "${key}-text", text, ctx, fg)
+                }
+            }
+        }
+        meta_row(mut v, "${key}-meta", m, ctx, meta_fg)
+        let reactions = reaction_counts(m)
         if !reactions.is_empty() {
             reactions_row(mut v, "${key}-rx", reactions, ctx, fg, on_hit)
         }
@@ -1566,7 +1631,7 @@ priv fn sender_header<Msg>(
     on_hit: |BubbleHit| -> Option<Msg>,
 ) {
     let scale = effective_scale(ctx)
-    let name = sender_display_name(m.clone(), ctx)
+    let name = sender_display_name(m, ctx)
     let seed = if !m.sender_id.trim().is_empty() {
         m.sender_id.trim().clone()
     } else {
@@ -1577,15 +1642,15 @@ priv fn sender_header<Msg>(
         .None => wf.app.theme.identity_color(seed, ctx.pal.is_dark),
     }
     let name_st = v.style(wf.app.theme.semi_style(12.0 * scale, color))
-    let show_phone = sender_shows_phone(m.clone(), name.clone())
+    let show_phone = sender_shows_phone(m, name)
     let phone_st = v.style(wf.app.theme.text_style(10.5 * scale, ctx.pal.fg_muted))
-    let phone_text = wf.core.phone.format(m.sender_phone_number.trim().clone())
+    let phone_text = wf.core.phone.format(m.sender_phone_number.trim())
     v.row("${key}-row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 * scale }, { mut v =>
         match on_hit(BubbleHit.Sender) {
             .Some(msg) => v.on_click(move msg),
             .None => (),
         }
-        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-name", name.clone(), ui.Sizing.Hug, ui.Sizing.Hug, name_st, 12.0 * scale, ctx.emoji.clone())
+        wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-name", name, ui.Sizing.Hug, ui.Sizing.Hug, name_st, 12.0 * scale, ctx.emoji)
         if show_phone {
             wf.app.emoji_color.text_box_with_emoji(mut v, "${key}-phone", phone_text.clone(), ui.Sizing.Hug, ui.Sizing.Hug, phone_st, 10.5 * scale, ctx.emoji.clone())
         }
@@ -1615,7 +1680,7 @@ priv fn quote_block<Msg>(
     let scale = effective_scale(ctx)
     let pal = ctx.pal
     let author = meta.0
-    let preview = wf.app.helpers.one_line(meta.1.clone())
+    let preview = wf.app.helpers.one_line(meta.1)
     let quote_bg = if pal.is_dark {
         ui.Color.srgb(0u8, 0u8, 0u8, 0x38u32.to_f32() / 255.0)
     } else {
@@ -1666,9 +1731,9 @@ priv fn quote_block<Msg>(
                 bottom: 8.0 * scale
             }
         }, { mut v =>
-            wf.app.emoji_color.text_with_emoji(mut v, "${key}-author", author.clone(), author_st, 12.0 * scale, ctx.emoji.clone())
+            wf.app.emoji_color.text_with_emoji(mut v, "${key}-author", author, author_st, 12.0 * scale, ctx.emoji)
             if !preview.is_empty() {
-                wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview.clone(), preview_st, 14.0 * scale, ctx.emoji.clone())
+                wf.app.emoji_color.text_with_emoji(mut v, "${key}-preview", preview, preview_st, 14.0 * scale, ctx.emoji)
             }
         })
         // Miniatura cuadrada de 38 px con radio 4 (reply_thumbnail del
@@ -2362,10 +2427,9 @@ priv fn meta_row<Msg>(
 ) {
     let scale = effective_scale(ctx)
     let pal = ctx.pal
-    let time = bubble_time_of(m.clone(), ctx)
-    let edited = meta_label(m.clone(), ctx.catalog)
-    let glyph = status_glyph_of(m.clone())
-    let edited_st = v.style(wf.app.theme.text_style(META_FONT_SIZE * scale, meta_fg))
+    let time = bubble_time_of(m, ctx)
+    let edited = meta_label(m, ctx.catalog)
+    let glyph = status_glyph_of(m)
     let time_st = v.style(wf.app.theme.text_style(META_FONT_SIZE * scale, meta_fg))
     v.row("${key}-row", ui.Box {
         w: .Fill
@@ -2375,9 +2439,10 @@ priv fn meta_row<Msg>(
         gap: 3.0 * scale
     }, { mut v =>
         if !edited.is_empty() {
-            v.text_box("${key}-edited", edited.clone(), ui.Sizing.Hug, ui.Sizing.Hug, edited_st)
+            let edited_st = v.style(wf.app.theme.text_style(META_FONT_SIZE * scale, meta_fg))
+            v.text_box("${key}-edited", edited, ui.Sizing.Hug, ui.Sizing.Hug, edited_st)
         }
-        v.text_box("${key}-time", time.clone(), ui.Sizing.Hug, ui.Sizing.Hug, time_st)
+        v.text_box("${key}-time", time, ui.Sizing.Hug, ui.Sizing.Hug, time_st)
         match glyph {
             .Some(g) => {
                 let color = status_color(g, pal, meta_fg)
@@ -2396,13 +2461,17 @@ priv fn draw_formatted<Msg>(
     ctx: BubbleCtx,
     fg: ui.Color,
 ) {
-    let resolved = resolve_bubble_mentions(text, ctx.clone())
-    let opts = resolved_mention_options(resolved.clone())
+    let resolved = resolve_bubble_mentions(text, ctx)
+    let opts = resolved_mention_options(resolved)
     let lines = format_lines(resolved.text, opts)
     let scale = effective_scale(ctx)
+    if lines.len() == 1u64 && lines[0u64].kind is .Paragraph {
+        draw_runs(mut v, "${key}-l-0", lines[0u64].runs, ctx, fg, text_width(ctx))
+        return
+    }
     v.col("${key}-fmt", ui.Box { w: .Fill, h: .Hug, gap: 2.0 * scale }, { mut v =>
         for i in 0..lines.len() {
-            draw_format_line(mut v, "${key}-l-${i}", lines[i].clone(), ctx, fg)
+            draw_format_line(mut v, "${key}-l-${i}", lines[i], ctx, fg)
         }
     })
 }
@@ -2431,11 +2500,11 @@ priv fn draw_format_line<Msg>(
             } else {
                 line.runs[0u64].text.clone()
             }
-            let run = TextRun { text: body.clone(), monospace: true }
+            let run = TextRun { text: body, monospace: true }
             let runs: Vec<TextRun> = [run]
             let avail = text_width(ctx) - 12.0 * scale
             v.row("${key}-code", ui.Box { w: .Fill, h: .Hug, style: code_st }, { mut v =>
-                draw_runs(mut v, "${key}-codet", runs.clone(), ctx, fg, avail)
+                draw_runs(mut v, "${key}-codet", runs, ctx, fg, avail)
             })
         }
         .Quote => {
@@ -2452,17 +2521,17 @@ priv fn draw_format_line<Msg>(
             let quote_fg = fg.with_alpha(0.82)
             let avail = text_width(ctx) - 14.0 * scale
             v.row("${key}-quote", ui.Box { w: .Fill, h: .Hug, style: quote_st }, { mut v =>
-                draw_runs(mut v, "${key}-q", line.runs.clone(), ctx, quote_fg, avail)
+                draw_runs(mut v, "${key}-q", line.runs, ctx, quote_fg, avail)
             })
         }
         .Bullet => {
-            draw_marked_line(mut v, key.clone(), line.clone(), "•".clone(), ctx, fg)
+            draw_marked_line(mut v, key, line, "•", ctx, fg)
         }
         .Numbered => {
-            draw_marked_line(mut v, key.clone(), line.clone(), line.marker.clone(), ctx, fg)
+            draw_marked_line(mut v, key, line, line.marker, ctx, fg)
         }
         .Paragraph => {
-            draw_runs(mut v, key.clone(), line.runs.clone(), ctx, fg, text_width(ctx))
+            draw_runs(mut v, key, line.runs, ctx, fg, text_width(ctx))
         }
     }
 }
@@ -2520,6 +2589,31 @@ priv fn run_font_size(run: TextRun, scale: f32) -> f32 {
 /// spoiler; los demas casos conservan el texto original. Cada pieza suma su
 /// relleno horizontal (codigo inline) al ancho, y las lineas miden lo que su
 /// contenido para que la burbuja siga siendo Hug.
+/// Camino rapido de un solo tramo sin codigo inline ni emojis a color:
+/// envuelve palabras y emite un text_box por linea visible (mismo resultado
+/// que el camino general, sin las estructuras intermedias por palabra).
+priv fn draw_runs_plain<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    run: TextRun,
+    ctx: BubbleCtx,
+    fg: ui.Color,
+    max_width: f32,
+) {
+    let text = run.text
+    if text.is_empty() {
+        return
+    }
+    let st = run_style(mut v, run, ctx, fg)
+    v.text_box(
+        "${key}-wrap",
+        text,
+        ui.Sizing.Hug,
+        ui.Sizing.Hug,
+        st,
+    )
+}
+
 priv fn draw_runs<Msg>(
     mut v: ui.View<Msg>,
     key: str,
@@ -2530,6 +2624,15 @@ priv fn draw_runs<Msg>(
 ) {
     if runs.is_empty() {
         return
+    }
+    if runs.len() == 1u64 {
+        let r0 = runs[0u64]
+        if !r0.inline_code
+            && !(ctx.emoji.enabled && wf.app.emoji_color.has_emoji(r0.text))
+        {
+            draw_runs_plain(mut v, key, r0, ctx, fg, max_width)
+            return
+        }
     }
     let scale = effective_scale(ctx)
     let tokens: Vec<WrapPiece> = []
@@ -2759,8 +2862,7 @@ priv fn draw_runs<Msg>(
                 while t < line.len() {
                     let nxt = line[t].clone()
                     if nxt.emoji || nxt.pad_x > 0.0 || nxt.style != style {
-                        break
-                    }
+                        break                    }
                     text = "${text}${nxt.text.clone()}"
                     width += nxt.width
                     t += 1u64
@@ -2818,7 +2920,7 @@ priv fn run_style<Msg>(
     } else {
         size_base
     }
-    let color = run_color(run.clone(), fg, ctx.pal)
+    let color = run_color(run, fg, ctx.pal)
     let bg: Option<ui.Color> = if run.inline_code {
         .Some(fg.with_alpha(0.10))
     } else if run.spoiler {
