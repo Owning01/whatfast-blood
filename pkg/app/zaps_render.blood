@@ -943,6 +943,20 @@ pub struct ZapBubbleCtx {
     pub day_label: Option<str> = Option<str>.None
 }
 
+/// Traduce un evento de entrada de una burbuja o pila de Zaps: solo el clic
+/// derecho abre el menu del mensaje en la posicion del puntero (oraculo
+/// `on_aux_click` -> `open_message_menu`). El resto pasa.
+pub fn zap_aux_reply(ev: ui.InputEvent, message_id: str) -> ui.Reply<wf.app.zaps.ZapMsg> {
+    match ev.kind {
+        .Down { button: .Right, .. } => .Send(wf.app.zaps.ZapMsg.OpenMessageMenu {
+            message_id: message_id.clone()
+            x: ev.rect.x + ev.x
+            y: ev.rect.y + ev.y
+        }),
+        _ => .Pass,
+    }
+}
+
 /// Dibuja la burbuja de un Zap suelto: activo con su rayo y su cuenta
 /// regresiva, o vencido con la foto apagada y "Zap expired".
 pub fn render_zap_message(
@@ -1258,6 +1272,9 @@ pub fn render_zap_message(
                     }
                 })
             })
+            // Clic derecho: menu del mensaje en la posicion del puntero
+            // (oraculo zaps.rs on_aux_click -> open_message_menu).
+            v.on_input(|move ev| zap_aux_reply(ev, message_id.clone()))
         })
     })
 }
@@ -1607,6 +1624,9 @@ pub fn render_zap_pile(
                     })
                 })
             })
+            // Clic derecho en la pila: menu del ultimo Zap de la pila
+            // (oraculo zaps.rs menu_message_id = last.id).
+            v.on_input(|move ev| zap_aux_reply(ev, last.id.clone()))
         })
     })
 }

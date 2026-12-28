@@ -3430,3 +3430,53 @@ test "shell: image paths only collect the route the UI draws (not full photos)" 
         app.close()
     }
 }
+
+test "shell: zap OpenMessageMenu opens the message menu at the pointer" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.store.upsert_chat(wf.protocol.Chat { id: "c-zap".clone(), title: "Zaps".clone(), kind: .Direct })
+        app.store.select_chat("c-zap".clone())
+        app.store.upsert_message(wf.protocol.Message {
+            id: "zap-1".clone()
+            chat_id: "c-zap".clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: Option.Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+                text: "hola".clone()
+            }))
+        })
+        app.sync_derived()
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Zap {
+                msg: wf.app.zaps.ZapMsg.OpenMessageMenu {
+                    message_id: "zap-1".clone()
+                    x: 120.0f32
+                    y: 240.0f32
+                }
+            }
+        })
+        assert app.last_effect == "message-menu:zap-1"
+        match app.overlays.message_menu.clone() {
+            .Some(menu) => {
+                assert menu.message_id == "zap-1"
+                assert wf.app.test_support.approx_tight(menu.position_x, 120.0)
+                assert wf.app.test_support.approx_tight(menu.position_y, 240.0)
+            },
+            .None => assert false,
+        }
+        // Un mensaje inexistente no reemplaza el menu abierto y avisa faltante.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Zap {
+                msg: wf.app.zaps.ZapMsg.OpenMessageMenu {
+                    message_id: "no-existe".clone()
+                    x: 10.0f32
+                    y: 20.0f32
+                }
+            }
+        })
+        assert app.overlays.message_menu.is_some()
+        assert app.last_effect == "message-menu-missing"
+        app.close()
+    }
+}

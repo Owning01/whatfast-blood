@@ -1349,14 +1349,17 @@ test "zaps: update messages drive state and actions" {
 
     let menu = wf.app.zaps.update(
         mut state,
-        wf.app.zaps.ZapMsg.OpenMessageMenu { message_id: "p1".clone() },
+        wf.app.zaps.ZapMsg.OpenMessageMenu { message_id: "p1".clone(), x: 120.0, y: 240.0 },
         now,
         default_playback(),
         c.clone(),
     )
     assert menu.actions.len() == 1u64
     match menu.actions[0u64].clone() {
-        .OpenMessageMenu { message_id } => assert message_id == "p1",
+        .OpenMessageMenu { message_id, x, y } => {
+            assert message_id == "p1"
+            assert x == 120.0 && y == 240.0
+        },
         _ => assert false,
     }
 
@@ -1796,6 +1799,53 @@ test "zaps_render: geometry, fit, progress and counters" {
     // Etiquetas de archivo y texto.
     assert wf.app.zaps_render.zap_file_name("C:/x/y/clip.webm") == "clip.webm"
     assert wf.app.zaps_render.zap_file_name("clip.mp4") == "clip.mp4"
+}
+
+test "zaps_render: aux click maps right-button down to window coordinates" {
+    let rect = ui.Rect.new(30.0, 50.0, 220.0, 180.0)
+    let right = ui.InputEvent {
+        kind: .Down { button: .Right, clicks: 1u32 }
+        x: 11.0
+        y: 9.0
+        rect: rect
+        mods: ui.Mods {}
+        time_ns: 1u64
+    }
+    match wf.app.zaps_render.zap_aux_reply(right, "p1") {
+        .Send(msg) => match msg {
+            wf.app.zaps.ZapMsg.OpenMessageMenu { message_id, x, y } => {
+                assert message_id == "p1"
+                assert std.f32.abs(x - 41.0) < 0.01
+                assert std.f32.abs(y - 59.0) < 0.01
+            },
+            _ => assert false,
+        },
+        _ => assert false,
+    }
+    let left = ui.InputEvent {
+        kind: .Down { button: .Left, clicks: 1u32 }
+        x: 11.0
+        y: 9.0
+        rect: rect
+        mods: ui.Mods {}
+        time_ns: 2u64
+    }
+    match wf.app.zaps_render.zap_aux_reply(left, "p1") {
+        .Pass => (),
+        _ => assert false,
+    }
+    let release = ui.InputEvent {
+        kind: .Up { button: .Right }
+        x: 11.0
+        y: 9.0
+        rect: rect
+        mods: ui.Mods {}
+        time_ns: 3u64
+    }
+    match wf.app.zaps_render.zap_aux_reply(release, "p1") {
+        .Pass => (),
+        _ => assert false,
+    }
 }
 
 test "zaps_render: colors and opacity match the oracle" {

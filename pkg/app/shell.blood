@@ -13840,8 +13840,10 @@ priv fn App.handle_zap_actions(mut app: App, actions: Vec<wf.app.zaps.ZapAction>
                 }
                 app.sync_derived()
             },
-            .OpenMessageMenu { .. } => {
-                app.last_effect = "zap-message-menu".clone()
+            .OpenMessageMenu { message_id, x, y } => {
+                // Mismo menu contextual que el clic derecho sobre la burbuja:
+                // se abre en la posicion del puntero (oraculo open_message_menu).
+                app.open_message_menu_at(message_id.clone(), x, y)
             },
             .ToggleSelection { ids } => {
                 app.handle_overlay_action(wf.app.overlay_host.OverlayAction.ToggleSelection {

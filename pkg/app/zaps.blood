@@ -595,7 +595,7 @@ pub fn plan_open_viewer_fs(
 /// Las acciones externas que dispara la logica de Zaps.
 pub enum ZapAction {
     OpenViewer { chat_id: str, message_ids: Vec<str>, start: u64 }
-    OpenMessageMenu { message_id: str }
+    OpenMessageMenu { message_id: str, x: f32, y: f32 }
     ToggleSelection { ids: Vec<str> }
     LoadImage { chat_id: str, message_id: str }
     StartVideo { chat_id: str, message_id: str }
@@ -617,7 +617,7 @@ pub enum ZapAction {
 pub enum ZapMsg {
     Noop
     OpenViewer { chat_id: str, message_ids: Vec<str>, start: u64 }
-    OpenMessageMenu { message_id: str }
+    OpenMessageMenu { message_id: str, x: f32, y: f32 }
     ToggleSelection { ids: Vec<str> }
     CloseViewer
     StepViewer { forward: bool }
@@ -1282,8 +1282,12 @@ pub fn update(
                 start: start
             })
         },
-        .OpenMessageMenu { message_id } => {
-            out.actions.push(ZapAction.OpenMessageMenu { message_id: message_id.clone() })
+        .OpenMessageMenu { message_id, x, y } => {
+            out.actions.push(ZapAction.OpenMessageMenu {
+                message_id: message_id.clone()
+                x: x
+                y: y
+            })
         },
         .ToggleSelection { ids } => {
             out.actions.push(ZapAction.ToggleSelection { ids: ids.clone() })
