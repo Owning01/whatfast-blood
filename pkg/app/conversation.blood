@@ -351,6 +351,8 @@ pub struct ConversationState {
     pub bot_picture_failures: Set<str> = Set.new()
     /// Mensajes marcados con estrella (chat -> ids), copia de app.starred.
     pub starred: Map<str, Set<str>> = Map.new()
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -395,6 +397,7 @@ pub enum ConversationMsg {
     ToggleMembers
     OpenMenu
     OpenInfo
+    OpenCatalog
     /// Pulsacion sobre la foto de la cabecera (oraculo avatar_gesture).
     AvatarPressed { key: str, at_ns: u64 }
     AvatarClicked { key: str, at_ns: u64, path: str, name: str, chat_id: str }
@@ -486,6 +489,7 @@ pub enum ConversationAction {
     ToggleMembers
     OpenConversationMenu
     OpenChatInfo
+    OpenCatalog
     /// Toque corto en la foto de la cabecera: abre el estado o, si no tiene,
     /// la ficha del chat.
     OpenStatusOrInfo { chat_id: str }
@@ -2900,6 +2904,7 @@ pub fn update(
         },
         .OpenMenu => ConversationAction.OpenConversationMenu,
         .OpenInfo => ConversationAction.OpenChatInfo,
+        .OpenCatalog => ConversationAction.OpenCatalog,
         .AvatarPressed { key, at_ns } => {
             state.avatar_press = Option<(str, u64)>.Some((key, at_ns))
             ConversationAction.None
@@ -3880,6 +3885,7 @@ pub fn draw_header(
         .Group => true,
         _ => false
     }
+    let has_catalog = wf.app.business.for_chat(chat.clone()).is_some()
     let typing = wf.app.sidebar.typing_label(
         store,
         chat.id.clone(),
@@ -4036,6 +4042,22 @@ pub fn draw_header(
                     catalog.t("Video call"),
                     true,
                     ConversationMsg.CallVideo,
+                    8.0 * scale,
+                    Option<ui.Color>.None,
+                )
+            }
+            if has_catalog {
+                tool_button(
+                    mut v,
+                    "header-catalog",
+                    34.0 * scale,
+                    18.0 * scale,
+                    .Store,
+                    pal.fg_muted,
+                    hover,
+                    catalog.t("View catalog"),
+                    true,
+                    ConversationMsg.OpenCatalog,
                     8.0 * scale,
                     Option<ui.Color>.None,
                 )
@@ -4394,13 +4416,15 @@ pub fn draw_footer(
             },
         )
         if state.emoji_panel.open {
+            let emoji_state = state.emoji_panel.clone()
+            emoji_state.scrolls = state.scrolls.clone()
             v.scope(
                 "emoji-panel-scope",
                 { move m => ConversationMsg.OpenEmoji { msg: move m } },
                 { mut child =>
                     wf.app.emoji_panel.draw(
                         mut child,
-                        state.emoji_panel.clone(),
+                        emoji_state,
                         pal,
                         scale,
                         viewport_h,
@@ -4410,13 +4434,15 @@ pub fn draw_footer(
             )
         }
         if state.sticker_tray_open {
+            let sticker_state = state.sticker_state.clone()
+            sticker_state.scrolls = state.scrolls.clone()
             v.scope(
                 "sticker-tray-scope",
                 { move m => ConversationMsg.Sticker { msg: move m } },
                 { mut child =>
                     wf.app.stickers.draw(
                         mut child,
-                        state.sticker_state.clone(),
+                        sticker_state,
                         state.sticker_packs.clone(),
                         state.sticker_images.clone(),
                         pal,
@@ -4427,13 +4453,15 @@ pub fn draw_footer(
             )
         }
         if state.gif_tray_open {
+            let gif_state = state.gif_state.clone()
+            gif_state.scrolls = state.scrolls.clone()
             v.scope(
                 "gif-tray-scope",
                 { move m => ConversationMsg.Gif { msg: move m } },
                 { mut child =>
                     wf.app.gif_tray.draw(
                         mut child,
-                        state.gif_state.clone(),
+                        gif_state,
                         state.gif_images.clone(),
                         pal,
                         scale,
@@ -7193,6 +7221,12 @@ pub fn draw(
                         )
                     })
                 }
+                wf.app.scrollbar.draw_overlay(
+                    mut v,
+                    "messages-list",
+                    state.scrolls.clone(),
+                    pal,
+                )
                 draw_sticky_date(mut v, state.clone(), pal, scale)
                 if has_newer_to_jump(state.clone()) {
                     draw_jump_latest(mut v, chat.clone(), pal, scale)
@@ -7220,13 +7254,15 @@ pub fn draw(
     })
     match state.message_menu.clone() {
         Option.Some(menu) => {
+            let menu_state = menu.clone()
+            menu_state.scrolls = state.scrolls.clone()
             v.scope(
                 "message-menu-scope",
                 { move m => ConversationMsg.MessageMenu { msg: move m } },
                 { mut child =>
                     wf.app.message_actions.draw_menu(
                         mut child,
-                        menu.clone(),
+                        menu_state,
                         pal,
                         catalog,
                     )
@@ -7237,13 +7273,15 @@ pub fn draw(
     }
     match state.forward_picker.clone() {
         Option.Some(picker) => {
+            let picker_state = picker.clone()
+            picker_state.scrolls = state.scrolls.clone()
             v.scope(
                 "forward-picker-scope",
                 { move m => ConversationMsg.ForwardPicker { msg: move m } },
                 { mut child =>
                     wf.app.message_actions.draw_forward_with(
                         mut child,
-                        picker.clone(),
+                        picker_state,
                         pal,
                         catalog,
                         state.emoji.clone(),

@@ -482,7 +482,6 @@ pub struct CreateGroupState {
 }
 
 /// The state of every overlay.
-@derive(Eq)
 pub struct OverlaysState {
     pub pairing: PairingState = PairingState {}
     pub backend_restarting: bool = false
@@ -496,6 +495,8 @@ pub struct OverlaysState {
     pub lock_error: Option<str> = Option.None
     pub pin_dialog: Option<PinDialogState> = Option.None
     pub create_group: Option<CreateGroupState> = Option.None
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// A new overlay state with every dialog closed and the app unlocked.
@@ -2252,6 +2253,11 @@ pub fn draw_create_group_with_emoji(
                         OverlaysMsg.ChangeGroupFilter { text: move value }
                     }
                 }
+                v.stack("create-group-contacts-stack", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    max_h: GROUP_LIST_MAX_HEIGHT * s
+                }) { mut v =>
                 v.scroll("create-group-contacts", ui.Box {
                     w: .Fill
                     h: .Hug
@@ -2335,6 +2341,13 @@ pub fn draw_create_group_with_emoji(
                             }
                         }
                     }
+                }
+                wf.app.scrollbar.draw_overlay(
+                    mut v,
+                    "create-group-contacts",
+                    state.scrolls.clone(),
+                    pal,
+                )
                 }
                 v.row("create-group-actions", ui.Box {
                     w: .Fill

@@ -39,6 +39,8 @@ pub struct StickerTrayState {
     pub requested: bool = false
     /// El texto del buscador de la bandeja.
     pub query: str = ""
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un mensaje de la bandeja de stickers.
@@ -338,7 +340,7 @@ pub fn draw(
     }, { mut v =>
         draw_tabs(mut v, packs.clone(), active_id.clone(), pal, scale, catalog.clone())
         draw_search(mut v, query.clone(), pal, scale, catalog.clone())
-        draw_body(mut v, active_id.clone(), active, sending.clone(), query.clone(), images, pal, scale, catalog.clone())
+        draw_body(mut v, active_id.clone(), active, sending.clone(), query.clone(), images, pal, scale, catalog.clone(), state.scrolls.clone())
         draw_tray_tabs(mut v, wf.app.emoji_panel.ComposerTab.Sticker, pal, scale, catalog.clone())
     })
 }
@@ -455,6 +457,7 @@ priv fn draw_body(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    samples: Vec<wf.app.scrollbar.Sample>,
 ) {
     let pack = match active {
         Option.Some(value) => value,
@@ -470,6 +473,10 @@ priv fn draw_body(
     let stickers = filter_stickers(pack.stickers.clone(), query.clone())
     let cols = grid_columns()
     let slots = grid_slots(stickers.len(), cols)
+    v.stack("sticker-grid-stack", ui.Box {
+        w: .Fill
+        h: .Fill
+    }, { mut v =>
     v.scroll("sticker-grid", ui.Box {
         w: .Fill
         h: .Fill
@@ -510,6 +517,13 @@ priv fn draw_body(
                 v.text("sticker-no-results", catalog.t(NO_STICKERS_FILTERED), msg_st)
             })
         }
+    })
+    wf.app.scrollbar.draw_overlay(
+        mut v,
+        "sticker-grid",
+        samples,
+        pal,
+    )
     })
 }
 

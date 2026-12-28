@@ -198,14 +198,14 @@ test "dev_stats: draw renders the modal and handles an empty log" {
     let cat = wf.i18n.Catalog.fallback()
     let pal = wf.app.theme.palette_for_id("whatsapp-dark")
     let v = ui.View.new<wf.app.dev_stats.Msg>(4096u64, 900.0, 760.0)
-    wf.app.dev_stats.draw(snap, cat, pal, 1.0, mut v)
+    wf.app.dev_stats.draw(snap, cat, pal, 1.0, [], mut v)
     let nodes = v.node_count()
     assert nodes > 20u64
 
     let empty = sample_snapshot()
     empty.log_tail = Vec.new<str>()
     let v2 = ui.View.new<wf.app.dev_stats.Msg>(2048u64, 900.0, 760.0)
-    wf.app.dev_stats.draw(empty, cat, pal, 1.25, mut v2)
+    wf.app.dev_stats.draw(empty, cat, pal, 1.25, [], mut v2)
     assert v2.node_count() > 10u64
     assert v2.node_count() < nodes
 }

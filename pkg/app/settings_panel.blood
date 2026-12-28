@@ -358,6 +358,8 @@ pub struct SettingsState {
     pub storage_clearing: bool = false
     pub integrity_checking: bool = false
     pub integrity_status: Option<wf.protocol.IntegrityStatus> = Option<wf.protocol.IntegrityStatus>.None
+    /// Muestras del scroll nativo de la escena para pintar la barra del panel.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
     pub update_phase: wf.app.state.UpdatePhase = wf.app.state.UpdatePhase.Idle
     pub update_version: str = ""
     pub update_error: str = ""
@@ -2165,6 +2167,7 @@ priv fn draw_panel(
     width: f32,
     fill: bool,
 ) {
+    let samples = state.scrolls.clone()
     let framed = state.clone()
     framed.width = width
     let active_id = resolved_theme_id(framed.settings.theme_id.clone())
@@ -2191,12 +2194,24 @@ priv fn draw_panel(
             h: .Fill
             gap: 0.0
         }, { mut v =>
-            v.scroll("settings-sections", ui.Box {
+            v.stack("settings-scroll-stack", ui.Box {
                 w: .Fill
                 h: .Fill
                 gap: 0.0
             }, { mut v =>
-                draw_sections(mut v, framed, catalog, pal, theme)
+                v.scroll("settings-sections", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: 0.0
+                }, { mut v =>
+                    draw_sections(mut v, framed, catalog, pal, theme)
+                })
+                wf.app.scrollbar.draw_overlay(
+                    mut v,
+                    "settings-sections",
+                    samples.clone(),
+                    pal,
+                )
             })
         })
     }

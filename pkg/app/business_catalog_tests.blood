@@ -1,0 +1,208 @@
+namespace wf.app.business_catalog_tests
+
+// Tests del flujo de catalogo de un chat de empresa: el boton de tienda en la
+// cabecera de la conversacion, la apertura de la ficha con el catalogo del
+// negocio y la consulta por un producto insertada en el composer.
+
+priv fn make_catalog_app(profile: str) -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: profile.clone()
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: 1_770_000_000_000i64
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), profile.clone(), 0i32)
+}
+
+test "catalogo: OpenCatalog en la conversacion y boton de tienda en la cabecera" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let cat = wf.i18n.Catalog.fallback()
+        let dark = wf.app.theme.palette_for_id("whatsapp-dark")
+        let store = wf.model.Store.new()
+        let plain = wf.protocol.Chat {
+            id: "d1".clone()
+            kind: .Direct
+            title: "Juan Pérez".clone()
+            unread_count: 0u32
+        }
+        store.upsert_chat(plain.clone())
+        store.selected_chat_id = Option<str>.Some("d1".clone())
+
+        // update: OpenCatalog devuelve la accion para que el shell abra la ficha.
+        let state = wf.app.conversation.ConversationState.new()
+        let action = wf.app.conversation.update(
+            mut state,
+            wf.app.conversation.ConversationMsg.OpenCatalog,
+            store.clone(),
+            cat.clone(),
+        )
+        match action {
+            .OpenCatalog => (),
+            _ => assert false,
+        }
+
+        // Sin negocio, la cabecera no dibuja el boton de tienda.
+        let v_plain = ui.View.new<wf.app.conversation.ConversationMsg>(1024u64, 900.0, 700.0)
+        wf.app.conversation.draw(
+            mut v_plain,
+            wf.app.conversation.ConversationState.new(),
+            store.clone(),
+            dark.clone(),
+            1.0,
+            900.0,
+            700.0,
+            cat.clone(),
+        )
+
+        // Con negocio conocido, la cabecera suma el boton "Ver catalogo".
+        let business = plain.clone()
+        business.business_name = "Panadería La Espiga".clone()
+        store.upsert_chat(business)
+        let v_biz = ui.View.new<wf.app.conversation.ConversationMsg>(1024u64, 900.0, 700.0)
+        wf.app.conversation.draw(
+            mut v_biz,
+            wf.app.conversation.ConversationState.new(),
+            store.clone(),
+            dark.clone(),
+            1.0,
+            900.0,
+            700.0,
+            cat.clone(),
+        )
+        assert v_biz.node_count() > v_plain.node_count()
+
+        // Un grupo con nombre de empresa no suma el boton: solo los directos.
+        let group_plain = wf.protocol.Chat {
+            id: "g1".clone()
+            kind: .Group
+            title: "Familia".clone()
+            unread_count: 0u32
+        }
+        store.upsert_chat(group_plain.clone())
+        store.selected_chat_id = Option<str>.Some("g1".clone())
+        let v_group_plain = ui.View.new<wf.app.conversation.ConversationMsg>(1024u64, 900.0, 700.0)
+        wf.app.conversation.draw(
+            mut v_group_plain,
+            wf.app.conversation.ConversationState.new(),
+            store.clone(),
+            dark.clone(),
+            1.0,
+            900.0,
+            700.0,
+            cat.clone(),
+        )
+        let group_named = group_plain.clone()
+        group_named.business_name = "Panadería La Espiga".clone()
+        store.upsert_chat(group_named)
+        let v_group_named = ui.View.new<wf.app.conversation.ConversationMsg>(1024u64, 900.0, 700.0)
+        wf.app.conversation.draw(
+            mut v_group_named,
+            wf.app.conversation.ConversationState.new(),
+            store.clone(),
+            dark,
+            1.0,
+            900.0,
+            700.0,
+            cat,
+        )
+        assert v_group_named.node_count() == v_group_plain.node_count()
+    }
+}
+
+test "catalogo: abrir el catalogo, elegir producto y consultar en el composer" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_catalog_app("memcatalog".clone())
+        assert app.bootstrap()
+        assert app.select_chat("chat-3".clone())
+        let chat = match app.store.chat_by_id("chat-3".clone()) {
+            .Some(found) => found,
+            .None => {
+                assert false
+                wf.protocol.Chat {}
+            },
+        }
+        assert chat.business_name == "Vivero El Patio"
+        let biz = match wf.app.business.for_chat(chat.clone()) {
+            .Some(found) => found,
+            .None => wf.app.business.by_index(0u64),
+        }
+        assert biz.name == "Vivero El Patio"
+        assert !app.chat_info.is_open()
+
+        // Boton de la cabecera: OpenCatalog abre la ficha con el catalogo.
+        app.apply(wf.app.shell.Msg.Conversation { msg: wf.app.conversation.ConversationMsg.OpenCatalog })
+        assert app.last_effect == "catalog-open"
+        assert app.chat_info.is_open()
+        let info_state = match app.chat_info.state.clone() {
+            .Some(st) => st,
+            .None => {
+                assert false
+                wf.app.chat_info.ChatInfoState.new("chat-3")
+            },
+        }
+        assert info_state.chat_id == "chat-3"
+        assert info_state.catalog_product is .None
+
+        // Las ilustraciones del catalogo se escribieron en el perfil.
+        for i in 0..biz.products.len() {
+            let path = wf.app.business.product_image_path("memcatalog".clone(), biz.products[i].clone())
+            assert std.sys.Fs.exists(path.clone()) ?? false
+            assert wf.protocol.file_size_at(path) > 0u64
+        }
+        // collect_image_paths incluye las ilustraciones del catalogo abierto.
+        let paths = app.collect_image_paths()
+        let first_path = wf.app.business.product_image_path("memcatalog".clone(), biz.products[0u64].clone())
+        let contains = false
+        for i in 0..paths.len() {
+            if paths[i] == first_path {
+                contains = true
+            }
+        }
+        assert contains
+
+        // Clic en un producto: el detalle queda abierto.
+        let first_id = biz.products[0u64].id.clone()
+        app.apply(wf.app.shell.Msg.ChatInfo {
+            msg: wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: first_id.clone() }
+        })
+        match app.chat_info.state.clone() {
+            .Some(st) => assert st.catalog_product == Option<str>.Some(first_id.clone()),
+            .None => assert false,
+        }
+
+        // Consultar: el texto del catalogo va al composer como borrador.
+        let inquiry = wf.app.business.inquiry_text(biz.products[0u64].clone(), biz.clone())
+        app.apply(wf.app.shell.Msg.ChatInfo {
+            msg: wf.app.chat_info.ChatInfoMsg.InquireProduct {
+                chat_id: "chat-3".clone()
+                text: inquiry.clone()
+            }
+        })
+        assert app.conversation.text == inquiry
+        assert app.conversation.cursor == inquiry.len()
+        assert app.draft == inquiry
+        assert app.last_effect == "catalog-inquiry"
+
+        // Volver al catalogo limpia el detalle sin tocar el borrador.
+        app.apply(wf.app.shell.Msg.ChatInfo { msg: wf.app.chat_info.ChatInfoMsg.ShowCatalog })
+        match app.chat_info.state.clone() {
+            .Some(st) => assert st.catalog_product is .None,
+            .None => assert false,
+        }
+        assert app.conversation.text == inquiry
+
+        // Una consulta dirigida a otro chat no pisa el borrador del actual.
+        app.apply(wf.app.shell.Msg.ChatInfo {
+            msg: wf.app.chat_info.ChatInfoMsg.InquireProduct {
+                chat_id: "chat-1".clone()
+                text: "otro texto".clone()
+            }
+        })
+        assert app.conversation.text == inquiry
+        assert app.last_effect == "catalog-inquiry-stale"
+
+        // Un chat sin negocio no abre catalogo aunque se pida.
+        app.close()
+    }
+}

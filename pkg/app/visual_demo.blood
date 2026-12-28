@@ -1041,6 +1041,31 @@ pub fn apply_screen(mut app: wf.app.shell.App, screen: str) needs {
         app.sync_derived()
         return
     }
+    // Chat de empresa del backend falso (chat-3 = Vivero El Patio 3): la
+    // conversacion con el boton de tienda, la ficha con el catalogo y el
+    // detalle de un producto.
+    if key == "business-chat" || key == "business" || key == "business-product" {
+        seed_overview(mut app)
+        let _ = app.select_chat("chat-3".clone())
+        app.loaded_chat = "chat-3".clone()
+        app.conversation.text = "".clone()
+        app.conversation.cursor = 0u64
+        app.draft = "".clone()
+        app.sync_derived()
+        if key != "business-chat" {
+            app.apply_cli_screen("chat-info")
+            if key == "business-product" {
+                let panel = app.chat_info.clone()
+                let _ = wf.app.chat_info.update(
+                    mut panel,
+                    wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: "pat-1".clone() },
+                )
+                app.chat_info = panel
+                app.sync_derived()
+            }
+        }
+        return
+    }
     if key == "members" {
         seed_overview(mut app)
         refresh_chat(mut app)

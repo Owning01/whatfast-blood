@@ -248,6 +248,7 @@ pub fn draw(
     pal: wf.app.theme.Palette,
     scale: f32,
     mut v: ui.View<ShortcutsHelpMsg>,
+    samples: Vec<wf.app.scrollbar.Sample>,
 ) {
     let scrim_st = v.style(ui.Style {
         overlay: true
@@ -291,17 +292,29 @@ pub fn draw(
                 draw_header(mut v, catalog.clone(), pal, scale)
                 let div_st = v.style(ui.Style { bg: .Some(pal.border) })
                 v.rect("shortcuts-help-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
-                v.scroll("shortcuts-help-body", ui.Box {
+                v.stack("shortcuts-help-body-stack", ui.Box {
                     w: .Fill
                     h: .Hug
                     max_h: body_max_height(scale)
-                    gap: 12.0 * scale
-                    pad: ui.Insets.all(16.0 * scale)
                 }, { mut v =>
-                    let list = groups()
-                    for gi in 0..list.len() {
-                        draw_group(mut v, gi, list[gi].clone(), catalog.clone(), pal, scale)
-                    }
+                    v.scroll("shortcuts-help-body", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        max_h: body_max_height(scale)
+                        gap: 12.0 * scale
+                        pad: ui.Insets.all(16.0 * scale)
+                    }, { mut v =>
+                        let list = groups()
+                        for gi in 0..list.len() {
+                            draw_group(mut v, gi, list[gi].clone(), catalog.clone(), pal, scale)
+                        }
+                    })
+                    wf.app.scrollbar.draw_overlay(
+                        mut v,
+                        "shortcuts-help-body",
+                        samples.clone(),
+                        pal,
+                    )
                 })
             })
         })

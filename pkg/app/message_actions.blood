@@ -289,6 +289,8 @@ pub struct MessageMenu {
     pub position_y: f32 = 0.0
     /// Index of the keyboard-highlighted item in items().
     pub highlighted: Option<u64> = .None
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// The menu of one message.
@@ -705,6 +707,8 @@ pub struct ForwardPicker {
     pub selected: Vec<str> = []
     /// The scale of the interface (normalized by set_scale).
     pub scale: f32 = 1.0
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// The dialog of the forward of one message.
@@ -983,6 +987,11 @@ pub fn draw_menu(
             justify: .Start
             pad: ui.Insets { left: origin.x, top: origin.y, right: 0.0, bottom: 0.0 }
         }) { mut v =>
+            v.stack("message-context-menu-stack", ui.Box {
+                w: .Fixed { pt: width }
+                min_w: MENU_MIN_WIDTH * scale
+                max_h: available_height
+            }) { mut v =>
             v.scroll("message-context-menu", ui.Box {
                 w: .Fixed { pt: width }
                 min_w: MENU_MIN_WIDTH * scale
@@ -1041,6 +1050,13 @@ pub fn draw_menu(
                         v.text("label", catalog.t(item.label.clone()), label_st)
                     }
                 }
+            }
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "message-context-menu",
+                menu.scrolls.clone(),
+                pal,
+            )
             }
         }
     }
@@ -1169,6 +1185,12 @@ pub fn draw_forward_with(
                     h: .Hug
                     pad: ui.Insets { left: 0.0, top: FORWARD_LIST_MARGIN_TOP * scale, right: 0.0, bottom: 0.0 }
                 }) { mut v =>
+                    v.stack("forward-chat-list-stack", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        min_h: FORWARD_LIST_MIN_HEIGHT * scale
+                        max_h: forward_list_max_height(scale)
+                    }) { mut v =>
                     v.scroll("forward-chat-list", ui.Box {
                         w: .Fill
                         h: .Hug
@@ -1238,6 +1260,13 @@ pub fn draw_forward_with(
                                 }
                             }
                         }
+                    }
+                    wf.app.scrollbar.draw_overlay(
+                        mut v,
+                        "forward-chat-list",
+                        picker.scrolls.clone(),
+                        pal,
+                    )
                     }
                 }
                 // Footer: Cancel / Forward.

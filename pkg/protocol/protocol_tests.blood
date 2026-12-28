@@ -3832,3 +3832,131 @@ test "fake backend: every RpcRequest produces a correlated response" {
         }
     }
 }
+
+
+test "fake backend: chats de empresa traen nombre comercial, catalogo y textos propios" {
+    provide { std.sys.MemFs } {
+        let backend = new_test_backend()
+        let page = match rpc(mut backend, 1u64, .ListChats(ListChatsRequest { cursor: "0", limit: 60u32 })) {
+            .ListChats(resp) => resp,
+            _ => ListChatsResponse {},
+        }
+        // chat-3: directo verificado (3 % 3 == 0): Vivero El Patio.
+        let vivero = page.chats[3u64].clone()
+        assert vivero.title == "Vivero El Patio 3"
+        assert vivero.business_name == "Vivero El Patio"
+        assert vivero.contact_name == "Vivero El Patio 3"
+        assert vivero.push_name == ""
+        assert chat_kind_is_direct(vivero.kind)
+        // chat-4: persona comun, sin negocio.
+        let person = page.chats[4u64].clone()
+        assert person.business_name == ""
+        assert !person.push_name.is_empty()
+        // Los nombres comerciales rotan: 6 Libreria, 9 Cafe, 12 Ferreteria.
+        assert page.chats[6u64].title == "Librería Nazca 6"
+        assert page.chats[6u64].business_name == "Librería Nazca"
+        assert page.chats[9u64].title == "Café de la Plaza 9"
+        assert page.chats[9u64].business_name == "Café de la Plaza"
+        assert page.chats[12u64].title == "Ferretería El Tornillo 12"
+        assert page.chats[12u64].business_name == "Ferretería El Tornillo"
+        assert page.chats[18u64].business_name == "Verdulería La Huerta"
+        assert page.chats[21u64].business_name == "Farmacia Del Valle"
+        // chat-15 es grupo (multiplo de 5): no es chat de empresa.
+        let group = page.chats[15u64].clone()
+        assert group.business_name == ""
+        assert chat_kind_is_group(group.kind)
+        // chat-24 sigue siendo Meta AI (no es chat de empresa).
+        assert page.chats[24u64].title == "Meta AI"
+        assert page.chats[24u64].business_name == "Meta AI"
+        // chat-27 repite el catalogo de Vivero El Patio con su sucursal.
+        assert page.chats[27u64].title == "Vivero El Patio 27"
+        assert page.chats[27u64].business_name == "Vivero El Patio"
+        // El preview del chat de empresa sale del pool de textos del negocio.
+        for index in [3u64, 6u64, 9u64, 27u64] {
+            let chat = page.chats[index].clone()
+            assert chat.last_message_preview == wf.protocol.business_message_text(index, chat.last_message_from_me)
+            assert !chat.last_message_preview.is_empty()
+        }
+
+        // GetChatInfo: verified_name coincide con el titulo del chat de empresa.
+        let vivero_info = match rpc(mut backend, 2u64, .GetChatInfo(GetChatInfoRequest { chat_id: "chat-3".clone() })) {
+            .GetChatInfo(resp) => resp,
+            _ => GetChatInfoResponse {},
+        }
+        assert vivero_info.verified_name == "Vivero El Patio 3"
+        let meta_info = match rpc(mut backend, 3u64, .GetChatInfo(GetChatInfoRequest { chat_id: "chat-24".clone() })) {
+            .GetChatInfo(resp) => resp,
+            _ => GetChatInfoResponse {},
+        }
+        assert meta_info.verified_name == ""
+    }
+}
+
+test "fake backend: mensajes de chat de empresa usan textos de cliente y negocio" {
+    provide { std.sys.MemFs } {
+        let _ = new_test_backend()
+        // chat-3, message-0: propio (cliente) y sin LONG_TEXT aunque 0 % 9 == 0.
+        let own = wf.protocol.fake_message_at("chat-3".clone(), 0u64, TEST_PROFILE.clone(), TEST_NOW_MS)
+        assert own.from_me
+        assert own.sender_name == "You"
+        match own.content {
+            .Some(.Text(t)) => {
+                assert t.text == wf.protocol.business_message_text(0u64, true)
+                assert t.text != wf.protocol.LONG_TEXT
+            },
+            _ => assert false,
+        }
+        // message-1: de la empresa, firmado con el nombre del negocio.
+        let theirs = wf.protocol.fake_message_at("chat-3".clone(), 1u64, TEST_PROFILE.clone(), TEST_NOW_MS)
+        assert !theirs.from_me
+        assert theirs.sender_name == "Vivero El Patio 3"
+        match theirs.content {
+            .Some(.Text(t)) => assert t.text == wf.protocol.business_message_text(1u64, false),
+            _ => assert false,
+        }
+        // message-7 en chat-3: el trigger de mencion de estado no aplica a negocios.
+        let mention = wf.protocol.fake_message_at("chat-3".clone(), 7u64, TEST_PROFILE.clone(), TEST_NOW_MS)
+        assert !mention.status_mention
+        match mention.content {
+            .Some(.Text(t)) => assert t.text == wf.protocol.business_message_text(7u64, false),
+            _ => assert false,
+        }
+        // Un chat de persona comun sigue con el pool normal.
+        let normal = wf.protocol.fake_message_at("chat-1".clone(), 1u64, TEST_PROFILE.clone(), TEST_NOW_MS)
+        match normal.content {
+            .Some(.Text(t)) => assert t.text != wf.protocol.business_message_text(1u64, false),
+            _ => assert false,
+        }
+    }
+}
+
+test "fake backend: ilustracion PNG de producto del catalogo" {
+    provide { std.sys.MemFs } {
+        let path = wf.protocol.ensure_fake_product_image(TEST_PROFILE.clone(), 5u64, 60_001u64)
+        assert std.text.ends_with(path.clone(), "product-5-60001.png")
+        assert std.sys.Fs.exists(path.clone()) ?? false
+        assert file_size_at(path.clone()) > 100u64
+        // Determinista: pedirla de nuevo devuelve la misma ruta.
+        let again = wf.protocol.ensure_fake_product_image(TEST_PROFILE.clone(), 5u64, 60_001u64)
+        assert again == path
+        assert file_size_at(again) > 100u64
+        // Distinto kind/seed -> otro archivo.
+        let other = wf.protocol.ensure_fake_product_image(TEST_PROFILE.clone(), 0u64, 10_001u64)
+        assert other != path
+        assert std.sys.Fs.exists(other.clone()) ?? false
+        assert file_size_at(other.clone()) > 100u64
+        assert other != wf.protocol.ensure_fake_product_image(TEST_PROFILE.clone(), 7u64, 10_001u64)
+        // Los ocho estilos pintan una imagen distinta (misma semilla).
+        let first = wf.protocol.paint_product(0u64, 10_001u64, 32u32, 32u32)
+        let second = wf.protocol.paint_product(1u64, 10_001u64, 32u32, 32u32)
+        assert first.len() == 32u64 * 32u64 * 3u64
+        assert second.len() == first.len()
+        let differs = false
+        for i in 0..first.len() {
+            if first[i] != second[i] {
+                differs = true
+            }
+        }
+        assert differs
+    }
+}

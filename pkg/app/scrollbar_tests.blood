@@ -129,3 +129,90 @@ test "scrollbar: draw without scroll starts the thumb at the top" {
         assert w.rect_of(track.child("thumb-lead")) is Option.None
     }
 }
+
+priv struct ScrollSceneProbe {
+    samples: Vec<wf.app.scrollbar.Sample>
+}
+
+priv fn scroll_scene_draw(p: ScrollSceneProbe, mut v: ui.View<i32>) {
+    v.stack("sp-root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        v.scroll("sp-scroll", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            for i in 0..20u64 {
+                v.row("row-${i}", ui.Box { w: .Fill, h: .Fixed { pt: 50.0 } }) { mut _v => () }
+            }
+        })
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "sp-scroll",
+            p.samples.clone(),
+            wf.app.theme.palette_for_id("whatsapp-dark"),
+        )
+    })
+}
+
+test "scrollbar: sample_scene reads the native scroll viewport, content and offset" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let w = ui.Scene.open<i32>(256u64, 200.0, 240.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let probe = ScrollSceneProbe { samples: [] }
+        let _ = w.step_with(probe, mut sh, ui.OutlineText {}, scroll_scene_draw)
+        let samples = wf.app.scrollbar.sample_scene(w)
+        assert samples.len() == 1u64
+        let s = samples[0u64]
+        let id = ui.Id.root().child("sp-root").child("sp-scroll")
+        assert s.id == id.bits
+        assert near(s.view_h, 240.0)
+        assert near(s.content_h, 1000.0)
+        assert near(s.offset, 0.0)
+        // Mover el scroll nativo: el muestreo sigue al offset objetivo.
+        let moved = w.eph.scroll_by(id, 100.0, s.content_h - s.view_h, 0u64)
+        assert moved
+        let after = wf.app.scrollbar.sample_scene(w)
+        assert near(after[0u64].offset, 100.0)
+    }
+}
+
+test "scrollbar: draw_overlay skips without a sample and draws the thumb with one" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let w = ui.Scene.open<i32>(512u64, 200.0, 240.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let empty = ScrollSceneProbe { samples: [] }
+        let _ = w.step_with(empty, mut sh, ui.OutlineText {}, scroll_scene_draw)
+        let root = ui.Id.root().child("sp-root")
+        assert w.rect_of(root.child("scrollbar-lane-sp-scroll")) is Option.None
+        // Segundo frame con la muestra de la escena: la barra aparece al borde
+        // derecho y el pulgar mide 240 * 240 / 1000 = 57.6, en el tope.
+        let samples = wf.app.scrollbar.sample_scene(w)
+        assert samples.len() == 1u64
+        let probe = ScrollSceneProbe { samples: samples.clone() }
+        w.invalidate()
+        let _ = w.step_with(probe, mut sh, ui.OutlineText {}, scroll_scene_draw)
+        let lane = root.child("scrollbar-lane-sp-scroll")
+        let bar = lane.child("scrollbar-col-sp-scroll").child("bar")
+        let track = bar.child("track")
+        let thumb = track.child("thumb")
+        let lane_rect = bar_rect(w, lane)
+        let col_rect = bar_rect(w, lane.child("scrollbar-col-sp-scroll"))
+        let track_rect = bar_rect(w, track)
+        let thumb_rect = bar_rect(w, thumb)
+        // El carril de 16 queda pegado al borde derecho y el pulgar de 4
+        // centrado adentro (6 de margen a cada lado).
+        assert near(col_rect.w, wf.app.scrollbar.LANE)
+        assert near(col_rect.x + col_rect.w, lane_rect.x + lane_rect.w)
+        assert near(track_rect.w, wf.app.scrollbar.THUMB_WIDTH)
+        assert near(track_rect.x + track_rect.w, col_rect.x + col_rect.w - 6.0)
+        assert near(thumb_rect.h, 57.6)
+        assert near(thumb_rect.y, track_rect.y)
+        // Desplazar la escena y volver a dibujar: el pulgar baja al offset.
+        let scroll_id = root.child("sp-scroll")
+        let _ = w.eph.scroll_by(scroll_id, 380.0, 760.0, 0u64)
+        let shifted = wf.app.scrollbar.sample_scene(w)
+        let probe2 = ScrollSceneProbe { samples: shifted }
+        w.invalidate()
+        let _ = w.step_with(probe2, mut sh, ui.OutlineText {}, scroll_scene_draw)
+        // 380 / 760 * (240 - 57.6) = 91.2.
+        assert near(bar_rect(w, thumb).y, track_rect.y + 91.2)
+    }
+}

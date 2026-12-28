@@ -56,9 +56,9 @@ test "load_default loads the real en, es and zh dictionaries from the package lo
         assert wf.i18n.key_count_for(c, .En) > 800
         assert wf.i18n.key_count_for(c, .Es) > 800
         assert wf.i18n.key_count_for(c, .Zh) > 800
-        assert wf.i18n.key_count_for(c, .En) == 1076
-        assert wf.i18n.key_count_for(c, .Es) == 1102
-        assert wf.i18n.key_count_for(c, .Zh) == 1076
+        assert wf.i18n.key_count_for(c, .En) == 1081
+        assert wf.i18n.key_count_for(c, .Es) == 1107
+        assert wf.i18n.key_count_for(c, .Zh) == 1081
 
         assert wf.i18n.locale(c) == .En
         assert c.t("Settings") == "Settings"
@@ -91,9 +91,9 @@ test "load_default loads the real en, es and zh dictionaries from the package lo
 test "load_default from the workspace root translates the Settings keys with Blood's own catalogs" {
     provide { std.sys.Host } {
         let c = wf.i18n.load_default(".")
-        assert wf.i18n.key_count_for(c, .En) == 1076
-        assert wf.i18n.key_count_for(c, .Es) == 1102
-        assert wf.i18n.key_count_for(c, .Zh) == 1076
+        assert wf.i18n.key_count_for(c, .En) == 1081
+        assert wf.i18n.key_count_for(c, .Es) == 1107
+        assert wf.i18n.key_count_for(c, .Zh) == 1081
         assert c.t("Appearance") == "Appearance"
         assert c.t("UI scale") == "UI scale"
         assert c.t("Density") == "Density"

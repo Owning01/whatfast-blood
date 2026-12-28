@@ -341,6 +341,8 @@ pub struct StatusState {
     pub avatar_paths: Map<str, str> = Map.new()
     /// Boton de un anillo de estado que esta apretado: (clave, instante ns).
     pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
+    /// Muestras del scroll nativo de la escena (la barra de la vista inline).
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 // ---------------------------------------------------------------------------
@@ -2606,18 +2608,31 @@ pub fn draw_gallery_in(
     now_ms: i64,
     available_w: f32,
 ) {
-    draw_gallery(
-        mut v,
-        state,
-        avatars,
-        images,
-        pal,
-        scale,
-        tz_offset_min,
-        catalog,
-        now_ms,
-        available_w,
-    )
+    // La vista inline de estados del oraculo (sidebar.rs:551) superpone la
+    // barra sobre la galeria; la pantalla completa no lleva barra.
+    v.stack("statuses-gallery-stack", ui.Box {
+        w: .Fill
+        h: .Fill
+    }, { mut v =>
+        draw_gallery(
+            mut v,
+            state.clone(),
+            avatars,
+            images,
+            pal,
+            scale,
+            tz_offset_min,
+            catalog,
+            now_ms,
+            available_w,
+        )
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "statuses-gallery",
+            state.scrolls.clone(),
+            pal,
+        )
+    })
 }
 
 /// The header of the states panel: title, gallery toggle and the add button.

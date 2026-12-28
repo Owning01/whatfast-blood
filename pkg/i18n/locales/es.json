@@ -1105,6 +1105,11 @@
     "Marimba": "Marimba",
     "Trash": "Basura",
     "Ctrl+Shift+D": "Ctrl+Shift+D",
-    "Ctrl+L": "Ctrl+L"
+    "Ctrl+L": "Ctrl+L",
+    "Catalog": "Catálogo",
+    "View catalog": "Ver catálogo",
+    "{count} products": "{count} productos",
+    "Back to catalog": "Volver al catálogo",
+    "Ask about this product": "Consultar por este producto"
   }
 }

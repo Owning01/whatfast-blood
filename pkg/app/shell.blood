@@ -468,6 +468,10 @@ pub struct App {
     pub media_editor_drop_ids: Vec<ui.ImageId> = []
     /// Ruta de la fuente de cada miniatura subida de la bandeja de fotos.
     pub pending_thumb_paths: Map<u64, str> = Map.new()
+    /// Muestras de scroll nativo (id del nodo, alto visible, contenido y
+    /// offset) leidas de la escena en el frame anterior; cada panel las
+    /// consume para pintar su barra superpuesta.
+    pub scroll_samples: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un aviso de escritorio pendiente de entregar al host.
@@ -3048,7 +3052,8 @@ pub fn App.sync_derived(mut app: App) {
 }
 
 /// Enlaza las miniaturas ya cargadas de ListChatMedia con el estado de
-/// ChatInfo (ruta -> ImageId) para que la pestana Media dibuje fotos reales.
+/// ChatInfo (ruta -> ImageId) para que la pestana Media dibuje fotos reales,
+/// y las ilustraciones del catalogo de la empresa (id de producto -> ImageId).
 pub fn App.refresh_chat_info_media_images(mut app: App) {
     let panel = app.chat_info.clone()
     match panel.state.clone() {
@@ -3066,8 +3071,31 @@ pub fn App.refresh_chat_info_media_images(mut app: App) {
                     .None => (),
                 }
             }
+            let catalog_map: Map<str, ui.ImageId> = Map.new()
+            match app.store.chat_by_id(info_state.chat_id.clone()) {
+                .Some(chat) => match wf.app.business.for_chat(chat) {
+                    .Some(biz) => {
+                        for i in 0..biz.products.len() {
+                            let product = biz.products[i].clone()
+                            let path = wf.app.business.product_image_path(
+                                app.profile_dir.clone(),
+                                product.clone(),
+                            )
+                            match app.image_ids.lookup_str(path) {
+                                .Some(id) => if !id.is_none() {
+                                    catalog_map.insert(product.id.clone(), id)
+                                },
+                                .None => (),
+                            }
+                        }
+                    },
+                    .None => (),
+                },
+                .None => (),
+            }
             let updated = info_state.clone()
             updated.media_images = map
+            updated.catalog_images = catalog_map
             let next_panel = panel.clone()
             next_panel.state = Option<wf.app.chat_info.ChatInfoState>.Some(updated)
             app.chat_info = next_panel
@@ -6772,6 +6800,25 @@ pub fn App.collect_image_paths(app: App) -> Vec<str> needs { std.sys.Fs } {
                     .None => (),
                 }
             }
+            // Ilustraciones del catalogo de la empresa del chat abierto.
+            match app.store.chat_by_id(info_state.chat_id.clone()) {
+                .Some(chat) => match wf.app.business.for_chat(chat) {
+                    .Some(biz) => {
+                        for i in 0..biz.products.len() {
+                            add_image_path(
+                                mut seen,
+                                mut out,
+                                wf.app.business.product_image_path(
+                                    app.profile_dir.clone(),
+                                    biz.products[i].clone(),
+                                ),
+                            )
+                        }
+                    },
+                    .None => (),
+                },
+                .None => (),
+            }
         },
         .None => (),
     }
@@ -7873,6 +7920,7 @@ pub fn App.overlay_context_light(app: App, vw: f32, vh: f32) -> wf.app.overlay_h
     ctx.starred = app.starred.clone()
     ctx.emoji = app.emoji_images.clone()
     ctx.image_decode_failed = app.image_decode_failed.clone()
+    ctx.scrolls = app.scroll_samples.clone()
     ctx
 }
 
@@ -8339,6 +8387,7 @@ priv fn App.screen_context_light(app: App) -> wf.app.screens.ScreenContext needs
     ctx.group_chat_id = selected_id
     ctx.group_is_group = is_group
     ctx.sidebar_width = app.sidebar.sidebar_width
+    ctx.scrolls = app.scroll_samples.clone()
     ctx.playback = Option<wf.app.video.VideoPlayback>.Some(app.video.clone())
     ctx.zap_playback = app.video.clone()
     ctx.emoji = app.emoji_images.clone()
@@ -14326,6 +14375,29 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                 .None => (),
             }
         },
+        .OpenCatalog => {
+            match app.store.selected_chat_id.clone() {
+                .Some(chat_id) => {
+                    let panel = app.chat_info.clone()
+                    let same_open = match panel.state.clone() {
+                        .Some(st) => st.chat_id == chat_id,
+                        .None => false,
+                    }
+                    if same_open {
+                        let info_action = wf.app.chat_info.update(
+                            mut panel,
+                            wf.app.chat_info.ChatInfoMsg.ShowCatalog,
+                        )
+                        app.chat_info = panel
+                        app.handle_chat_info_action(info_action)
+                    } else {
+                        app.open_chat_info_for(chat_id)
+                    }
+                    app.last_effect = "catalog-open".clone()
+                },
+                .None => (),
+            }
+        },
         .OpenStatusOrInfo { chat_id } => {
             if !app.open_status_of_chat_id(chat_id.clone()) {
                 app.open_chat_info_for(chat_id)
@@ -14962,6 +15034,7 @@ pub fn App.open_avatar_viewer_now(mut app: App, path: str, name: str) {
 pub fn App.handle_chat_info_action(mut app: App, action: wf.app.chat_info.ChatInfoAction) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     match action {
         .OpenRequests { chat_id, media_category, media_limit } => {
+            app.ensure_chat_catalog_images(chat_id.clone())
             app.rpc_chat_info(chat_id, media_category, media_limit)
         },
         .MediaRequested { chat_id, category, limit } => {
@@ -14985,10 +15058,40 @@ pub fn App.handle_chat_info_action(mut app: App, action: wf.app.chat_info.ChatIn
         .OpenContact { participant_id } => {
             app.select_contact(participant_id)
         },
+        .InquireProduct { chat_id, text } => {
+            let is_selected = match app.store.selected_chat_id.clone() {
+                .Some(id) => id == chat_id,
+                .None => false,
+            }
+            if is_selected {
+                // La consulta va al composer como borrador; el usuario la envia.
+                app.conversation.text = text.clone()
+                app.conversation.cursor = text.len()
+                app.draft = text.clone()
+                app.schedule_draft_save(text.clone())
+                app.last_effect = "catalog-inquiry".clone()
+            } else {
+                app.last_effect = "catalog-inquiry-stale".clone()
+            }
+        },
         .Closed => {
             app.last_effect = "chat-info-closed".clone()
         },
         .None => {},
+    }
+}
+
+/// Escribe en disco las ilustraciones que falten del catalogo de la empresa
+/// del chat (solo chats de empresa del backend de demostracion).
+priv fn App.ensure_chat_catalog_images(app: App, chat_id: str) needs { std.sys.Fs } {
+    match app.store.chat_by_id(chat_id) {
+        .Some(chat) => match wf.app.business.for_chat(chat) {
+            .Some(biz) => {
+                let _ = wf.app.business.ensure_images(app.profile_dir.clone(), biz)
+            },
+            .None => (),
+        },
+        .None => (),
     }
 }
 
@@ -16835,7 +16938,8 @@ pub fn active_scale(app: App) -> f32 {
     wf.app.theme.normalize_scale(app.screens.settings.settings.ui_scale)
 }
 
-pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPlatform } {
+pub fn draw(mut app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPlatform } {
+    app.conversation.scrolls = app.scroll_samples.clone()
     let pal = active_palette(app)
     let scale = active_scale(app)
     if app.real_mode {
@@ -17477,6 +17581,8 @@ priv fn draw_legacy_chat_info(
     scale: f32,
 ) needs { std.sys.Fs } {
     let screen = app.screen_context_light()
+    let panel = app.chat_info.clone()
+    panel.scrolls = screen.scrolls.clone()
     let selected_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id
         .None => "",
@@ -17498,7 +17604,7 @@ priv fn draw_legacy_chat_info(
             }
             wf.app.chat_info.draw_with_emoji(
                 mut child,
-                app.chat_info,
+                panel,
                 chat_opt,
                 app.store.chats,
                 messages,
@@ -17938,7 +18044,8 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                                 .None => ()
                             }
                         }
-                        draw(app, mut lw.session.scene.draft)
+                        app.scroll_samples = wf.app.scrollbar.sample_scene(lw.session.scene)
+                        draw(mut app, mut lw.session.scene.draft)
                     }
                     if remeasure || app.images_pending() {
                         r.invalidate(ui.app.MAIN)

@@ -150,6 +150,36 @@ pub const THEIR_TEXTS: [str; 14] = [
     "Dale, estoy con eso 📚",
 ]
 
+// Conversaciones de los chats de empresa: lo que escribe la empresa y lo que
+// escribe el cliente.
+pub const BUSINESS_THEIR_TEXTS: [str; 12] = [
+    "¡Hola! ¿Qué te gustaría pedir hoy? 🛍️",
+    "Tu pedido está listo para retirar ✅",
+    "Hacé tu pedido desde el catálogo 📋",
+    "Abrimos de 8 a 20 hs, te esperamos 🕗",
+    "Gracias por tu compra 💚",
+    "Tenemos promociones esta semana 🎉",
+    "¿Te pasamos el precio por mayor? 📦",
+    "Hacemos envíos a domicilio en la ciudad 🛵",
+    "Ya podés ver los productos en el catálogo ✨",
+    "¡Gracias por escribirnos! En breve te atendemos 🙌",
+    "Medios de pago: efectivo, débito y transferencia 💳",
+    "Aceptamos pedidos para mañana 📅",
+]
+
+pub const BUSINESS_MY_TEXTS: [str; 10] = [
+    "¡Hola! Quisiera hacer un pedido 🛒",
+    "¿Tienen stock de lo que sale en el catálogo?",
+    "¿Hacen envío a domicilio? 🛵",
+    "Perfecto, gracias 🙌",
+    "¿Cuál es el horario de atención?",
+    "Me llevo dos, ¿me lo reservás?",
+    "¿Qué me recomendás hoy?",
+    "¿Aceptan transferencia? 💳",
+    "Ya transferí, te paso el comprobante ✅",
+    "Genial, paso a buscarlo más tarde 👌",
+]
+
 pub const LONG_TEXT: str = "*Te paso el dato del cumple* 🎉\n_Sábado, desde las 21_\nEn lo de Male (Av. Alem 1234)\nTraé hielo si podés 🧊\nhttps://www.lagaceta.com.ar/"
 
 pub const LIVE_TEXTS: [str; 8] = [
@@ -178,7 +208,13 @@ const ABOUT_TEXTS: [str; 3] = [
     "Dejá el mensaje que en un rato contesto 📝",
 ]
 
-const VERIFIED_TEXTS: [str; 3] = ["Panadería La Espiga", "Vivero El Patio", "Librería Nazca"]
+// Empresas verificadas de la demostracion; mismo orden que
+// wf.app.business.BUSINESS_NAMES (cada una trae su catalogo de productos).
+const VERIFIED_TEXTS: [str; 8] = [
+    "Panadería La Espiga", "Vivero El Patio", "Librería Nazca",
+    "Café de la Plaza", "Ferretería El Tornillo", "Pizzería Don Mateo",
+    "Verdulería La Huerta", "Farmacia Del Valle",
+]
 
 pub const PHOTO_CAPTIONS: [str; 8] = [
     "Atardecer en el dique 🌅",
@@ -288,6 +324,37 @@ pub fn is_meta_ai_chat(chat_id: str) -> bool {
     chat_id == "chat-24"
 }
 
+/// Chats de empresa: directos verificados (id multiplo de 3, sin Meta AI).
+pub fn is_business_id(id: u64) -> bool {
+    id != 24u64 && !is_group_id(id) && id % 3u64 == 0u64
+}
+
+pub fn is_business_chat(chat_id: str) -> bool {
+    match parse_after_prefix("chat-", chat_id) {
+        .Some(id) => is_business_id(id),
+        .None => false,
+    }
+}
+
+/// El nombre comercial de la empresa de un chat directo verificado.
+pub fn business_name_for(id: u64) -> str {
+    VERIFIED_TEXTS[(id / 3u64) % VERIFIED_TEXTS.len()].clone()
+}
+
+/// El titulo del chat de empresa: nombre comercial y numero de sucursal.
+pub fn business_title_for(id: u64) -> str {
+    "${business_name_for(id)} ${id}"
+}
+
+/// Texto de un mensaje de chat de empresa (de la empresa o del cliente).
+pub fn business_message_text(id: u64, from_me: bool) -> str {
+    if from_me {
+        BUSINESS_MY_TEXTS[(id / 2u64) % BUSINESS_MY_TEXTS.len()].clone()
+    } else {
+        BUSINESS_THEIR_TEXTS[(id / 2u64) % BUSINESS_THEIR_TEXTS.len()].clone()
+    }
+}
+
 pub fn direct_title(id: u64) -> str {
     if id == 24u64 { return "Meta AI" }
     if id < PEOPLE_NAMES.len() {
@@ -358,6 +425,8 @@ pub fn sender_name_for(chat_id: str, message_id: u64) -> str {
             if is_group_id(id) {
                 let p: u64 = person_index_for(group_index(id), message_id % 12u64)
                 PEOPLE_NAMES[p].clone()
+            } else if is_business_id(id) {
+                business_title_for(id)
             } else if id < PEOPLE_NAMES.len() {
                 PEOPLE_NAMES[id].clone()
             } else {
@@ -1048,6 +1117,141 @@ pub fn paint_scene(scene: u64, seed: u64, width: u32, height: u32) -> std.Vec<u8
     c.pixels
 }
 
+pub fn paint_product(kind: u64, seed: u64, width: u32, height: u32) -> std.Vec<u8> {
+    let c = Canvas.new(width, height)
+    let w: f32 = width.to_f32()
+    let h: f32 = height.to_f32()
+    let bg: [u8; 3] = BACKDROPS[(kind + seed) % 8u64]
+    let floor: [u8; 3] = mix_color(bg, [0u8, 0u8, 0u8], 0.18f32)
+    c.vertical_gradient(mix_color(bg, [255u8, 255u8, 255u8], 0.25f32), bg)
+    c.fill_rect(0.0f32, h * 0.80f32, w, h, floor)
+    match kind % 8u64 {
+        0u64 => {
+            // Hogaza de pan.
+            let crust: [u8; 3] = [188u8, 124u8, 64u8]
+            let crust_dark: [u8; 3] = [148u8, 90u8, 44u8]
+            let crumb: [u8; 3] = [226u8, 174u8, 104u8]
+            c.fill_circle(w * 0.50f32, h * 0.56f32, w * 0.30f32, crust_dark)
+            c.fill_circle(w * 0.36f32, h * 0.60f32, w * 0.20f32, crust)
+            c.fill_circle(w * 0.64f32, h * 0.60f32, w * 0.20f32, crust)
+            c.fill_circle(w * 0.50f32, h * 0.50f32, w * 0.24f32, crumb)
+            c.fill_rect(w * 0.31f32, h * 0.43f32, w * 0.39f32, h * 0.47f32, crust_dark)
+            c.fill_rect(w * 0.46f32, h * 0.39f32, w * 0.54f32, h * 0.43f32, crust_dark)
+            c.fill_rect(w * 0.61f32, h * 0.43f32, w * 0.69f32, h * 0.47f32, crust_dark)
+        },
+        1u64 => {
+            // Planta en maceta.
+            let leaf: [u8; 3] = [64u8, 140u8, 78u8]
+            let leaf_light: [u8; 3] = [98u8, 176u8, 104u8]
+            let pot: [u8; 3] = [186u8, 96u8, 72u8]
+            let pot_dark: [u8; 3] = [152u8, 74u8, 56u8]
+            c.fill_rect(w * 0.34f32, h * 0.66f32, w * 0.66f32, h * 0.82f32, pot)
+            c.fill_rect(w * 0.30f32, h * 0.62f32, w * 0.70f32, h * 0.68f32, pot_dark)
+            c.fill_circle(w * 0.50f32, h * 0.36f32, w * 0.22f32, leaf)
+            c.fill_circle(w * 0.34f32, h * 0.48f32, w * 0.15f32, leaf_light)
+            c.fill_circle(w * 0.66f32, h * 0.48f32, w * 0.15f32, leaf_light)
+            c.fill_circle(w * 0.50f32, h * 0.26f32, w * 0.13f32, leaf_light)
+            c.fill_rect(w * 0.49f32, h * 0.40f32, w * 0.51f32, h * 0.64f32, pot_dark)
+        },
+        2u64 => {
+            // Pila de libros.
+            let a: [u8; 3] = [66u8, 110u8, 178u8]
+            let b: [u8; 3] = [188u8, 82u8, 86u8]
+            let d: [u8; 3] = [72u8, 150u8, 118u8]
+            let pages: [u8; 3] = [244u8, 238u8, 224u8]
+            c.fill_rect(w * 0.20f32, h * 0.62f32, w * 0.82f32, h * 0.76f32, a)
+            c.fill_rect(w * 0.24f32, h * 0.65f32, w * 0.80f32, h * 0.69f32, pages)
+            c.fill_rect(w * 0.26f32, h * 0.48f32, w * 0.78f32, h * 0.62f32, b)
+            c.fill_rect(w * 0.30f32, h * 0.51f32, w * 0.76f32, h * 0.55f32, pages)
+            c.fill_rect(w * 0.24f32, h * 0.34f32, w * 0.70f32, h * 0.48f32, d)
+            c.fill_rect(w * 0.28f32, h * 0.37f32, w * 0.68f32, h * 0.41f32, pages)
+            c.fill_rect(w * 0.60f32, h * 0.34f32, w * 0.65f32, h * 0.44f32, [230u8, 196u8, 96u8])
+        },
+        3u64 => {
+            // Taza de cafe.
+            let cup: [u8; 3] = [246u8, 242u8, 234u8]
+            let coffee: [u8; 3] = [110u8, 70u8, 44u8]
+            let saucer: [u8; 3] = [222u8, 214u8, 202u8]
+            c.fill_circle(w * 0.50f32, h * 0.80f32, w * 0.34f32, saucer)
+            c.fill_circle(w * 0.48f32, h * 0.58f32, w * 0.24f32, cup)
+            c.fill_circle(w * 0.48f32, h * 0.53f32, w * 0.17f32, coffee)
+            c.fill_circle(w * 0.48f32, h * 0.51f32, w * 0.07f32, [176u8, 126u8, 84u8])
+            c.fill_circle(w * 0.75f32, h * 0.58f32, w * 0.11f32, cup)
+            c.fill_circle(w * 0.75f32, h * 0.58f32, w * 0.055f32, bg)
+            c.fill_circle(w * 0.42f32, h * 0.24f32, w * 0.045f32, [250u8, 248u8, 244u8])
+            c.fill_circle(w * 0.52f32, h * 0.18f32, w * 0.035f32, [250u8, 248u8, 244u8])
+        },
+        4u64 => {
+            // Martillo y tornillos.
+            let handle: [u8; 3] = [206u8, 132u8, 60u8]
+            let steel: [u8; 3] = [112u8, 120u8, 134u8]
+            let steel_light: [u8; 3] = [158u8, 168u8, 182u8]
+            c.fill_rect(w * 0.44f32, h * 0.30f32, w * 0.54f32, h * 0.80f32, handle)
+            c.fill_rect(w * 0.26f32, h * 0.24f32, w * 0.70f32, h * 0.36f32, steel)
+            c.fill_rect(w * 0.26f32, h * 0.24f32, w * 0.34f32, h * 0.36f32, steel_light)
+            c.fill_rect(w * 0.62f32, h * 0.24f32, w * 0.70f32, h * 0.36f32, steel_light)
+            c.fill_circle(w * 0.22f32, h * 0.78f32, w * 0.06f32, steel)
+            c.fill_rect(w * 0.16f32, h * 0.77f32, w * 0.28f32, h * 0.79f32, steel_light)
+            c.fill_circle(w * 0.82f32, h * 0.76f32, w * 0.05f32, steel)
+            c.fill_rect(w * 0.77f32, h * 0.75f32, w * 0.87f32, h * 0.77f32, steel_light)
+        },
+        5u64 => {
+            // Pizza.
+            let plate: [u8; 3] = [244u8, 240u8, 232u8]
+            let crust: [u8; 3] = [214u8, 164u8, 90u8]
+            let sauce: [u8; 3] = [196u8, 78u8, 54u8]
+            let cheese: [u8; 3] = [242u8, 208u8, 134u8]
+            let pepperoni: [u8; 3] = [168u8, 52u8, 46u8]
+            c.fill_circle(w * 0.5f32, h * 0.55f32, w * 0.38f32, plate)
+            c.fill_circle(w * 0.5f32, h * 0.55f32, w * 0.32f32, crust)
+            c.fill_circle(w * 0.5f32, h * 0.55f32, w * 0.27f32, sauce)
+            c.fill_circle(w * 0.5f32, h * 0.55f32, w * 0.23f32, cheese)
+            c.fill_circle(w * 0.40f32, h * 0.48f32, w * 0.05f32, pepperoni)
+            c.fill_circle(w * 0.60f32, h * 0.50f32, w * 0.05f32, pepperoni)
+            c.fill_circle(w * 0.50f32, h * 0.64f32, w * 0.05f32, pepperoni)
+            c.fill_circle(w * 0.40f32, h * 0.61f32, w * 0.025f32, [72u8, 138u8, 68u8])
+            c.fill_circle(w * 0.61f32, h * 0.61f32, w * 0.025f32, [72u8, 138u8, 68u8])
+        },
+        6u64 => {
+            // Frutas.
+            let apple: [u8; 3] = [204u8, 72u8, 66u8]
+            let apple_light: [u8; 3] = [230u8, 112u8, 96u8]
+            let orange: [u8; 3] = [234u8, 152u8, 60u8]
+            let leaf: [u8; 3] = [70u8, 146u8, 84u8]
+            c.fill_circle(w * 0.42f32, h * 0.56f32, w * 0.25f32, apple)
+            c.fill_circle(w * 0.36f32, h * 0.48f32, w * 0.08f32, apple_light)
+            c.fill_rect(w * 0.41f32, h * 0.26f32, w * 0.43f32, h * 0.34f32, [110u8, 74u8, 44u8])
+            c.fill_circle(w * 0.49f32, h * 0.29f32, w * 0.07f32, leaf)
+            c.fill_circle(w * 0.70f32, h * 0.66f32, w * 0.19f32, orange)
+            c.fill_circle(w * 0.64f32, h * 0.60f32, w * 0.06f32, [248u8, 192u8, 108u8])
+        },
+        _ => {
+            // Cruz de farmacia.
+            let mint: [u8; 3] = [104u8, 170u8, 142u8]
+            let white: [u8; 3] = [248u8, 250u8, 248u8]
+            c.fill_circle(w * 0.5f32, h * 0.54f32, w * 0.32f32, mint)
+            c.fill_rect(w * 0.42f32, h * 0.30f32, w * 0.58f32, h * 0.78f32, white)
+            c.fill_rect(w * 0.25f32, h * 0.46f32, w * 0.75f32, h * 0.62f32, white)
+            c.fill_circle(w * 0.70f32, h * 0.74f32, w * 0.10f32, [130u8, 192u8, 164u8])
+            c.fill_rect(w * 0.66f32, h * 0.70f32, w * 0.74f32, h * 0.78f32, white)
+        },
+    }
+    c.grain(seed, 2u32)
+    c.pixels
+}
+
+/// Ilustracion PNG 256x256 de un producto del catalogo (deterministica).
+pub fn ensure_fake_product_image(profile_dir: str, kind: u64, seed: u64) -> str needs { std.sys.Fs } {
+    let media_dir: str = media_dir_of(profile_dir)
+    let path: str = std.path.join(media_dir, "product-${kind}-${seed}.png")
+    if std.sys.Fs.exists(path) ?? false { return path }
+    if !ensure_media_dir(media_dir) { return path }
+    let pixels: std.Vec<u8> = paint_product(kind, seed, 256u32, 256u32)
+    let png: std.Vec<u8> = png_encode_rgb(256u32, 256u32, pixels.view_of())
+    let _ = try_write(path, png)
+    path
+}
+
 // ---------------------------------------------------------------------------
 // Media tree of the fake profile
 // ---------------------------------------------------------------------------
@@ -1217,10 +1421,13 @@ pub fn before_index(total: u64, before_id: str, before_ts: i64, now_ms: i64) -> 
 pub fn fake_chat_at(id: u64, now_ms: i64) -> Chat {
     let group: bool = is_group_id(id)
     let meta: bool = id == 24u64
+    let business: bool = is_business_id(id)
     let title: str = if meta {
         "Meta AI"
     } else if group {
         group_title(group_index(id))
+    } else if business {
+        business_title_for(id)
     } else {
         direct_title(id)
     }
@@ -1228,20 +1435,31 @@ pub fn fake_chat_at(id: u64, now_ms: i64) -> Chat {
     let archived: bool = id % 29u64 == 6u64
     let unread: u32 = if id % 7u64 == 0u64 { ((id % 4u64) + 1u64).to_u32() } else { 0u32 }
     let direct: bool = !group
+    let preview: str = if business { business_message_text(id, id % 2u64 == 0u64) } else { message_text(id) }
+    // Un chat de empresa lleva el nombre comercial en contact_name y no
+    // tiene push_name personal (el oraculo no muestra "~nombre" en negocios).
+    let contact_label: str = if business {
+        title.clone()
+    } else if direct {
+        direct_title(id)
+    } else {
+        ""
+    }
+    let push_label: str = if business { "" } else if direct { direct_push(id) } else { "" }
     Chat {
         id: "chat-${id}",
         kind: if group { ChatKind.Group } else { ChatKind.Direct },
         title: title,
-        last_message_preview: message_text(id),
+        last_message_preview: preview,
         last_message_timestamp_ms: fake_timestamp_ms(id, now_ms),
         unread_count: unread,
         muted: muted,
         pinned: id < 3u64,
         archived: archived,
         phone_number: if direct { direct_phone(id) } else { "" },
-        contact_name: if direct { direct_title(id) } else { "" },
-        push_name: if direct { direct_push(id) } else { "" },
-        business_name: if meta { "Meta AI" } else { "" },
+        contact_name: contact_label,
+        push_name: push_label,
+        business_name: if meta { "Meta AI" } else if business { business_name_for(id) } else { "" },
         last_message_from_me: id % 2u64 == 0u64,
         mute_until_ms: if muted { 1_900_000_000_000i64 } else { 0i64 },
     }
@@ -1285,6 +1503,7 @@ pub fn fake_message_at(chat_id: str, id: u64, profile_dir: str, now_ms: i64) -> 
     let location_demo: bool = chat_id == "chat-0" && id == 967u64
     let interactive_demo: bool = chat_id == "chat-0" && id == 971u64
     let bot_demo: bool = (chat_id == "chat-0" && id == 969u64) || (bot_meta && id % 2u64 == 1u64)
+    let business_chat: bool = is_business_chat(chat_id.clone())
     let sender_basis: u64 = if zap_demo && id >= 996u64 {
         996u64
     } else if album_demo {
@@ -1309,7 +1528,7 @@ pub fn fake_message_at(chat_id: str, id: u64, profile_dir: str, now_ms: i64) -> 
     } else {
         fake_timestamp_ms(id, now_ms)
     }
-    let status_mention: bool = !zap_demo && !album_demo && id % 31u64 == 7u64 && id % 23u64 != 0u64
+    let status_mention: bool = !zap_demo && !album_demo && !business_chat && id % 31u64 == 7u64 && id % 23u64 != 0u64
 
     let content: Message_Content = if album_demo {
         // Álbum de 4 fotos consecutivas (cuadrícula 3+).
@@ -1432,7 +1651,13 @@ pub fn fake_message_at(chat_id: str, id: u64, profile_dir: str, now_ms: i64) -> 
     } else if fake_attachment_kind_of(id) != "" {
         fake_attachment_content(fake_attachment_kind_of(id), profile_dir)
     } else {
-        let text: str = if id % 9u64 == 0u64 { LONG_TEXT } else { message_text(id) }
+        let text: str = if business_chat {
+            business_message_text(id, from_me)
+        } else if id % 9u64 == 0u64 {
+            LONG_TEXT
+        } else {
+            message_text(id)
+        }
         let preview: std.Option<LinkPreview> = if id % 13u64 == 0u64 {
             .Some(LinkPreview {
                 url: "https://www.lagaceta.com.ar/",
@@ -2063,8 +2288,8 @@ pub fn FakeBackend.handle_request(mut b: FakeBackend, request_id: u64, request: 
             } else {
                 "${direct_digits(id)}@s.whatsapp.net"
             }
-            let verified_name: str = if !group && id % 3u64 == 0u64 {
-                "${VERIFIED_TEXTS[(id / 3u64) % VERIFIED_TEXTS.len()]} ${id}"
+            let verified_name: str = if is_business_id(id) {
+                business_title_for(id)
             } else { "" }
             let created_by: str = if group {
                 let member: u64 = person_index_for(group_number, 0u64)

@@ -277,6 +277,8 @@ pub struct OverlayHostCtx {
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
     /// Rutas de imagen que no se pudieron decodificar (el visor lo avisa).
     pub image_decode_failed: Set<str> = Set.new()
+    /// Muestras del scroll nativo de la escena para las barras de los overlays.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 pub fn OverlayHostCtx.new() -> OverlayHostCtx {
@@ -2430,13 +2432,15 @@ pub fn draw(
         )
     }
     if wf.app.chat_info.ReactionDetailsPanel.is_open(state.reaction_details.clone()) {
+        let reaction_panel = state.reaction_details.clone()
+        reaction_panel.scrolls = ctx.scrolls.clone()
         v.scope(
             "reaction-details-scope",
             { move m => OverlayMsg.ReactionDetails { msg: move m } },
             { mut child =>
                 wf.app.chat_info.draw_reaction_details_with(
                     mut child,
-                    state.reaction_details.clone(),
+                    reaction_panel,
                     ctx.avatars.clone(),
                     pal,
                     ctx.emoji.clone(),
@@ -2595,12 +2599,14 @@ pub fn draw(
     }
     if state.overlays.create_group.is_some() {
         let chats = ctx.store.chats.clone()
+        let group_overlays = state.overlays.clone()
+        group_overlays.scrolls = ctx.scrolls.clone()
         v.scope(
             "create-group-scope",
             { move m => OverlayMsg.Overlays { msg: move m } },
             { mut child =>
                 wf.app.overlays.draw_create_group_with_emoji(
-                    state.overlays.clone(),
+                    group_overlays,
                     chats.clone(),
                     ctx.connected,
                     scale,
@@ -2681,11 +2687,13 @@ pub fn draw(
     }
     match state.message_menu.clone() {
         .Some(menu) => {
+            let menu_state = menu.clone()
+            menu_state.scrolls = ctx.scrolls.clone()
             v.scope(
                 "message-menu-scope",
                 { move m => OverlayMsg.Menu { msg: move m } },
                 { mut child =>
-                    wf.app.message_actions.draw_menu(mut child, menu.clone(), pal, catalog.clone())
+                    wf.app.message_actions.draw_menu(mut child, menu_state, pal, catalog.clone())
                 },
             )
         }
@@ -2693,11 +2701,13 @@ pub fn draw(
     }
     match state.forward_picker.clone() {
         .Some(picker) => {
+            let picker_state = picker.clone()
+            picker_state.scrolls = ctx.scrolls.clone()
             v.scope(
                 "forward-picker-scope",
                 { move m => OverlayMsg.Forward { msg: move m } },
                 { mut child =>
-                    wf.app.message_actions.draw_forward_with(mut child, picker.clone(), pal, catalog.clone(), ctx.emoji.clone())
+                    wf.app.message_actions.draw_forward_with(mut child, picker_state, pal, catalog.clone(), ctx.emoji.clone())
                 },
             )
         }

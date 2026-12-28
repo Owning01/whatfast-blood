@@ -350,7 +350,7 @@ test "shell: draw builds the full window view" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let app = loaded_app()
         let v = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-        wf.app.shell.draw(app, mut v)
+        wf.app.shell.draw(mut app, mut v)
         assert v.node_count() > 30u64
 
         // The light theme and the archive/empty states also draw.
@@ -359,13 +359,13 @@ test "shell: draw builds the full window view" {
         light_app.query = "zzzz-no-such-chat"
         light_app.nav = .Archive
         let v2 = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-        wf.app.shell.draw(light_app, mut v2)
+        wf.app.shell.draw(mut light_app, mut v2)
         assert v2.node_count() > 5u64
 
         // An app without a selected chat draws the empty conversation.
         let cold = make_app()
         let v3 = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-        wf.app.shell.draw(cold, mut v3)
+        wf.app.shell.draw(mut cold, mut v3)
         assert v3.node_count() > 5u64
         cold.close()
         light_app.close()
@@ -574,14 +574,14 @@ test "shell: conversation draws message_view bubbles, day pills and attachment c
     assert !rows[2u64].starts_day
 
     let v = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-    wf.app.shell.draw(app, mut v)
+    wf.app.shell.draw(mut app, mut v)
     assert v.node_count() > 100u64
 
     // Light theme draws the same conversation too.
     let light_app = thread_app(wf.protocol.Chat { id: chat_id.clone(), title: "Ana", kind: .Direct }, app.store.messages_for(chat_id.clone()))
     light_app.light = true
     let v2 = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-    wf.app.shell.draw(light_app, mut v2)
+    wf.app.shell.draw(mut light_app, mut v2)
     assert v2.node_count() > 100u64
     light_app.close()
     app.close()
@@ -846,7 +846,7 @@ test "shell: chat info opens from the conversation and draws" {
         })
         assert app.chat_info.is_open()
         let v = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-        wf.app.shell.draw(app, mut v)
+        wf.app.shell.draw(mut app, mut v)
         assert v.node_count() > 100u64
         app.apply(wf.app.shell.Msg.Escape)
         assert !app.chat_info.is_open()
@@ -858,7 +858,7 @@ test "shell: chat info opens from the conversation and draws" {
         assert app.conversation.member_panel_open
         assert app.members.is_open()
         let v2 = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-        wf.app.shell.draw(app, mut v2)
+        wf.app.shell.draw(mut app, mut v2)
         assert v2.node_count() > 100u64
         app.close()
     }
@@ -889,7 +889,7 @@ test "shell: every view draws in dark and light themes" {
                 app.apply(wf.app.shell.Msg.NavClick { nav: nav })
                 assert app.nav == nav
                 let v = ui.View.new<wf.app.shell.Msg>(512u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
-                wf.app.shell.draw(app, mut v)
+                wf.app.shell.draw(mut app, mut v)
                 assert v.node_count() > 10u64
             }
         }
@@ -1588,13 +1588,13 @@ test "shell: compact layout, tabs and mini player draw at real viewports" {
         let .Some(model) = wf.app.mini_player.resolve(app.store.selected_chat_id.clone(), app.voice.clone(), app.video.clone(), app.store.chats.clone(), now_u64) else { assert false; return }
         assert model.chat_id == "chat-0"
         let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v)
+        wf.app.shell.draw(mut app, mut v)
         assert v.node_count() > 20u64
 
         app.viewport_w = 700.0f32
         app.sync_derived()
         let vc = ui.View.new<wf.app.shell.Msg>(512u64, 700.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut vc)
+        wf.app.shell.draw(mut app, mut vc)
         assert vc.node_count() > 10u64
 
         // Inline screens (with and without right panel) draw in the chat layout.
@@ -1602,15 +1602,15 @@ test "shell: compact layout, tabs and mini player draw at real viewports" {
         app.sync_derived()
         app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Statuses })
         let vs = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut vs)
+        wf.app.shell.draw(mut app, mut vs)
         assert vs.node_count() > 10u64
         app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Channels })
         let vch = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut vch)
+        wf.app.shell.draw(mut app, mut vch)
         assert vch.node_count() > 10u64
         app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Archive })
         let va = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut va)
+        wf.app.shell.draw(mut app, mut va)
         assert va.node_count() > 10u64
         app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Chats })
 
@@ -1621,7 +1621,7 @@ test "shell: compact layout, tabs and mini player draw at real viewports" {
         overlays.locked = true
         app.screens.overlays = overlays
         let vl = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut vl)
+        wf.app.shell.draw(mut app, mut vl)
         assert vl.node_count() > 10u64
         app.close()
     }
@@ -2248,7 +2248,7 @@ test "shell: overlay host sidebar menus, sound, attachments and light/dark draw"
         assert !chat_id.is_empty()
         app.sync_derived()
         let v0 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v0)
+        wf.app.shell.draw(mut app, mut v0)
         let base_nodes = v0.node_count()
         assert base_nodes > 20u64
 
@@ -2259,11 +2259,11 @@ test "shell: overlay host sidebar menus, sound, attachments and light/dark draw"
         assert app.last_effect == "chat-context-menu"
         assert app.overlays.chat_context_menu.is_some()
         let v1 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v1)
+        wf.app.shell.draw(mut app, mut v1)
         assert v1.node_count() > base_nodes
         app.light = true
         let v2 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v2)
+        wf.app.shell.draw(mut app, mut v2)
         assert v2.node_count() > base_nodes
         app.light = false
 
@@ -2332,7 +2332,7 @@ test "shell: overlay host sidebar menus, sound, attachments and light/dark draw"
         assert app.overlays.attachment_bar.open
         assert app.conversation.attachment_bar.open
         let v3 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v3)
+        wf.app.shell.draw(mut app, mut v3)
         assert v3.node_count() > base_nodes
         app.apply(wf.app.shell.Msg.Overlay {
             msg: wf.app.overlay_host.OverlayMsg.Attachment {
@@ -2355,11 +2355,11 @@ test "shell: overlay host sidebar menus, sound, attachments and light/dark draw"
         })
         assert app.overlays.pairing_open
         let v4 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v4)
+        wf.app.shell.draw(mut app, mut v4)
         assert v4.node_count() > base_nodes
         app.light = true
         let v5 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v5)
+        wf.app.shell.draw(mut app, mut v5)
         assert v5.node_count() > base_nodes
         app.light = false
         app.apply(wf.app.shell.Msg.Overlay {
@@ -2860,7 +2860,7 @@ test "shell: image pipeline decodes, wires maps, evicts, re-uploads and skips br
 
         // La shell completa dibuja con los mapas nuevos sin romper.
         let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app2, mut v)
+        wf.app.shell.draw(mut app2, mut v)
         assert v.node_count() > 20u64
         app2.close()
 
@@ -2927,25 +2927,25 @@ test "shell: W3-S1b starting and fatal real screens draw the recovery center" {
         app.real_mode = true
         app.connection_detail = "Conectando al backend".clone()
         let v1 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v1)
+        wf.app.shell.draw(mut app, mut v1)
         assert v1.node_count() > 3u64
         assert app.screens.overlays.backend_restarting == false
 
         app.account_ready = true
         let v2 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v2)
+        wf.app.shell.draw(mut app, mut v2)
         assert v2.node_count() > 3u64
 
         app.account_ready = false
         app.fatal_error = "Backend caido".clone()
         let v3 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v3)
+        wf.app.shell.draw(mut app, mut v3)
         assert v3.node_count() > 3u64
 
         app.fatal_error = ""
         app.screens.overlays.backend_restarting = true
         let v4 = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v4)
+        wf.app.shell.draw(mut app, mut v4)
         assert v4.node_count() > 3u64
         app.close()
     }
@@ -3364,7 +3364,7 @@ test "shell: sidebar settings button toggles the settings overlay over the chat 
         // El layout de fondo sigue dibujandose: la capa de ajustes no
         // reemplaza la conversacion.
         let v = ui.View.new<wf.app.shell.Msg>(512u64, 1200.0f32, 800.0f32)
-        wf.app.shell.draw(app, mut v)
+        wf.app.shell.draw(mut app, mut v)
         assert v.node_count() > 40u64
         app.apply(wf.app.shell.Msg.Screen { msg: wf.app.screens.ScreenMsg.Back })
         assert app.nav == .Chats

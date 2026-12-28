@@ -1,0 +1,356 @@
+namespace wf.app.business
+
+// Chats de empresa y sus catalogos de productos.
+//
+// Las empresas del backend de demostracion (wf.protocol.fake) traen su
+// nombre comercial en `Chat.business_name`. Este modulo inventa el catalogo
+// local de cada una de esas empresas: perfil (rubro, descripcion, direccion y
+// horario) y la lista de productos con precio, categoria y una ilustracion
+// generada en disco por `wf.protocol.ensure_fake_product_image`.
+//
+// El backend real (sidecar Rust) todavia no expone catalogos de WhatsApp
+// Business (ver brechas en memoria: catalogo/pagos/etiquetas), asi que el
+// catalogo vive en Blood y se resuelve por el nombre comercial del chat. Los
+// nombres coinciden con `VERIFIED_TEXTS` de wf.protocol.fake.
+
+/// Un producto del catalogo de una empresa.
+pub struct Product {
+    pub id: str = ""
+    pub name: str = ""
+    pub description: str = ""
+    /// Rubro del producto dentro del catalogo ("Panaderia", "Bebidas", ...).
+    pub category: str = ""
+    /// Precio en centavos de peso argentino.
+    pub price_cents: i64 = 0i64
+    /// Semilla determinista de la ilustracion.
+    pub image_seed: u64 = 0u64
+    /// Familia de la ilustracion (0 panaderia, 1 plantas, 2 libros, 3 cafe,
+    /// 4 ferreteria, 5 pizza, 6 verduleria, 7 farmacia).
+    pub image_kind: u8 = 0u8
+}
+
+/// El perfil comercial de una empresa y su catalogo.
+pub struct Business {
+    pub name: str = ""
+    pub category: str = ""
+    pub tagline: str = ""
+    pub address: str = ""
+    pub hours: str = ""
+    pub products: Vec<Product> = []
+}
+
+/// Los nombres comerciales de las empresas del backend de demostracion, en
+/// el mismo orden que `wf.protocol.fake.VERIFIED_TEXTS`.
+pub const BUSINESS_NAMES: [str; 8] = [
+    "Panadería La Espiga",
+    "Vivero El Patio",
+    "Librería Nazca",
+    "Café de la Plaza",
+    "Ferretería El Tornillo",
+    "Pizzería Don Mateo",
+    "Verdulería La Huerta",
+    "Farmacia Del Valle",
+]
+
+/// Cuantas empresas con catalogo hay.
+pub fn business_count() -> u64 {
+    BUSINESS_NAMES.len()
+}
+
+/// El indice de una empresa por su nombre comercial (sin distinguir
+/// mayusculas ni espacios sobrantes), o None si no es una de las nuestras.
+pub fn index_of(business_name: str) -> Option<u64> {
+    let needle = std.text.lower(std.text.trim(business_name.clone()).clone())
+    if needle.is_empty() {
+        return Option<u64>.None
+    }
+    for i in 0..BUSINESS_NAMES.len() {
+        if std.text.lower(BUSINESS_NAMES[i].clone()) == needle {
+            return Option<u64>.Some(i)
+        }
+    }
+    Option<u64>.None
+}
+
+/// El perfil y catalogo de una empresa por su nombre comercial.
+pub fn by_name(business_name: str) -> Option<Business> {
+    match index_of(business_name) {
+        .Some(index) => Option<Business>.Some(by_index(index)),
+        .None => Option<Business>.None,
+    }
+}
+
+/// El perfil y catalogo de un chat directo si pertenece a una empresa
+/// conocida (los grupos nunca tienen catalogo).
+pub fn for_chat(chat: wf.protocol.Chat) -> Option<Business> {
+    match chat.kind {
+        .Direct => by_name(chat.business_name),
+        _ => Option<Business>.None,
+    }
+}
+
+/// Busca un producto por id dentro de un catalogo.
+pub fn product_by_id(business: Business, id: str) -> Option<Product> {
+    for i in 0..business.products.len() {
+        let product = business.products[i].clone()
+        if product.id == id {
+            return Option<Product>.Some(product)
+        }
+    }
+    Option<Product>.None
+}
+
+/// Las categorias del catalogo, sin repetir y en el orden en que aparecen.
+pub fn categories(business: Business) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..business.products.len() {
+        let category = business.products[i].category.clone()
+        let found = false
+        for j in 0..out.len() {
+            if out[j] == category {
+                found = true
+            }
+        }
+        if !found {
+            out.push(category)
+        }
+    }
+    out
+}
+
+/// Formatea un precio en centavos como pesos argentinos: `$ 2.800` o
+/// `$ 1.250,50`. Los miles se separan con punto y los centavos con coma.
+pub fn format_price(price_cents: i64) -> str {
+    let negative = price_cents < 0i64
+    let abs_cents: i64 = if negative { -price_cents } else { price_cents }
+    let whole: i64 = abs_cents / 100i64
+    let cents: i64 = abs_cents % 100i64
+    let digits = "${whole}"
+    let grouped = ""
+    let len = digits.len()
+    for i in 0..len {
+        if i > 0u64 && (len - i) % 3u64 == 0u64 {
+            grouped.push(".")
+        }
+        grouped.push(digits[i..i + 1u64].clone())
+    }
+    let cents_part = if cents == 0i64 {
+        ""
+    } else {
+        ",${wf.protocol.zero_pad_u64(cents.to_u64(), 2u64)}"
+    }
+    if negative {
+        "-$ ${grouped}${cents_part}"
+    } else {
+        "$ ${grouped}${cents_part}"
+    }
+}
+
+/// El mensaje con el que se consulta a la empresa por un producto.
+pub fn inquiry_text(product: Product, business: Business) -> str {
+    "Hola ${business.name}! Me interesa «${product.name}» (${format_price(product.price_cents)}). ¿Está disponible?"
+}
+
+/// Ruta local deterministic de la ilustracion de un producto (sin tocar el
+/// disco). El archivo lo crea `ensure_image`.
+pub fn product_image_path(profile_dir: str, product: Product) -> str {
+    std.path.join(
+        wf.protocol.media_dir_of(profile_dir),
+        "product-${product.image_kind}-${product.image_seed}.png",
+    )
+}
+
+/// La ruta del archivo que bootstrapea la ilustracion del producto.
+pub fn ensure_image(profile_dir: str, product: Product) -> str needs { std.sys.Fs } {
+    wf.protocol.ensure_fake_product_image(profile_dir, product.image_kind.to_u64(), product.image_seed)
+}
+
+/// Crea en disco las ilustraciones que falten de todo el catalogo.
+pub fn ensure_images(profile_dir: str, business: Business) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for i in 0..business.products.len() {
+        out.push(ensure_image(profile_dir.clone(), business.products[i]))
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Catalogo inventado de las empresas de demostracion
+// ---------------------------------------------------------------------------
+
+priv fn product(
+    id: str,
+    name: str,
+    description: str,
+    category: str,
+    pesos: i64,
+    seed: u64,
+    kind: u8,
+) -> Product {
+    Product {
+        id: id.clone()
+        name: name.clone()
+        description: description.clone()
+        category: category.clone()
+        price_cents: pesos * 100i64
+        image_seed: seed
+        image_kind: kind
+    }
+}
+
+pub fn by_index(index: u64) -> Business {
+    match index % BUSINESS_NAMES.len() {
+        0u64 => Business {
+            name: "Panadería La Espiga".clone()
+            category: "Panadería y café".clone()
+            tagline: "Pan casero y facturas recién horneadas, todos los días.".clone()
+            address: "Av. Alem 456, San Miguel de Tucumán".clone()
+            hours: "Lun a sáb de 7 a 20 · Dom de 8 a 13".clone()
+            products: la_espiga()
+        },
+        1u64 => Business {
+            name: "Vivero El Patio".clone()
+            category: "Vivero y jardinería".clone()
+            tagline: "Plantas de interior, exterior y todo para tu jardín.".clone()
+            address: "Av. Colón 1200, San Miguel de Tucumán".clone()
+            hours: "Lun a sáb de 8 a 18".clone()
+            products: el_patio()
+        },
+        2u64 => Business {
+            name: "Librería Nazca".clone()
+            category: "Librería y papelería".clone()
+            tagline: "Libros, cuadernos y todo para la vuelta a clases.".clone()
+            address: "25 de Mayo 320, San Miguel de Tucumán".clone()
+            hours: "Lun a vie de 9 a 13 y 16 a 20 · Sáb de 9 a 13".clone()
+            products: nazca()
+        },
+        3u64 => Business {
+            name: "Café de la Plaza".clone()
+            category: "Café y brunch".clone()
+            tagline: "Café de especialidad, tostadas y pastelería artesanal.".clone()
+            address: "Plaza Independencia, local 4, San Miguel de Tucumán".clone()
+            hours: "Todos los días de 8 a 20".clone()
+            products: cafe_plaza()
+        },
+        4u64 => Business {
+            name: "Ferretería El Tornillo".clone()
+            category: "Ferretería".clone()
+            tagline: "Herramientas, pintura y plomería para tu casa.".clone()
+            address: "Av. Mitre 780, San Miguel de Tucumán".clone()
+            hours: "Lun a vie de 8 a 12:30 y 15:30 a 19:30 · Sáb de 8:30 a 13".clone()
+            products: el_tornillo()
+        },
+        5u64 => Business {
+            name: "Pizzería Don Mateo".clone()
+            category: "Pizzería y delivery".clone()
+            tagline: "Pizza al molde y a la piedra, con masa madre.".clone()
+            address: "Av. Roca 640, San Miguel de Tucumán".clone()
+            hours: "Mar a dom de 19 a 23:30".clone()
+            products: don_mateo()
+        },
+        6u64 => Business {
+            name: "Verdulería La Huerta".clone()
+            category: "Verdulería y frutería".clone()
+            tagline: "Frutas y verduras frescas del día.".clone()
+            address: "Mercado del Norte, puesto 12, San Miguel de Tucumán".clone()
+            hours: "Lun a sáb de 7 a 19".clone()
+            products: la_huerta()
+        },
+        _ => Business {
+            name: "Farmacia Del Valle".clone()
+            category: "Farmacia y perfumería".clone()
+            tagline: "Medicamentos, cuidado personal y primeras marcas.".clone()
+            address: "Av. Mate de Luna 1500, San Miguel de Tucumán".clone()
+            hours: "Lun a sáb de 8 a 22 · Dom de 9 a 20".clone()
+            products: del_valle()
+        },
+    }
+}
+
+priv fn la_espiga() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("esp-1", "Pan de campo", "Hogaza de 1 kg, corteza crocante y miga tierna.", "Panadería", 2_800i64, 10_001u64, 0u8))
+    out.push(product("esp-2", "Medialunas de manteca (docena)", "Recién salidas del horno, con almíbar suave.", "Facturas", 4_200i64, 10_002u64, 0u8))
+    out.push(product("esp-3", "Budín de limón", "Budín casero con glaseado de limón.", "Dulces", 5_500i64, 10_003u64, 0u8))
+    out.push(product("esp-4", "Alfajores de maicena (x6)", "Con dulce de leche repostero y coco rallado.", "Dulces", 3_600i64, 10_004u64, 0u8))
+    out.push(product("esp-5", "Café de especialidad 250 g", "Blend tostado en el día, notas a chocolate y avellana.", "Café", 6_900i64, 10_005u64, 3u8))
+    out.push(product("esp-6", "Torta de ricota", "Clásica, con masa hojaldrada y baño de azúcar.", "Tortas", 8_400i64, 10_006u64, 0u8))
+    out
+}
+
+priv fn el_patio() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("pat-1", "Monstera deliciosa", "Maceta de 14 cm, una hoja partida nueva por mes.", "Plantas de interior", 9_500i64, 20_001u64, 1u8))
+    out.push(product("pat-2", "Sustrato premium 10 L", "Con perlita y compost, ideal para macetas.", "Jardinería", 3_200i64, 20_002u64, 1u8))
+    out.push(product("pat-3", "Maceta de cerámica", "Base incluida, 18 cm de diámetro, color blanco.", "Macetas", 4_800i64, 20_003u64, 1u8))
+    out.push(product("pat-4", "Ficus lyrata", "Joven, 80 cm de alto, maceta de 15 cm.", "Plantas de interior", 14_900i64, 20_004u64, 1u8))
+    out.push(product("pat-5", "Kit de herramientas de jardín", "Pala, rastrillo y pulverizador de mano.", "Herramientas", 12_500i64, 20_005u64, 1u8))
+    out.push(product("pat-6", "Tierra fértil 15 kg", "Abono orgánico listo para usar.", "Jardinería", 2_900i64, 20_006u64, 1u8))
+    out
+}
+
+priv fn nazca() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("naz-1", "Cuaderno A4 universitario", "96 hojas rayadas, tapa dura, con anillado.", "Cuadernos", 2_300i64, 30_001u64, 2u8))
+    out.push(product("naz-2", "Bolígrafo tinta negra (pack x3)", "Tinta de secado rápido, punta media.", "Escritura", 1_200i64, 30_002u64, 2u8))
+    out.push(product("naz-3", "Cien años de soledad", "Gabriel García Márquez — edición tapa blanda.", "Libros", 12_800i64, 30_003u64, 2u8))
+    out.push(product("naz-4", "Mochila escolar", "Dos compartimentos, resistente al agua.", "Mochilas", 24_900i64, 30_004u64, 2u8))
+    out.push(product("naz-5", "Set de resaltadores pastel (x6)", "Tinta suave, colores pastel.", "Escritura", 4_500i64, 30_005u64, 2u8))
+    out.push(product("naz-6", "Agenda 2027", "Cuero sintético, hojas crema, 128 páginas.", "Agendas", 9_900i64, 30_006u64, 2u8))
+    out
+}
+
+priv fn cafe_plaza() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("caf-1", "Café filtrado V60", "Grano de altura de Tucumán, taza limpia y dulce.", "Café", 2_100i64, 40_001u64, 3u8))
+    out.push(product("caf-2", "Cappuccino doble", "Leche texturizada y cacao espolvoreado.", "Café", 2_400i64, 40_002u64, 3u8))
+    out.push(product("caf-3", "Tostado de jamón y queso", "Pan de miga artesanal, prensado al momento.", "Comidas", 3_500i64, 40_003u64, 3u8))
+    out.push(product("caf-4", "Cheesecake de maracuyá", "Porción individual con base de galleta.", "Postres", 3_800i64, 40_004u64, 3u8))
+    out.push(product("caf-5", "Jugo de naranja exprimido", "500 ml, recién exprimido.", "Bebidas", 1_800i64, 40_005u64, 3u8))
+    out.push(product("caf-6", "Bolsa de granos 500 g", "Blend de la casa, molienda media.", "Café", 11_500i64, 40_006u64, 3u8))
+    out
+}
+
+priv fn el_tornillo() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("tor-1", "Taladro percutor 650 W", "Con mandril de 13 mm y empuñadura lateral.", "Herramientas", 68_000i64, 50_001u64, 4u8))
+    out.push(product("tor-2", "Cinta métrica 5 m", "Carcasa reforzada con freno.", "Mediciones", 4_900i64, 50_002u64, 4u8))
+    out.push(product("tor-3", "Juego de destornilladores (x6)", "Puntas imantadas, mango bimaterial.", "Herramientas", 9_800i64, 50_003u64, 4u8))
+    out.push(product("tor-4", "Pintura látex interior 4 L", "Acabado mate, lavable, blanco.", "Pintura", 18_500i64, 50_004u64, 4u8))
+    out.push(product("tor-5", "Set de llaves combinadas (x8)", "Acero cromo vanadio, medidas 8 a 19 mm.", "Herramientas", 22_400i64, 50_005u64, 4u8))
+    out.push(product("tor-6", "Silicona transparente 280 ml", "Multiuso, secado rápido.", "Plomería", 3_100i64, 50_006u64, 4u8))
+    out
+}
+
+priv fn don_mateo() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("mat-1", "Pizza muzzarella grande", "8 porciones, salsa de tomate casera y orégano.", "Pizzas", 9_800i64, 60_001u64, 5u8))
+    out.push(product("mat-2", "Pizza napolitana", "Muzzarella, rodajas de tomate y ajo.", "Pizzas", 11_200i64, 60_002u64, 5u8))
+    out.push(product("mat-3", "Pizza de jamón y morrones", "Jamón cocido y morrones asados.", "Pizzas", 12_500i64, 60_003u64, 5u8))
+    out.push(product("mat-4", "Empanada de carne (x6)", "Al horno, con huevo y aceituna.", "Empanadas", 7_200i64, 60_004u64, 5u8))
+    out.push(product("mat-5", "Fainá por porción", "Clásica, con queso rallado.", "Acompañamientos", 1_600i64, 60_005u64, 5u8))
+    out.push(product("mat-6", "Gaseosa 1,5 L", "Línea Coca-Cola, bien fría.", "Bebidas", 2_800i64, 60_006u64, 5u8))
+    out
+}
+
+priv fn la_huerta() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("hue-1", "Tomate perita 1 kg", "Firme y maduro, ideal para salsa.", "Verduras", 2_200i64, 70_001u64, 6u8))
+    out.push(product("hue-2", "Palta Hass (x2)", "Para el punto justo en 2 días.", "Frutas", 3_900i64, 70_002u64, 6u8))
+    out.push(product("hue-3", "Banana Ecuador 1 kg", "Dulce, de cáscara dorada.", "Frutas", 2_500i64, 70_003u64, 6u8))
+    out.push(product("hue-4", "Papas lavadas 2 kg", "Aptas para horno y puré.", "Verduras", 2_800i64, 70_004u64, 6u8))
+    out.push(product("hue-5", "Canasta de estación", "Selección de 6 frutas y verduras de temporada.", "Combos", 11_500i64, 70_005u64, 6u8))
+    out.push(product("hue-6", "Huevos colorados (x12)", "De campo, yema bien naranja.", "Otros", 4_200i64, 70_006u64, 6u8))
+    out
+}
+
+priv fn del_valle() -> Vec<Product> {
+    let out: Vec<Product> = []
+    out.push(product("val-1", "Paracetamol 500 mg (x20)", "Alivio de dolor y fiebre. Venta libre.", "Salud", 3_400i64, 80_001u64, 7u8))
+    out.push(product("val-2", "Vitamina C 1 g efervescente (x10)", "Sabor naranja, refuerzo diario.", "Suplementos", 5_600i64, 80_002u64, 7u8))
+    out.push(product("val-3", "Protector solar FPS 50", "Toque seco, resistente al agua, 150 ml.", "Cuidado personal", 14_200i64, 80_003u64, 7u8))
+    out.push(product("val-4", "Gel antibacterial 250 ml", "Con aloe vera y vitamina E.", "Higiene", 3_100i64, 80_004u64, 7u8))
+    out.push(product("val-5", "Ibuprofeno 400 mg (x10)", "Cápsulas blandas, venta libre.", "Salud", 4_300i64, 80_005u64, 7u8))
+    out.push(product("val-6", "Crema hidratante corporal 400 ml", "Con manteca de cacao, piel seca.", "Cuidado personal", 8_900i64, 80_006u64, 7u8))
+    out
+}

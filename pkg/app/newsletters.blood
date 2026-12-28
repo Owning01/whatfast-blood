@@ -77,6 +77,8 @@ pub struct NewsletterPanelState {
     /// El reloj que usa el panel para sellar un canal local. El shell lo
     /// mantiene al dia antes de dibujar; si vale 0 el sello es 0.
     pub now_ms: i64 = 0i64
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un estado nuevo del panel, con los dialogos cerrados.
@@ -920,26 +922,37 @@ priv fn draw_posts(
         Option.Some(newsletter) => newsletter.name.clone(),
         Option.None => "".clone(),
     }
-    v.scroll("newsletter-posts", ui.Box {
+    v.stack("newsletter-posts-stack", ui.Box {
         w: .Fill
         h: .Fill
-        gap: 16.0 * scale
-        pad: ui.Insets.all(12.0 * scale)
     }, { mut v =>
-        for i in 0..posts.len() {
-            draw_post_card(
-                mut v,
-                i,
-                posts[i].clone(),
-                name.clone(),
-                images.clone(),
-                pal,
-                scale,
-                tz_offset_min,
-                catalog.clone(),
-                emoji.clone(),
-            )
-        }
+        v.scroll("newsletter-posts", ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 16.0 * scale
+            pad: ui.Insets.all(12.0 * scale)
+        }, { mut v =>
+            for i in 0..posts.len() {
+                draw_post_card(
+                    mut v,
+                    i,
+                    posts[i].clone(),
+                    name.clone(),
+                    images.clone(),
+                    pal,
+                    scale,
+                    tz_offset_min,
+                    catalog.clone(),
+                    emoji.clone(),
+                )
+            }
+        })
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "newsletter-posts",
+            state.scrolls.clone(),
+            pal,
+        )
     })
 }
 
@@ -1191,25 +1204,36 @@ pub fn draw_list_with_emoji(
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
     let visible = visible_newsletters(state.newsletters.clone(), state.search.clone())
-    v.scroll("newsletter-list", ui.Box {
+    v.stack("newsletter-list-stack", ui.Box {
         w: .Fill
         h: .Fill
-        gap: 0.0
     }, { mut v =>
-        for i in 0..visible.len() {
-            draw_list_row(
-                mut v,
-                i,
-                visible[i].clone(),
-                state.clone(),
-                pal,
-                scale,
-                tz_offset_min,
-                catalog.clone(),
-                emoji.clone(),
-            )
-        }
-        draw_suggestions(mut v, pal, scale, catalog.clone(), emoji.clone())
+        v.scroll("newsletter-list", ui.Box {
+            w: .Fill
+            h: .Fill
+            gap: 0.0
+        }, { mut v =>
+            for i in 0..visible.len() {
+                draw_list_row(
+                    mut v,
+                    i,
+                    visible[i].clone(),
+                    state.clone(),
+                    pal,
+                    scale,
+                    tz_offset_min,
+                    catalog.clone(),
+                    emoji.clone(),
+                )
+            }
+            draw_suggestions(mut v, pal, scale, catalog.clone(), emoji.clone())
+        })
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "newsletter-list",
+            state.scrolls.clone(),
+            pal,
+        )
     })
 }
 

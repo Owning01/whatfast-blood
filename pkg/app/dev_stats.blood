@@ -395,6 +395,7 @@ pub fn draw(
     catalog: wf.i18n.Catalog,
     pal: wf.app.theme.Palette,
     scale: f32,
+    samples: Vec<wf.app.scrollbar.Sample>,
     mut v: ui.View<Msg>,
 ) {
     let scrim_st = v.style(ui.Style {
@@ -528,20 +529,31 @@ pub fn draw(
                     h: .Fixed { pt: LOG_HEIGHT * scale }
                     gap: 0.0
                 }, { mut v =>
-                    v.scroll("dev-stats-log", ui.Box {
+                    v.stack("dev-stats-log-stack", ui.Box {
                         w: .Fill
                         h: .Fill
-                        gap: 4.0 * scale
-                        style: log_st
                     }, { mut v =>
-                        if snap.log_tail.is_empty() {
-                            v.text("empty", empty_text, empty_st)
-                        } else {
-                            for i in 0..snap.log_tail.len() {
-                                let line = snap.log_tail[i].clone()
-                                v.text("line-${i}", line, log_line_st)
+                        v.scroll("dev-stats-log", ui.Box {
+                            w: .Fill
+                            h: .Fill
+                            gap: 4.0 * scale
+                            style: log_st
+                        }, { mut v =>
+                            if snap.log_tail.is_empty() {
+                                v.text("empty", empty_text, empty_st)
+                            } else {
+                                for i in 0..snap.log_tail.len() {
+                                    let line = snap.log_tail[i].clone()
+                                    v.text("line-${i}", line, log_line_st)
+                                }
                             }
-                        }
+                        })
+                        wf.app.scrollbar.draw_overlay(
+                            mut v,
+                            "dev-stats-log",
+                            samples.clone(),
+                            pal,
+                        )
                     })
                 })
             })

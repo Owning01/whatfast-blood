@@ -75,7 +75,8 @@ priv fn render_step(
             .Some(h) => app.sidebar.chat_list_view_h = h,
             .None => ()
         }
-        wf.app.shell.draw(app, mut w.draft)
+        app.scroll_samples = wf.app.scrollbar.sample_scene(w)
+        wf.app.shell.draw(mut app, mut w.draft)
         ui.swap_draw_target(mut w)
         drawn = true
         ui.step_end_draw(mut w, ctx.kind)

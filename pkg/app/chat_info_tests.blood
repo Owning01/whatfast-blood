@@ -1206,3 +1206,187 @@ test "chat_info: draw renders closed, loading, error and loaded panels" {
     )
     assert v7.node_count() > 20u64
 }
+
+
+test "chat info: update del catalogo de la empresa" {
+    let panel = loaded_panel("chat-3".clone(), base_info([]))
+    let initial = match panel.state.clone() {
+        Option.Some(st) => st,
+        Option.None => {
+            assert false
+            wf.app.chat_info.ChatInfoState.new("chat-3")
+        },
+    }
+    assert initial.catalog_product is .None
+    // Abrir un producto: el estado guarda el id y no hay accion a ejecutar.
+    let open_action = wf.app.chat_info.update(
+        mut panel,
+        wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: "pat-1".clone() },
+    )
+    match open_action {
+        .None => (),
+        _ => assert false,
+    }
+    match panel.state.clone() {
+        Option.Some(st) => assert st.catalog_product == Option<str>.Some("pat-1".clone()),
+        Option.None => assert false,
+    }
+    // Volver deja el catalogo en modo lista.
+    let close_action = wf.app.chat_info.update(mut panel, wf.app.chat_info.ChatInfoMsg.CloseProduct)
+    match close_action {
+        .None => (),
+        _ => assert false,
+    }
+    match panel.state.clone() {
+        Option.Some(st) => assert st.catalog_product is .None,
+        Option.None => assert false,
+    }
+    let _ = wf.app.chat_info.update(
+        mut panel,
+        wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: "pat-2".clone() },
+    )
+    let _ = wf.app.chat_info.update(mut panel, wf.app.chat_info.ChatInfoMsg.ShowCatalog)
+    match panel.state.clone() {
+        Option.Some(st) => assert st.catalog_product is .None,
+        Option.None => assert false,
+    }
+    // Consultar devuelve la accion para que el shell llene el composer.
+    let inquire = wf.app.chat_info.update(
+        mut panel,
+        wf.app.chat_info.ChatInfoMsg.InquireProduct {
+            chat_id: "chat-3".clone()
+            text: "Hola".clone()
+        },
+    )
+    match inquire {
+        .InquireProduct { chat_id, text } => {
+            assert chat_id == "chat-3"
+            assert text == "Hola"
+        },
+        _ => assert false,
+    }
+    // Sin panel abierto no hay estado que tocar.
+    let closed = wf.app.chat_info.ChatInfoPanel.new()
+    let closed_action = wf.app.chat_info.update(
+        mut closed,
+        wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: "pat-1".clone() },
+    )
+    match closed_action {
+        .None => (),
+        _ => assert false,
+    }
+    assert closed.state is .None
+}
+
+test "chat info: seccion de catalogo solo para chats directos de empresa" {
+    let dark = wf.app.test_support.pal_dark()
+    let cat = wf.app.test_support.cat()
+    let avatars: Map<str, ui.ImageId> = Map.new()
+    let chats: Vec<wf.protocol.Chat> = []
+    let msgs: Vec<wf.protocol.Message> = []
+    let plain = direct_chat("d1@s.whatsapp.net".clone(), "Juan".clone(), "5493816041868".clone())
+    let business = direct_chat("chat-3".clone(), "Vivero El Patio 3".clone(), "5493816041868".clone())
+    business.business_name = "Vivero El Patio".clone()
+    let info = base_info([])
+    let panel = loaded_panel("chat-3".clone(), info.clone())
+    let plain_panel = loaded_panel("d1@s.whatsapp.net".clone(), info.clone())
+
+    let v_plain = ui.View.new<wf.app.chat_info.ChatInfoMsg>(512u64, 300.0, 500.0)
+    wf.app.chat_info.draw(
+        mut v_plain,
+        plain_panel,
+        Option.Some(plain.clone()),
+        chats.clone(),
+        msgs.clone(),
+        false,
+        ui.ImageId.none(),
+        avatars.clone(),
+        dark,
+        1.0,
+        0i32,
+        cat.clone(),
+    )
+    let v_biz = ui.View.new<wf.app.chat_info.ChatInfoMsg>(512u64, 300.0, 500.0)
+    wf.app.chat_info.draw(
+        mut v_biz,
+        panel.clone(),
+        Option.Some(business.clone()),
+        chats.clone(),
+        msgs.clone(),
+        false,
+        ui.ImageId.none(),
+        avatars.clone(),
+        dark,
+        1.0,
+        0i32,
+        cat.clone(),
+    )
+    // La tarjeta de catalogo suma encabezado, contador y seis productos.
+    assert v_biz.node_count() > v_plain.node_count() + 20u64
+
+    // Detalle de un producto: otra vista con imagen grande, descripcion y boton.
+    let detail_panel = panel.clone()
+    let _ = wf.app.chat_info.update(
+        mut detail_panel,
+        wf.app.chat_info.ChatInfoMsg.OpenProduct { product_id: "pat-1".clone() },
+    )
+    let v_detail = ui.View.new<wf.app.chat_info.ChatInfoMsg>(512u64, 300.0, 500.0)
+    wf.app.chat_info.draw(
+        mut v_detail,
+        detail_panel,
+        Option.Some(business.clone()),
+        chats.clone(),
+        msgs.clone(),
+        false,
+        ui.ImageId.none(),
+        avatars.clone(),
+        dark,
+        1.0,
+        0i32,
+        cat.clone(),
+    )
+    assert v_detail.node_count() != v_biz.node_count()
+    assert v_detail.node_count() > 20u64
+
+    // Un grupo con nombre de empresa no muestra catalogo.
+    let group_biz = group_chat("g1@g.us".clone(), "Vivero El Patio".clone())
+    group_biz.business_name = "Vivero El Patio".clone()
+    let group_panel = loaded_panel("g1@g.us".clone(), info.clone())
+    let v_group = ui.View.new<wf.app.chat_info.ChatInfoMsg>(512u64, 300.0, 500.0)
+    wf.app.chat_info.draw(
+        mut v_group,
+        group_panel,
+        Option.Some(group_biz),
+        chats.clone(),
+        msgs.clone(),
+        false,
+        ui.ImageId.none(),
+        avatars.clone(),
+        dark,
+        1.0,
+        0i32,
+        cat.clone(),
+    )
+    assert v_group.node_count() > 10u64
+
+    // Un directo con un negocio desconocido queda igual que uno comun.
+    let known_panel = loaded_panel("chat-3".clone(), info)
+    let unknown = direct_chat("d1@s.whatsapp.net".clone(), "Empresa Fantasma".clone(), "5493816041868".clone())
+    unknown.business_name = "Empresa Fantasma".clone()
+    let v_unknown = ui.View.new<wf.app.chat_info.ChatInfoMsg>(512u64, 300.0, 500.0)
+    wf.app.chat_info.draw(
+        mut v_unknown,
+        known_panel,
+        Option.Some(unknown),
+        chats,
+        msgs,
+        false,
+        ui.ImageId.none(),
+        avatars,
+        dark,
+        1.0,
+        0i32,
+        cat,
+    )
+    assert v_unknown.node_count() == v_plain.node_count()
+}

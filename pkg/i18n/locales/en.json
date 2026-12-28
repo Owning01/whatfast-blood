@@ -1079,6 +1079,11 @@
     "Poll": "Poll",
     "Make a sticker": "Make a sticker",
     "Ctrl+Shift+D": "Ctrl+Shift+D",
-    "Ctrl+L": "Ctrl+L"
+    "Ctrl+L": "Ctrl+L",
+    "Catalog": "Catalog",
+    "View catalog": "View catalog",
+    "{count} products": "{count} products",
+    "Back to catalog": "Back to catalog",
+    "Ask about this product": "Ask about this product"
   }
 }

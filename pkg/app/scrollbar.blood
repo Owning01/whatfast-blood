@@ -127,6 +127,85 @@ pub fn draw<Msg>(
     )
 }
 
+/// Una muestra del desplazamiento real de un area con `View.scroll` nativo:
+/// id del nodo (bits), alto visible, alto del contenido y offset actual.
+@derive(Copy)
+pub struct Sample {
+    pub id: u64
+    pub view_h: f32
+    pub content_h: f32
+    pub offset: f32
+}
+
+/// Lee de la escena las muestras de todas las areas con scroll nativo del
+/// ultimo frame presentado. El host lo llama antes de dibujar y guarda el
+/// resultado para que cada panel pinte su barra superpuesta con el offset
+/// real (el offset vive en la escena, no en el estado de la app).
+pub fn sample_scene<Msg>(scene: ui.Scene<Msg>) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    for s in scene.routing.displayed.scrolls {
+        let id = ui.Id { bits: s.key }
+        let offset = ui.Scene.scroll_of(scene, id)
+        out.push(Sample {
+            id: s.key
+            view_h: s.height
+            content_h: s.height + s.most
+            offset: offset
+        })
+    }
+    out
+}
+
+/// Busca la muestra del nodo `id` (bits del `ui.Id`).
+pub fn find_sample(samples: Vec<Sample>, id: u64) -> Option<Sample> {
+    for s in samples {
+        if s.id == id {
+            return Option<Sample>.Some(s)
+        }
+    }
+    Option<Sample>.None
+}
+
+/// Dibuja la barra superpuesta al borde derecho del area desplazable `key`.
+///
+/// Se llama como ultimo hijo del `stack` que envuelve el `v.scroll("key", ...)`:
+/// el id del scroll es el hijo `key` del scope actual del View. Sin muestra
+/// (primer frame, tests sin escena) no dibuja nada.
+pub fn draw_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    samples: Vec<Sample>,
+    pal: wf.app.theme.Palette,
+) {
+    let bits = v.scope_id().child(key).bits
+    match find_sample(samples, bits) {
+        .None => (),
+        .Some(sample) => {
+            v.row("scrollbar-lane-${key}", ui.Box {
+                w: .Fill
+                h: .Fill
+                justify: .End
+            }, { mut v =>
+                v.col("scrollbar-col-${key}", ui.Box {
+                    w: .Fixed { pt: LANE }
+                    h: .Fill
+                }, { mut v =>
+                    draw_with_thumb_hover(
+                        mut v,
+                        "bar",
+                        sample.view_h,
+                        sample.content_h,
+                        sample.offset,
+                        ui.Color.clear(),
+                        pal.fg_subtle,
+                        pal.fg_muted,
+                        false,
+                    )
+                })
+            })
+        },
+    }
+}
 /// Dibuja la barra con el pulgar en la posicion actual, cambiando su color
 /// cuando el puntero esta sobre ella.
 ///

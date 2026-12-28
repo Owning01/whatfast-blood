@@ -1,0 +1,127 @@
+namespace wf.app.business_tests
+
+// Tests de wf.app.business: catalogo inventado de las empresas de
+// demostracion (perfil, productos, precios, categorias), la consulta por un
+// producto y las ilustraciones PNG que se escriben en el perfil.
+
+priv fn chat_with(business_name: str) -> wf.protocol.Chat {
+    wf.protocol.Chat {
+        id: "chat-3"
+        kind: .Direct
+        title: "Vivero El Patio 3"
+        business_name: business_name.clone()
+    }
+}
+
+priv fn must_business(name: str) -> wf.app.business.Business {
+    match wf.app.business.by_name(name.clone()) {
+        .Some(found) => found,
+        .None => {
+            assert false
+            wf.app.business.by_index(0u64)
+        },
+    }
+}
+
+test "business: las ocho empresas tienen perfil completo y catalogo propio" {
+    assert wf.app.business.business_count() == 8u64
+    let seen: Map<str, bool> = Map.new()
+    for index in 0..wf.app.business.business_count() {
+        let business = wf.app.business.by_index(index)
+        assert business.name == wf.app.business.BUSINESS_NAMES[index].clone()
+        assert !business.category.is_empty()
+        assert !business.tagline.is_empty()
+        assert !business.address.is_empty()
+        assert !business.hours.is_empty()
+        assert business.products.len() >= 6u64
+        assert seen.lookup_str(business.name.clone()).is_none()
+        seen.insert(business.name.clone(), true)
+        let product_ids: Map<str, bool> = Map.new()
+        for pi in 0..business.products.len() {
+            let product = business.products[pi].clone()
+            assert !product.id.is_empty()
+            assert !product.name.is_empty()
+            assert !product.description.is_empty()
+            assert !product.category.is_empty()
+            assert product.price_cents > 0i64
+            assert product_ids.lookup_str(product.id.clone()).is_none()
+            product_ids.insert(product.id.clone(), true)
+            match wf.app.business.product_by_id(business.clone(), product.id.clone()) {
+                .Some(found) => {
+                    assert found.name == product.name
+                    assert found.price_cents == product.price_cents
+                },
+                .None => assert false,
+            }
+        }
+    }
+    // by_index vuelve a empezar al pasar la ultima empresa.
+    assert wf.app.business.by_index(8u64).name == wf.app.business.by_index(0u64).name
+    // El numero de sucursal es parte del titulo del chat, no del nombre comercial.
+    assert wf.app.business.by_name("Vivero El Patio 3") is .None
+}
+
+test "business: lookup por nombre y por chat" {
+    assert wf.app.business.index_of("Vivero El Patio") is .Some
+    assert wf.app.business.index_of("  vivero el patio  ") == Option<u64>.Some(1u64)
+    assert wf.app.business.index_of("VIVERO EL PATIO") == Option<u64>.Some(1u64)
+    assert wf.app.business.index_of("Otra Empresa") is .None
+    assert wf.app.business.index_of("") is .None
+    assert wf.app.business.by_name("Panadería La Espiga") is .Some
+    assert wf.app.business.by_name("Fantasma") is .None
+    assert wf.app.business.for_chat(chat_with("Librería Nazca")) is .Some
+    assert wf.app.business.for_chat(chat_with("")) is .None
+    assert wf.app.business.for_chat(chat_with("Meta AI")) is .None
+    // Un producto inexistente no aparece en el catalogo.
+    let biz = must_business("Vivero El Patio")
+    assert wf.app.business.product_by_id(biz.clone(), "no-existe") is .None
+    assert wf.app.business.product_by_id(biz.clone(), "pat-1") is .Some
+    assert wf.app.business.product_by_id(biz, "esp-1") is .None
+}
+
+test "business: formato de precios en pesos" {
+    assert wf.app.business.format_price(0i64) == "$ 0"
+    assert wf.app.business.format_price(99i64) == "$ 0,99"
+    assert wf.app.business.format_price(100i64) == "$ 1"
+    assert wf.app.business.format_price(280_000i64) == "$ 2.800"
+    assert wf.app.business.format_price(125_050i64) == "$ 1.250,50"
+    assert wf.app.business.format_price(100_000_000i64) == "$ 1.000.000"
+    assert wf.app.business.format_price(-150i64) == "-$ 1,50"
+}
+
+test "business: categorias sin repetir y texto de consulta" {
+    let biz = must_business("Panadería La Espiga")
+    let cats = wf.app.business.categories(biz.clone())
+    assert cats.len() >= 3u64
+    for i in 0..cats.len() {
+        assert !cats[i].is_empty()
+        for j in 0..i {
+            assert cats[i] != cats[j]
+        }
+    }
+    let first = biz.products[0u64].clone()
+    let inquiry = wf.app.business.inquiry_text(first.clone(), biz.clone())
+    assert std.text.contains(inquiry.clone(), biz.name.clone())
+    assert std.text.contains(inquiry.clone(), first.name.clone())
+    assert std.text.contains(inquiry.clone(), wf.app.business.format_price(first.price_cents))
+    assert std.text.starts_with(inquiry, "Hola ")
+}
+
+test "business: ilustracion PNG de cada producto en el perfil" {
+    provide { std.sys.MemFs } {
+        let biz = must_business("Pizzería Don Mateo")
+        let first = biz.products[0u64].clone()
+        let path = wf.app.business.product_image_path("memprof".clone(), first.clone())
+        assert std.text.ends_with(path.clone(), "product-5-60001.png")
+        assert !(std.sys.Fs.exists(path.clone()) ?? true)
+        let written = wf.app.business.ensure_images("memprof".clone(), biz.clone())
+        assert written.len() == biz.products.len()
+        assert wf.app.business.ensure_image("memprof".clone(), first.clone()) == path
+        assert std.sys.Fs.exists(path.clone()) ?? false
+        assert wf.protocol.file_size_at(path) > 0u64
+        // Reintentar no duplica ni rompe: la ilustracion ya esta en disco.
+        let again = wf.app.business.ensure_image("memprof".clone(), first.clone())
+        assert again == path
+        assert wf.protocol.file_size_at(again) > 0u64
+    }
+}

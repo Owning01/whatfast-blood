@@ -103,12 +103,12 @@ test "shortcuts_help: draw builds the overlay modal in dark, light and scaled" {
     let cat = wf.i18n.Catalog.fallback()
     let dark = wf.app.theme.palette_for_id("whatsapp-dark")
     let v = ui.View.new<wf.app.shortcuts_help.ShortcutsHelpMsg>(4096u64, 1000.0, 760.0)
-    wf.app.shortcuts_help.draw(cat.clone(), dark, 1.0, mut v)
+    wf.app.shortcuts_help.draw(cat.clone(), dark, 1.0, mut v, [])
     let nodes = v.node_count()
     assert nodes > 60u64
 
     let light = wf.app.theme.palette_for_id("whatsapp-light")
     let v2 = ui.View.new<wf.app.shortcuts_help.ShortcutsHelpMsg>(4096u64, 800.0, 600.0)
-    wf.app.shortcuts_help.draw(cat.clone(), light, 1.25, mut v2)
+    wf.app.shortcuts_help.draw(cat.clone(), light, 1.25, mut v2, [])
     assert v2.node_count() == nodes
 }

@@ -160,6 +160,8 @@ pub struct AutomationsState {
     pub prompt: str = ""
     /// La ventana de horas de la tarea (InputState hours).
     pub hours: str = WINDOW_DEFAULT
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// La pantalla de las automatizaciones y el formulario de una tarea nueva.
@@ -1112,21 +1114,33 @@ priv fn draw_form(
             })
         }
         v.text("chat-label", catalog.t("Chat"), label_st)
-        v.scroll("automations-chat-picker", ui.Box {
+        v.stack("automations-chat-picker-stack", ui.Box {
             w: .Fill
             h: .Hug
             max_h: CHAT_LIST_HEIGHT * scale
-            gap: 1.0 * scale
-            style: chat_list_st
         }, { mut v =>
-            for i in 0..chats.len() {
-                let choice = chats[i].clone()
-                let chosen = match state.chat.clone() {
-                    .Some(id) => id == choice.id,
-                    .None => false,
+            v.scroll("automations-chat-picker", ui.Box {
+                w: .Fill
+                h: .Hug
+                max_h: CHAT_LIST_HEIGHT * scale
+                gap: 1.0 * scale
+                style: chat_list_st
+            }, { mut v =>
+                for i in 0..chats.len() {
+                    let choice = chats[i].clone()
+                    let chosen = match state.chat.clone() {
+                        .Some(id) => id == choice.id,
+                        .None => false,
+                    }
+                    draw_chat_choice(mut v, choice, i, chosen, pal, scale)
                 }
-                draw_chat_choice(mut v, choice, i, chosen, pal, scale)
-            }
+            })
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "automations-chat-picker",
+                state.scrolls.clone(),
+                pal,
+            )
         })
         v.row("automations-kind-output", ui.Box {
             w: .Fill

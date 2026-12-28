@@ -69,6 +69,12 @@ pub const MEDIA_LABEL_CHARS: u64 = 72u64
 /// El limite de items que pide ListChatMedia.
 pub const MEDIA_LIMIT: u32 = 60u32
 
+/// El lado de la miniatura de un producto del catalogo, antes de la escala.
+pub const CATALOG_THUMB_SIZE: f32 = 42.0
+
+/// El lado de la ilustracion grande del detalle de un producto.
+pub const CATALOG_IMAGE_SIZE: f32 = 180.0
+
 /// La categoria inicial de la pestana de media.
 pub const DEFAULT_MEDIA_TAB: str = "media"
 
@@ -105,11 +111,20 @@ pub struct ChatInfoState {
     pub media_images: Map<str, ui.ImageId> = Map.new()
     /// Boton de la foto grande que esta apretado: (clave, instante ns).
     pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
+    /// Producto del catalogo abierto en detalle (None = lista del catalogo).
+    pub catalog_product: Option<str> = Option<str>.None
+    /// Ilustraciones ya cargadas del catalogo (id de producto -> ImageId),
+    /// refrescadas por el shell desde image_ids.
+    pub catalog_images: Map<str, ui.ImageId> = Map.new()
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un panel abierto o cerrado: el equivalente de `self.chat_info: Option<_>`.
 pub struct ChatInfoPanel {
     pub state: Option<ChatInfoState> = .None
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un estado nuevo para el chat que se acaba de abrir.
@@ -169,6 +184,14 @@ pub enum ChatInfoMsg {
     ClearChat { chat_id: str }
     /// Clic en "Delete chat".
     DeleteChat { chat_id: str }
+    /// Clic en un producto del catalogo de la empresa: abre su detalle.
+    OpenProduct { product_id: str }
+    /// Vuelve de la lista de productos (o del detalle) al catalogo.
+    CloseProduct
+    /// Muestra el catalogo (boton de la cabecera de la conversacion).
+    ShowCatalog
+    /// Pide el texto de consulta por un producto: va al composer.
+    InquireProduct { chat_id: str, text: str }
     /// Pulsacion sobre la foto grande de la ficha (oraculo avatar_gesture).
     AvatarPressed { key: str, at_ns: u64 }
     AvatarClicked { key: str, at_ns: u64, path: str, name: str, chat_id: str }
@@ -191,6 +214,8 @@ pub enum ChatInfoAction {
     OpenStatus { chat_id: str }
     /// Toque largo en la foto grande: la amplia a pantalla completa.
     OpenAvatarViewer { path: str, name: str }
+    /// Consulta por un producto: el shell inserta el texto en el composer.
+    InquireProduct { chat_id: str, text: str }
 }
 
 /// La accion de update: pura, sin RPC ni sistema de archivos.
@@ -353,6 +378,43 @@ pub fn update(mut panel: ChatInfoPanel, move msg: ChatInfoMsg) -> ChatInfoAction
         .DeleteChat { chat_id } => {
             panel.state = Option.None
             ChatInfoAction.DeleteChat { chat_id: chat_id.clone() }
+        },
+        .OpenProduct { product_id } => {
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.catalog_product = Option<str>.Some(product_id.clone())
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            ChatInfoAction.None
+        },
+        .CloseProduct => {
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.catalog_product = Option<str>.None
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            ChatInfoAction.None
+        },
+        .ShowCatalog => {
+            match panel.state.clone() {
+                Option.Some(st) => {
+                    let next = st.clone()
+                    next.catalog_product = Option<str>.None
+                    panel.state = Option.Some(next)
+                },
+                Option.None => (),
+            }
+            ChatInfoAction.None
+        },
+        .InquireProduct { chat_id, text } => ChatInfoAction.InquireProduct {
+            chat_id: chat_id.clone()
+            text: text.clone()
         },
     }
 }
@@ -1299,6 +1361,8 @@ pub struct ReactionDetailsState {
 /// El modal abierto o cerrado.
 pub struct ReactionDetailsPanel {
     pub state: Option<ReactionDetailsState> = .None
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 pub fn ReactionDetailsPanel.new() -> ReactionDetailsPanel {
@@ -1390,6 +1454,7 @@ pub fn draw_reaction_details_with(
     pal: wf.app.theme.Palette,
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
+    let samples = panel.scrolls.clone()
     let details = match panel.state {
         Option.Some(value) => value,
         Option.None => return,
@@ -1462,6 +1527,10 @@ pub fn draw_reaction_details_with(
             // El oraculo muestra todas las reacciones en una lista con
             // scroll y alto maximo de 7 filas (uniform_list "reaction-details-
             // reactors" con h(clamp(count, 1, 7) * 58)).
+            v.stack("reaction-details-reactors-stack", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: reaction_details_list_height(count) }
+            }, { mut v =>
             v.scroll("reaction-details-reactors", ui.Box {
                 w: .Fill
                 h: .Fixed { pt: reaction_details_list_height(count) }
@@ -1515,6 +1584,13 @@ pub fn draw_reaction_details_with(
                         })
                     })
                 }
+            })
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "reaction-details-reactors",
+                samples.clone(),
+                pal,
+            )
             })
         })
     })
@@ -1575,6 +1651,7 @@ pub fn draw_with_emoji(
         Option.Some(value) => value,
         Option.None => return,
     }
+    state.scrolls = panel.scrolls.clone()
     let scale = effective_scale(scale_in)
     let is_group = is_group_chat(chat.clone())
     let chat_id = state.chat_id.clone()
@@ -1602,6 +1679,10 @@ pub fn draw_with_emoji(
         }, { mut v =>
         draw_header(mut v, is_group, pal, scale, catalog)
         wf.app.uix.divider_h(mut v, "chat-info-head-div", pal.border)
+        v.stack("chat-info-body-stack", ui.Box {
+            w: .Fill
+            h: .Fill
+        }, { mut v =>
         v.scroll("chat-info-body", ui.Box {
             w: .Fill
             h: .Fill
@@ -1657,6 +1738,13 @@ pub fn draw_with_emoji(
                     emoji.clone(),
                 )
             }
+        })
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "chat-info-body",
+            state.scrolls.clone(),
+            pal,
+        )
         })
         })
     })
@@ -1877,6 +1965,11 @@ priv fn draw_info_body(
     catalog: wf.i18n.Catalog,
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
+    // El catalogo de la empresa va arriba de todo: es lo primero que se
+    // busca al abrir la ficha de un chat de negocio.
+    if !is_group {
+        draw_catalog(mut v, state.clone(), chat.clone(), chat_id.clone(), pal, scale, catalog)
+    }
     draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog, emoji.clone())
     draw_timer_card(mut v, info.clone(), pal, scale, catalog)
     if !is_group {
@@ -2043,6 +2136,232 @@ priv fn draw_info_body(
     })
 }
 
+priv fn draw_catalog(
+    mut v: ui.View<ChatInfoMsg>,
+    state: ChatInfoState,
+    chat: Option<wf.protocol.Chat>,
+    chat_id: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let biz_opt = match chat {
+        Option.Some(value) => wf.app.business.for_chat(value),
+        Option.None => Option<wf.app.business.Business>.None,
+    }
+    let biz = match biz_opt {
+        Option.Some(found) => found,
+        Option.None => return,
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(pal.bg_elevated)
+        border: .Some(pal.border)
+        border_w: 1.0
+        radius: 8.0 * scale
+        pad: ui.Insets.all(12.0 * scale)
+    })
+    let head_st = v.style(wf.app.theme.bold_style(11.0 * scale, pal.fg_muted))
+    let muted_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+    let count_label = catalog.t_args("{count} products", [("count", "${biz.products.len()}")])
+    v.col("chat-info-catalog", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 10.0 * scale
+        style: card_st
+    }, { mut v =>
+        v.row("chat-info-catalog-head", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            justify: .SpaceBetween
+        }, { mut v =>
+            v.row("chat-info-catalog-title", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 6.0 * scale
+            }, { mut v =>
+                wf.app.uix.icon_view(mut v, "ic", 13.0 * scale, .Store, pal.fg_muted, 1.6)
+                v.text("lbl", catalog.t("Catalog"), head_st)
+            })
+            v.text("count", count_label.clone(), muted_st)
+        })
+        let detail: Option<wf.app.business.Product> = match state.catalog_product.clone() {
+            Option.Some(pid) => wf.app.business.product_by_id(biz.clone(), pid),
+            Option.None => Option<wf.app.business.Product>.None,
+        }
+        match detail {
+            Option.Some(product) => draw_catalog_product(
+                mut v,
+                state.clone(),
+                product,
+                biz.clone(),
+                chat_id.clone(),
+                pal,
+                scale,
+                catalog,
+            ),
+            Option.None => draw_catalog_list(mut v, state.clone(), biz.clone(), pal, scale, catalog),
+        }
+    })
+}
+
+priv fn draw_catalog_list(
+    mut v: ui.View<ChatInfoMsg>,
+    state: ChatInfoState,
+    biz: wf.app.business.Business,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let _ = catalog
+    let row_st = v.style(ui.Style {
+        bg: .Some(pal.bg_app)
+        hover_bg: .Some(pal.bg_hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(8.0 * scale, 6.0 * scale)
+    })
+    let name_st = v.style(wf.app.theme.semi_style(12.5 * scale, pal.fg))
+    let cat_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+    let price_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.accent))
+    let thumb = CATALOG_THUMB_SIZE * scale
+    let thumb_st = v.style(ui.Style {
+        bg: .Some(pal.bg_elevated)
+        radius: 6.0 * scale
+        clip_children: true
+    })
+    for i in 0..biz.products.len() {
+        let product = biz.products[i].clone()
+        let product_id = product.id.clone()
+        v.row("chat-info-product-${i}", ui.Box {
+            w: .Fill
+            h: .Hug
+            align: .Center
+            gap: 10.0 * scale
+            style: row_st
+        }, { mut v =>
+            v.on_click(ChatInfoMsg.OpenProduct { product_id: product_id.clone() })
+            v.row("thumb", ui.Box {
+                w: .Fixed { pt: thumb }
+                h: .Fixed { pt: thumb }
+                align: .Center
+                justify: .Center
+                style: thumb_st
+            }, { mut v =>
+                if state.catalog_images.lookup_str(product.id.clone()) is .Some(id) {
+                    if !id.is_none() {
+                        v.image("img", ui.Size { w: thumb, h: thumb }, id)
+                    } else {
+                        wf.app.uix.icon_view(mut v, "ph", 18.0 * scale, .Store, pal.fg_muted, 1.6)
+                    }
+                } else {
+                    wf.app.uix.icon_view(mut v, "ph", 18.0 * scale, .Store, pal.fg_muted, 1.6)
+                }
+            })
+            v.col("meta", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 2.0 * scale
+            }, { mut v =>
+                v.text("name", product.name.clone(), name_st)
+                v.text("cat", product.category.clone(), cat_st)
+            })
+            v.text("price", wf.app.business.format_price(product.price_cents), price_st)
+        })
+    }
+}
+
+priv fn draw_catalog_product(
+    mut v: ui.View<ChatInfoMsg>,
+    state: ChatInfoState,
+    product: wf.app.business.Product,
+    biz: wf.app.business.Business,
+    chat_id: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let back_st = v.style(ui.Style {
+        hover_bg: .Some(pal.bg_hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(6.0 * scale, 3.0 * scale)
+    })
+    let back_txt = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
+    v.row("chat-info-product-back", ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        gap: 4.0 * scale
+        style: back_st
+    }, { mut v =>
+        v.on_click(ChatInfoMsg.CloseProduct)
+        wf.app.uix.icon_view(mut v, "ic", 11.0 * scale, .Back, pal.fg_muted, 1.6)
+        v.text("lbl", catalog.t("Back to catalog"), back_txt)
+    })
+    let big = CATALOG_IMAGE_SIZE * scale
+    let image_st = v.style(ui.Style {
+        bg: .Some(pal.bg_app)
+        radius: 8.0 * scale
+        clip_children: true
+    })
+    v.row("chat-info-product-image", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: big }
+        align: .Center
+        justify: .Center
+        style: image_st
+    }, { mut v =>
+        if state.catalog_images.lookup_str(product.id.clone()) is .Some(id) {
+            if !id.is_none() {
+                v.image("img", ui.Size { w: big, h: big }, id)
+            } else {
+                wf.app.uix.icon_view(mut v, "ph", 36.0 * scale, .Store, pal.fg_muted, 1.6)
+            }
+        } else {
+            wf.app.uix.icon_view(mut v, "ph", 36.0 * scale, .Store, pal.fg_muted, 1.6)
+        }
+    })
+    let name_st = v.style(wf.app.theme.semi_style(16.0 * scale, pal.fg))
+    let price_st = v.style(wf.app.theme.semi_style(14.0 * scale, pal.accent))
+    let desc_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
+    let meta_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
+    let biz_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.fg))
+    v.text("chat-info-product-name", product.name.clone(), name_st)
+    v.row("chat-info-product-price-row", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: 8.0 * scale
+    }, { mut v =>
+        v.text("price", wf.app.business.format_price(product.price_cents), price_st)
+        draw_pill(mut v, "chat-info-product-category", product.category.clone(), pal, scale)
+    })
+    v.text("chat-info-product-desc", product.description.clone(), desc_st)
+    v.col("chat-info-business-meta", ui.Box {
+        w: .Fill
+        h: .Hug
+        gap: 2.0 * scale
+    }, { mut v =>
+        v.text("biz-name", biz.name.clone(), biz_st)
+        v.text("biz-tagline", biz.tagline.clone(), meta_st)
+        v.text("biz-address", biz.address.clone(), meta_st)
+        v.text("biz-hours", biz.hours.clone(), meta_st)
+    })
+    wf.app.uix.action_btn(
+        mut v,
+        "chat-info-product-inquire",
+        catalog.t("Ask about this product"),
+        true,
+        false,
+        pal,
+        scale,
+        ChatInfoMsg.InquireProduct {
+            chat_id: chat_id.clone()
+            text: wf.app.business.inquiry_text(product.clone(), biz.clone())
+        },
+    )
+}
+
 priv fn draw_media_card(
     mut v: ui.View<ChatInfoMsg>,
     state: ChatInfoState,
@@ -2090,6 +2409,11 @@ priv fn draw_media_card(
             // La grilla/resumen de media va dentro de una lista con scroll y
             // alto maximo de 210 px escalados (chat-info-media-list del
             // oraculo), tanto para fotos como para docs y links.
+            v.stack("chat-info-media-list-stack", ui.Box {
+                w: .Fill
+                h: .Hug
+                max_h: MEDIA_MAX_HEIGHT * scale
+            }, { mut v =>
             v.scroll("chat-info-media-list", ui.Box {
                 w: .Fill
                 h: .Hug
@@ -2130,6 +2454,13 @@ priv fn draw_media_card(
                         })
                     }
                 }
+            })
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "chat-info-media-list",
+                state.scrolls.clone(),
+                pal,
+            )
             })
         }
     })

@@ -1079,6 +1079,11 @@
     "Marimba": "马林巴",
     "Trash": "垃圾桶",
     "Ctrl+Shift+D": "Ctrl+Shift+D",
-    "Ctrl+L": "Ctrl+L"
+    "Ctrl+L": "Ctrl+L",
+    "Catalog": "商品目录",
+    "View catalog": "查看目录",
+    "{count} products": "{count} 件商品",
+    "Back to catalog": "返回目录",
+    "Ask about this product": "咨询此商品"
   }
 }

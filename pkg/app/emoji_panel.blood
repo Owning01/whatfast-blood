@@ -85,6 +85,8 @@ pub struct EmojiPanelState {
     pub tab: ComposerTab = ComposerTab.Emoji
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un estado nuevo y vacio (los recientes se leen al abrir o con
@@ -528,15 +530,26 @@ pub fn draw(
         draw_categories(mut v, category, pal, scale, emoji.clone())
         draw_search(mut v, query.clone(), reaction_mode, has_own_reaction, pal, scale, catalog.clone())
         let rows = panel_rows(category, query.clone(), recent.clone(), layout.columns, catalog.clone())
-        v.scroll("emoji-results", ui.Box {
+        v.stack("emoji-results-stack", ui.Box {
             w: .Fill
             h: .Fill
         }, { mut v =>
-            for i in 0..rows.len() {
-                let row = rows[i].clone()
-                let row_key = row_key_of(row.row)
-                draw_panel_row(mut v, row_key, row, hovered.clone(), pal, scale, cell, gap, padding, glyph_size, emoji.clone())
-            }
+            v.scroll("emoji-results", ui.Box {
+                w: .Fill
+                h: .Fill
+            }, { mut v =>
+                for i in 0..rows.len() {
+                    let row = rows[i].clone()
+                    let row_key = row_key_of(row.row)
+                    draw_panel_row(mut v, row_key, row, hovered.clone(), pal, scale, cell, gap, padding, glyph_size, emoji.clone())
+                }
+            })
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "emoji-results",
+                state.scrolls.clone(),
+                pal,
+            )
         })
         if reaction_mode {
             let hint_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))

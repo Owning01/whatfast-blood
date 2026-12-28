@@ -257,6 +257,8 @@ pub struct CommandPaletteState {
     pub open: bool = false
     pub query: str = ""
     pub selected_index: u64 = 0u64
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 pub fn CommandPaletteState.new() -> CommandPaletteState {
@@ -541,13 +543,18 @@ pub fn draw_with_emoji(
                 v.rect("command-palette-divider", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: div_st })
 
                 // Results: commands first, then chats.
-                v.scroll("command-palette-results", ui.Box {
+                v.stack("command-palette-results-stack", ui.Box {
                     w: .Fill
                     h: .Hug
                     max_h: RESULTS_MAX_HEIGHT * scale
-                    gap: 4.0 * scale
-                    pad: ui.Insets.all(8.0 * scale)
                 }, { mut v =>
+                    v.scroll("command-palette-results", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        max_h: RESULTS_MAX_HEIGHT * scale
+                        gap: 4.0 * scale
+                        pad: ui.Insets.all(8.0 * scale)
+                    }, { mut v =>
                     if !commands.is_empty() {
                         v.col("command-palette-commands-heading", ui.Box {
                             w: .Fill
@@ -593,6 +600,13 @@ pub fn draw_with_emoji(
                             v.text("label", catalog.t(TEXT_NO_MATCHES), empty_st)
                         })
                     }
+                    })
+                    wf.app.scrollbar.draw_overlay(
+                        mut v,
+                        "command-palette-results",
+                        state.scrolls.clone(),
+                        pal,
+                    )
                 })
             })
         })

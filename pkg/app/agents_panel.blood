@@ -175,6 +175,8 @@ pub struct AgentsPanel {
     pub per_hour_field: str = ""
     /// El valor del campo del horario del permiso que se edita.
     pub hours_field: str = ""
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Los eventos de la ventana que cambian la pantalla de agentes.
@@ -1560,11 +1562,22 @@ pub fn draw(
             h: .Fill,
             gap: 0.0
         }, { mut v =>
-            v.scroll("agents-panel", ui.Box {
+            v.stack("agents-panel-stack", ui.Box {
                 w: .Fill,
                 h: .Fill
             }, { mut v =>
-                draw_pane(mut v, panel.clone(), store, pal, scale, now_ms, catalog.clone())
+                v.scroll("agents-panel", ui.Box {
+                    w: .Fill,
+                    h: .Fill
+                }, { mut v =>
+                    draw_pane(mut v, panel.clone(), store, pal, scale, now_ms, catalog.clone())
+                })
+                wf.app.scrollbar.draw_overlay(
+                    mut v,
+                    "agents-panel",
+                    panel.scrolls.clone(),
+                    pal,
+                )
             })
         })
     })
@@ -2385,23 +2398,34 @@ priv fn draw_chat_picker(
     })
     let ids = store.chat_ids(wf.model.ChatFilter.All)
     let checked = panel.state.checked.clone()
-    v.scroll("agent-chat-picker", ui.Box {
+    v.stack("agent-chat-picker-stack", ui.Box {
         w: .Fill,
-        h: .Fixed { pt: CHAT_LIST_HEIGHT * scale },
-        style: picker_st
+        h: .Fixed { pt: CHAT_LIST_HEIGHT * scale }
     }, { mut v =>
-        for i in 0..ids.len() {
-            draw_chat_tick(
-                mut v,
-                ids[i].clone(),
-                store,
-                checked.clone(),
-                i,
-                pal,
-                scale,
-                catalog.clone(),
-            )
-        }
+        v.scroll("agent-chat-picker", ui.Box {
+            w: .Fill,
+            h: .Fixed { pt: CHAT_LIST_HEIGHT * scale },
+            style: picker_st
+        }, { mut v =>
+            for i in 0..ids.len() {
+                draw_chat_tick(
+                    mut v,
+                    ids[i].clone(),
+                    store,
+                    checked.clone(),
+                    i,
+                    pal,
+                    scale,
+                    catalog.clone(),
+                )
+            }
+        })
+        wf.app.scrollbar.draw_overlay(
+            mut v,
+            "agent-chat-picker",
+            panel.scrolls.clone(),
+            pal,
+        )
     })
 }
 

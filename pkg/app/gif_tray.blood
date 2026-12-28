@@ -54,6 +54,8 @@ pub struct GifTrayState {
     pub error: Option<str> = Option.None
     pub initialized: bool = false
     pub search_seq: u64 = 0u64
+    /// Muestras del scroll nativo de la escena para pintar la barra superpuesta.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un mensaje de la bandeja de GIFs.
@@ -638,7 +640,7 @@ pub fn draw(
         style: tray_st
     }, { mut v =>
         draw_search(mut v, query.clone(), pal, scale, catalog.clone())
-        draw_body(mut v, items.clone(), loading, error.clone(), images.clone(), pal, scale, catalog.clone())
+        draw_body(mut v, items.clone(), loading, error.clone(), images.clone(), pal, scale, catalog.clone(), state.scrolls.clone())
         draw_tray_tabs(mut v, wf.app.emoji_panel.ComposerTab.Gif, pal, scale, catalog.clone())
     })
 }
@@ -709,12 +711,17 @@ priv fn draw_body(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    samples: Vec<wf.app.scrollbar.Sample>,
 ) {
     let muted_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
     let scroll_st = v.style(ui.Style { bg: .None })
     let item_count = items.len()
     let rows = grid_indices(item_count, grid_columns())
     let empty = item_count == 0u64
+    v.stack("gif-grid-stack", ui.Box {
+        w: .Fill
+        h: .Fill
+    }, { mut v =>
     v.scroll("gif-grid-scroll", ui.Box {
         w: .Fill
         h: .Fill
@@ -795,6 +802,13 @@ priv fn draw_body(
                 }
             })
         }
+    })
+    wf.app.scrollbar.draw_overlay(
+        mut v,
+        "gif-grid-scroll",
+        samples,
+        pal,
+    )
     })
 }
 

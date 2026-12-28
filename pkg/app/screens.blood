@@ -615,6 +615,9 @@ pub struct ScreenContext {
     pub archive_view_h: f32 = 0.0
     pub archive_bar_drag: bool = false
     pub archive_bar_grab: f32 = 0.0
+    /// Muestras del scroll nativo de cada area (id del nodo -> alto visible,
+    /// contenido y offset) para pintar las barras superpuestas.
+    pub scrolls: Vec<wf.app.scrollbar.Sample> = []
 }
 
 /// Un contexto por defecto: catalogo fallback, tema oscuro, escala 1.0.
@@ -1273,6 +1276,7 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             })
         })
         let statuses = state.statuses.clone()
+        statuses.scrolls = ctx.scrolls.clone()
         let tz = ctx.tz_offset_min
         let now = ctx.now_ms
         // La galeria se evalua antes del estado vacio: ella misma dibuja su
@@ -1309,56 +1313,69 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             }
         }
         let avatars = ctx.avatars.clone()
-        v.scroll("inline-statuses-list", ui.Box {
+        // La barra de estados del oraculo (sidebar.rs:551) va superpuesta al
+        // borde derecho del area desplazable, igual para lista y galeria.
+        v.stack("inline-statuses-body", ui.Box {
             w: .Fill
             h: .Fill
-            gap: 0.0
         }, { mut v =>
-            // La fila "Mi estado" siempre esta, aun sin estados propios ni de
-            // contactos (draw_list del oraculo la dibuja antes del vacio).
-            draw_inline_own_status(
-                mut v,
-                statuses.clone(),
-                avatars.clone(),
-                pal,
-                scale,
-                tz,
-                now,
-                catalog.clone(),
-            )
-            // El oraculo solo dibuja la fila propia y, si hay grupos, la
-            // seccion RECENT con una fila por autor (sin estados extra de
-            // carga, error o vacio).
-            if !groups.is_empty() {
-                let recent_st = v.style(wf.app.theme.semi_style(11.5 * scale, pal.fg_muted))
-                v.row("inline-status-recent", ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    pad: ui.Insets {
-                        left: 19.0 * scale
-                        top: 45.0 * scale
-                        right: 19.0 * scale
-                        bottom: 22.0 * scale
+            v.scroll("inline-statuses-list", ui.Box {
+                w: .Fill
+                h: .Fill
+                gap: 0.0
+            }, { mut v =>
+                // La fila "Mi estado" siempre esta, aun sin estados propios ni de
+                // contactos (draw_list del oraculo la dibuja antes del vacio).
+                draw_inline_own_status(
+                    mut v,
+                    statuses.clone(),
+                    avatars.clone(),
+                    pal,
+                    scale,
+                    tz,
+                    now,
+                    catalog.clone(),
+                )
+                // El oraculo solo dibuja la fila propia y, si hay grupos, la
+                // seccion RECENT con una fila por autor (sin estados extra de
+                // carga, error o vacio).
+                if !groups.is_empty() {
+                    let recent_st = v.style(wf.app.theme.semi_style(11.5 * scale, pal.fg_muted))
+                    v.row("inline-status-recent", ui.Box {
+                        w: .Fill
+                        h: .Hug
+                        pad: ui.Insets {
+                            left: 19.0 * scale
+                            top: 45.0 * scale
+                            right: 19.0 * scale
+                            bottom: 22.0 * scale
+                        }
+                    }, { mut v =>
+                        v.text("recent-label", catalog.t(wf.app.statuses.TEXT_RECENT), recent_st)
+                    })
+                    for k in 0..visible.len() {
+                        let gi = visible[k]
+                        draw_inline_status_row(
+                            mut v,
+                            gi,
+                            groups[gi].clone(),
+                            statuses.clone(),
+                            avatars.clone(),
+                            pal,
+                            scale,
+                            tz,
+                            now,
+                            catalog.clone(),
+                        )
                     }
-                }, { mut v =>
-                    v.text("recent-label", catalog.t(wf.app.statuses.TEXT_RECENT), recent_st)
-                })
-                for k in 0..visible.len() {
-                    let gi = visible[k]
-                    draw_inline_status_row(
-                        mut v,
-                        gi,
-                        groups[gi].clone(),
-                        statuses.clone(),
-                        avatars.clone(),
-                        pal,
-                        scale,
-                        tz,
-                        now,
-                        catalog.clone(),
-                    )
                 }
-            }
+            })
+            wf.app.scrollbar.draw_overlay(
+                mut v,
+                "inline-statuses-list",
+                ctx.scrolls.clone(),
+                pal,
+            )
         })
     })
 }
@@ -1802,6 +1819,7 @@ pub fn draw_inline_newsletters_panel(
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let newsletters = state.newsletters.clone()
+    newsletters.scrolls = ctx.scrolls.clone()
     let images = ctx.images.clone()
     let tz = ctx.tz_offset_min
     v.scope(
@@ -1827,6 +1845,7 @@ pub fn draw_screen_agents(
     v.col("screen-agents", ui.Box { w: .Fill, h: .Fill, style: root_st }, { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, ScreenMsg.Back)
         let panel = state.agents.clone()
+        panel.scrolls = ctx.scrolls.clone()
         let store = ctx.store.clone()
         let now = ctx.now_ms
         v.scope(
@@ -1927,6 +1946,7 @@ pub fn draw_inline_agents_panel(
                     }
                 }, { mut v =>
                     let automations = state.automations.clone()
+                    automations.scrolls = ctx.scrolls.clone()
                     v.scope(
                         "automations-scope",
                         { move m => ScreenMsg.Automations { msg: move m } },
@@ -1955,6 +1975,7 @@ pub fn draw_screen_automations(
     v.col("screen-automations", ui.Box { w: .Fill, h: .Fill, style: root_st }, { mut v =>
         v.key(ui.KeyIn.Escape, ui.Mods {}, ScreenMsg.Back)
         let automations = state.automations.clone()
+        automations.scrolls = ctx.scrolls.clone()
         let now = ctx.now_ms
         v.scroll("automations-scroll", ui.Box {
             w: .Fill
@@ -2021,6 +2042,8 @@ pub fn draw_settings_responsive(
     // Sin clip_children: el panel interno scrollea y recortar aca cortaria
     // el area desplazable antes de que llegue al final del contenido.
     let column_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
+    let framed = settings.clone()
+    framed.scrolls = ctx.scrolls.clone()
     v.col("settings-responsive", ui.Box {
         w: .Fixed { pt: width }
         h: .Fill
@@ -2030,7 +2053,7 @@ pub fn draw_settings_responsive(
             "settings-scope",
             { move m => ScreenMsg.Settings { msg: move m } },
             { mut child =>
-                wf.app.settings_panel.draw_with_width(settings, catalog.clone(), width, mut child)
+                wf.app.settings_panel.draw_with_width(framed, catalog.clone(), width, mut child)
             },
         )
     })
@@ -2061,6 +2084,7 @@ pub fn draw_settings_overlay(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx
     let pal = ctx.pal
     let catalog = ctx.catalog.clone()
     let settings = state.settings.clone()
+    settings.scrolls = ctx.scrolls.clone()
     let width = settings_width(ctx.clone())
     let panel_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.row("settings-overlay", ui.Box { w: .Fill, h: .Fill }, { mut v =>
@@ -2170,6 +2194,7 @@ pub fn draw_screen_command_palette(
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let palette = state.palette.clone()
+    palette.scrolls = ctx.scrolls.clone()
     let chats = ctx.chats.clone()
     v.scope(
         "palette-scope",
@@ -2219,7 +2244,7 @@ pub fn draw_screen_shortcuts_help(
         "shortcuts-scope",
         { move m => ScreenMsg.Shortcuts { msg: move m } },
         { mut child =>
-            wf.app.shortcuts_help.draw(catalog, pal, scale, mut child)
+            wf.app.shortcuts_help.draw(catalog, pal, scale, mut child, ctx.scrolls.clone())
         },
     )
 }
@@ -2231,6 +2256,7 @@ priv fn draw_chat_info_body(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
     let panel = state.chat_info.clone()
+    panel.scrolls = ctx.scrolls.clone()
     let chat = ctx.chat.clone()
     let chats = ctx.chats.clone()
     let messages = ctx.messages.clone()
@@ -2684,7 +2710,7 @@ pub fn draw_screen_dev_stats(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx
         "dev-stats-scope",
         { move m => ScreenMsg.DevStats { msg: move m } },
         { mut child =>
-            wf.app.dev_stats.draw(snapshot, catalog, pal, scale, mut child)
+            wf.app.dev_stats.draw(snapshot, catalog, pal, scale, ctx.scrolls.clone(), mut child)
         },
     )
 }
