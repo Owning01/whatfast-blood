@@ -593,6 +593,8 @@ pub struct ScreenContext {
     pub images: Map<str, ui.ImageId>
     /// Reproductor opcional que espera wf.app.statuses.draw.
     pub playback: Option<wf.app.video.VideoPlayback>
+    /// El usuario esta arrastrando la barra de tiempo del video (barra gruesa).
+    pub video_dragging: bool = false
     /// Reproductor que espera wf.app.zaps.update y render_zap_viewer.
     pub zap_playback: wf.app.video.VideoPlayback
     /// El chat abierto (ChatInfo).
@@ -1201,6 +1203,7 @@ pub fn draw_screen_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
         let playback = ctx.playback.clone()
         let tz = ctx.tz_offset_min
         let now = ctx.now_ms
+        let dragging = ctx.video_dragging
         v.scope(
             "statuses-scope",
             { move m => ScreenMsg.Status { msg: move m } },
@@ -1216,6 +1219,7 @@ pub fn draw_screen_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                     images,
                     playback,
                     now,
+                    dragging,
                 )
             },
         )

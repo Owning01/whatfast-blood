@@ -1149,6 +1149,7 @@ test "statuses: mute, gallery flag and settings sync" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         base_ms() + 5000i64,
+        false,
     )
     assert v.node_count() > 10u64
 }
@@ -1389,6 +1390,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     let list_nodes = v_dark.node_count()
     assert list_nodes > 40u64
@@ -1405,6 +1407,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_light.node_count() == list_nodes
 
@@ -1421,6 +1424,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_scaled.node_count() > 40u64
 
@@ -1438,6 +1442,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_empty.node_count() > 10u64
     let loading = wf.app.statuses.StatusState.new()
@@ -1454,6 +1459,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_loading.node_count() > 10u64
     let errored = wf.app.statuses.StatusState.new()
@@ -1470,6 +1476,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_err.node_count() > 12u64
 
@@ -1488,6 +1495,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_gallery.node_count() > 50u64
 
@@ -1506,6 +1514,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_ge.node_count() > 10u64
 
@@ -1525,6 +1534,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now + 1000i64,
+        false,
     )
     assert v_photo.node_count() > 40u64
 
@@ -1544,6 +1554,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now + 200i64,
+        false,
     )
     assert v_text.node_count() > 30u64
 
@@ -1562,6 +1573,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_own.node_count() > 30u64
 
@@ -1580,6 +1592,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         Map.new(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_video.node_count() > 30u64
 
@@ -1600,6 +1613,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_comp.node_count() > 40u64
 
@@ -1618,6 +1632,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_modal.node_count() > 45u64
     let _ = open_remote(mut deleting, 1u64, "bob@s.whatsapp.net", now);
@@ -1633,6 +1648,7 @@ test "statuses: render smoke in list, gallery, viewer, panel and modal" {
         images.clone(),
         Option<wf.app.video.VideoPlayback>.None,
         now,
+        false,
     )
     assert v_modal_viewer.node_count() > 40u64
 

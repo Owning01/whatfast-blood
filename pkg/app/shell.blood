@@ -6440,6 +6440,8 @@ priv fn App.effective_overlay_host(app: App) -> wf.app.overlay_host.OverlayHostS
     if host.zaps.viewer.is_some() {
         host.video_playback = app.video.clone()
     }
+    // El visor fullscreen usa el mismo gesto de arrastre que la burbuja.
+    host.video_dragging = app.video_dragging
     if host.overlays.pairing.status == wf.app.overlays.PairingStatus.Linked {
         host.pairing_open = false
     } else if app.screens.is_open(wf.app.screens.ScreenKind.Overlays) && !host.pairing_open {
@@ -7954,6 +7956,25 @@ priv fn App.dispatch_overlay_msg(
     wf.platform.WinPlatform,
 } {
     app.adopt_overlays_mirror()
+    // El visor fullscreen comparte el gesto de arrastre del seek con la
+    // burbuja (oraculo video_seek_dragging) y el clic que sigue a soltar la
+    // barra no cuenta (oraculo video_seek_suppress_click).
+    let overlay_seek_to = false
+    let overlay_seek_end = false
+    match msg.clone() {
+        .VideoSeekTo { .. } => overlay_seek_to = true,
+        .VideoSeekEnd => overlay_seek_end = true,
+        _ => (),
+    }
+    if app.video_seek_suppress_click {
+        match msg {
+            .VideoToggle | .VideoBackdrop => {
+                app.video_seek_suppress_click = false
+                return
+            },
+            _ => (),
+        }
+    }
     // El visor de Zaps consume la sesion unica de video de la app: el host
     // mira la misma posicion que el reproductor real.
     if app.overlays.zaps.viewer.is_some() {
@@ -7964,6 +7985,14 @@ priv fn App.dispatch_overlay_msg(
     let ctx = app.overlay_context(vw, vh)
     let changed_video_volume = overlay_msg_changes_video_volume(msg)
     let action = wf.app.overlay_host.update(mut app.overlays, msg, ctx)
+    if overlay_seek_to {
+        app.video_dragging = true
+        app.video_seek_at_ms = app.now_ms
+    }
+    if overlay_seek_end {
+        app.video_dragging = false
+        app.video_seek_suppress_click = true
+    }
     app.handle_overlay_action(action)
     if changed_video_volume {
         // El visor a pantalla completa comparte la sesion de app.video: el
@@ -8260,6 +8289,7 @@ priv fn App.screen_context_light(app: App) -> wf.app.screens.ScreenContext needs
     ctx.archive_view_h = app.sidebar.chat_list_view_h
     ctx.archive_bar_drag = app.sidebar.chat_list_bar_drag
     ctx.archive_bar_grab = app.sidebar.chat_list_bar_grab
+    ctx.video_dragging = app.video_dragging
     ctx.chats = app.store.chats.clone()
     let selected_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id,
@@ -11311,6 +11341,7 @@ priv fn App.handle_bubble_click(
     let video_mute = false
     let video_seek = false
     let video_seek_fraction: f32 = 0.0
+    let video_seek_end = false
     let video_volume = false
     let video_volume_level: f32 = 0.0
     let view_once_msg = wf.app.message_view.is_view_once(message.clone())
@@ -11351,6 +11382,10 @@ priv fn App.handle_bubble_click(
             video_seek_fraction = fraction
             wf.app.message_view.BubbleHit.VideoSeek { fraction: fraction }
         },
+        .VideoSeekEnd => {
+            video_seek_end = true
+            wf.app.message_view.BubbleHit.VideoSeekEnd
+        },
         .VideoVolume { volume } => {
             video_volume = true
             video_volume_level = volume
@@ -11377,7 +11412,7 @@ priv fn App.handle_bubble_click(
     // Reproductor de video de la burbuja: play/pausa, barra de tiempo,
     // silencio, guardar y abrir en el visor (oraculo attachments.rs /
     // media_downloads.rs).
-    if video_play || video_save || video_expand || video_mute || video_seek || video_volume {
+    if video_play || video_save || video_expand || video_mute || video_seek || video_seek_end || video_volume {
         let is_video = match message.content.clone() {
             .Some(.Attachment(attachment)) => wf.app.attachments.is_video(attachment.clone()),
             _ => false,
@@ -11393,6 +11428,11 @@ priv fn App.handle_bubble_click(
                 app.video_dragging = true
                 app.video_seek_at_ms = app.now_ms
                 app.seek_video_fraction_ui(video_seek_fraction)
+            } else if video_seek_end {
+                // oraculo render/sidebar.rs:86: soltar la barra suprime el
+                // clic de play que viene atras una sola vez.
+                app.video_dragging = false
+                app.video_seek_suppress_click = true
             } else if video_mute {
                 app.toggle_video_mute_ui()
             } else if video_volume {
@@ -15118,6 +15158,8 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
         .VideoSeek { message_id } => {
             // statuses.update ya aseguro la sesion y el seek; la sesion real
             // toma la posicion nueva y re-extrae el audio.
+            app.video_dragging = true
+            app.video_seek_at_ms = app.now_ms
             let target = app.screens.statuses.video.playback.position
             app.sync_status_video_session()
             if wf.app.video.VideoPlayback.is_for(app.video.clone(), app.status_video_key(message_id.clone())) && !app.video.waiting {
@@ -17002,6 +17044,7 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
                         status_ctx.images,
                         status_ctx.playback,
                         status_ctx.now_ms,
+                        status_ctx.video_dragging,
                     )
                     wf.app.statuses.draw_confirm_delete_overlay(
                         mut child,

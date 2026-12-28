@@ -418,10 +418,15 @@ pub enum OverlayMsg {
     ReactionDetails { msg: wf.app.chat_info.ReactionDetailsMsg }
     Album { msg: wf.app.album.AlbumMsg }
     VideoClose
+    /// Clic en el fondo alrededor del cuadro (cierra, salvo el clic que sigue
+    /// a un arrastre del seek).
+    VideoBackdrop
     VideoToggle
     VideoToggleSmall
     VideoSeek
     VideoSeekTo { fraction: f32 }
+    /// Fin del arrastre de la barra de tiempo (soltar o cancelar).
+    VideoSeekEnd
     VideoSeekSeconds { seconds: f32 }
     VideoSetVolume { volume: f32 }
     VideoTick { delta_ms: i64 }
@@ -1387,7 +1392,7 @@ pub fn from_bubble_click(
             }
         }
         // El reproductor de video lo maneja el shell con app.video.
-        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoVolume { .. } => OverlayAction.None,
+        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoSeekEnd | .VideoVolume { .. } => OverlayAction.None,
     }
 }
 
@@ -1855,12 +1860,13 @@ pub fn update(
                 .ToggleSelection { ids } => OverlayAction.ToggleSelection { ids: ids },
             }
         }
-        .VideoClose => {
+        .VideoClose | .VideoBackdrop => {
             let was = state.viewers.video_fullscreen
             state.viewers.video_fullscreen = false
             let playback = state.video_playback.clone()
             playback.stop()
             state.video_playback = playback
+            state.video_dragging = false
             if was {
                 OverlayAction.Close { kind: OverlayKind.VideoFullscreen }
             } else {
@@ -1886,8 +1892,13 @@ pub fn update(
             OverlayAction.VideoSeek { seconds: seconds }
         }
         .VideoSeekTo { fraction } => {
+            state.video_dragging = true
             let seconds = seek_video_fraction(mut state, fraction)
             OverlayAction.VideoSeek { seconds: seconds }
+        }
+        .VideoSeekEnd => {
+            state.video_dragging = false
+            OverlayAction.None
         }
         .VideoSeekSeconds { seconds } => {
             let target = seek_video(mut state, seconds)
@@ -2450,10 +2461,14 @@ pub fn draw(
             viewport_h,
             state.video_dragging,
             Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
-            Option<OverlayMsg>.Some(OverlayMsg.VideoClose),
+            Option<OverlayMsg>.Some(OverlayMsg.VideoBackdrop),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggle),
             Option<OverlayMsg>.Some(OverlayMsg.VideoToggleSmall),
-            { fraction => OverlayMsg.VideoSeekTo { fraction: fraction } },
+            { fraction, ended => if ended {
+                OverlayMsg.VideoSeekEnd
+            } else {
+                OverlayMsg.VideoSeekTo { fraction: fraction }
+            } },
             Option<OverlayMsg>.Some(OverlayMsg.VideoBack5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoForward5),
             Option<OverlayMsg>.Some(OverlayMsg.VideoMute),

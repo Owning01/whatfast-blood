@@ -2476,6 +2476,7 @@ pub fn draw(
     images: Map<str, ui.ImageId>,
     playback: Option<wf.app.video.VideoPlayback>,
     now_ms: i64,
+    dragging: bool,
 ) {
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     v.stack("statuses-root", ui.Box {
@@ -2537,6 +2538,7 @@ pub fn draw(
                 images,
                 playback,
                 now_ms,
+                dragging,
             )
         }
         if state.confirm_delete.is_some() {
@@ -2558,6 +2560,7 @@ pub fn draw_viewer_overlay(
     images: Map<str, ui.ImageId>,
     playback: Option<wf.app.video.VideoPlayback>,
     now_ms: i64,
+    dragging: bool,
 ) {
     if state.strip.viewer.is_some() {
         draw_viewer(
@@ -2571,6 +2574,7 @@ pub fn draw_viewer_overlay(
             images,
             playback,
             now_ms,
+            dragging,
         )
     }
 }
@@ -3851,6 +3855,7 @@ priv fn draw_viewer(
     images: Map<str, ui.ImageId>,
     playback: Option<wf.app.video.VideoPlayback>,
     now_ms: i64,
+    dragging: bool,
 ) {
     let viewer = match state.strip.viewer {
         .Some(value) => value,
@@ -4046,6 +4051,7 @@ priv fn draw_viewer(
                         catalog,
                         playback.clone(),
                         state.emoji.clone(),
+                        dragging,
                     )
                 })
                 if can_navigate {
@@ -4138,6 +4144,7 @@ priv fn draw_message_content(
     catalog: wf.i18n.Catalog,
     playback: Option<wf.app.video.VideoPlayback>,
     emoji: wf.app.emoji_color.EmojiImages,
+    dragging: bool,
 ) {
     match message.content.clone() {
         .Some(.Text(text_content)) => {
@@ -4230,7 +4237,7 @@ priv fn draw_message_content(
                     catalog,
                     own_playback,
                     downloading,
-                    false,
+                    dragging,
                     content_w,
                     std.f32.max(content_h * 0.82, 1.0),
                     Option<StatusMsg>.Some(StatusMsg.VideoPlay { message_id: id.clone(), path: path.clone() }),

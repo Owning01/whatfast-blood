@@ -1287,6 +1287,23 @@ test "overlay_host: avatar, view once, delete status y video fullscreen" {
     // Ya cerrado: VideoClose devuelve None.
     expect_none(wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoClose, ctx))
 
+    // El fondo del visor cierra igual que la X.
+    wf.app.overlay_host.open_video_fullscreen(
+        mut state,
+        "c1",
+        "m6",
+        video_attachment(ctx),
+        true,
+        0.8,
+        false,
+    )
+    expect_close(
+        wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoBackdrop, ctx),
+        wf.app.overlay_host.OverlayKind.VideoFullscreen,
+    )
+    assert !state.viewers.video_fullscreen
+    assert !state.video_dragging
+
     // Escape dentro del visor: ViewerMsg.Escape cierra video fullscreen.
     wf.app.overlay_host.open_video_fullscreen(
         mut state,
@@ -3337,6 +3354,7 @@ test "overlay_host: video seek fraction, step, volume, tick and events" {
     assert state.video_playback.buffering
 
     // Fraccion 0.25 -> 7.5 s en OverlayAction.VideoSeek y en VideoPlayback.
+    // Arrastrar la barra marca dragging; soltarla lo apaga.
     match wf.app.overlay_host.update(
         mut state,
         wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: 0.25 },
@@ -3345,9 +3363,12 @@ test "overlay_host: video seek fraction, step, volume, tick and events" {
         .VideoSeek { seconds } => assert wf.app.test_support.approx_loose(seconds, 7.5),
         _ => assert false,
     }
+    assert state.video_dragging
     assert wf.app.test_support.approx_loose(state.video_playback.position, 7.5)
     assert state.video_playback.seek_generation > 0u64
     assert state.video_playback.buffering
+    expect_none(wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoSeekEnd, ctx))
+    assert !state.video_dragging
 
     // SeekSeconds directo con clamp a duracion y marcas de ended.
     match wf.app.overlay_host.update(
@@ -3371,6 +3392,9 @@ test "overlay_host: video seek fraction, step, volume, tick and events" {
     }
     assert wf.app.test_support.approx_loose(state.video_playback.position, 0.0)
     assert !state.video_playback.ended
+    assert state.video_dragging
+    expect_none(wf.app.overlay_host.update(mut state, wf.app.overlay_host.OverlayMsg.VideoSeekEnd, ctx))
+    assert !state.video_dragging
 
     // seek_video_fraction y step_video directos.
     assert wf.app.test_support.approx_loose(wf.app.overlay_host.seek_video_fraction(mut state, 0.5), 15.0)

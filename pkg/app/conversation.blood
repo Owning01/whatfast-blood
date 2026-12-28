@@ -3382,7 +3382,7 @@ pub fn update(
         }
         .Bubble { message_id, hit } => {
             match hit {
-                .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoVolume { .. } => {
+                .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoSeekEnd | .VideoVolume { .. } => {
                     ConversationAction.None
                 }
                 .Click => {

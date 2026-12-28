@@ -710,10 +710,12 @@ test "video: player, status, seek bar, volume and viewer render in ui views" {
 @derive(Copy, Eq)
 priv enum SeekDragMsg {
     Seek { permille: u16 }
+    SeekEnd { permille: u16 }
 }
 
 priv struct SeekDragApp {
     results: Vec<u16> = []
+    ends: Vec<u16> = []
 }
 
 priv fn seek_drag_draw(_s: SeekDragApp, mut v: ui.View<SeekDragMsg>) {
@@ -727,7 +729,11 @@ priv fn seek_drag_draw(_s: SeekDragApp, mut v: ui.View<SeekDragMsg>) {
         ui.Color.srgb(0x44u8, 0x44u8, 0x44u8, 0.5),
         ui.Color.srgb(0x25u8, 0xd3u8, 0x66u8, 1.0),
         true,
-        { fraction => SeekDragMsg.Seek { permille: (fraction * 1000.0).round().to_u16() } },
+        { fraction, ended => if ended {
+            SeekDragMsg.SeekEnd { permille: (fraction * 1000.0).round().to_u16() }
+        } else {
+            SeekDragMsg.Seek { permille: (fraction * 1000.0).round().to_u16() }
+        } },
     )
 }
 
@@ -738,6 +744,7 @@ priv fn seek_drag_on(
 ) -> ui.Cmds<SeekDragMsg> {
     match move msg {
         .Seek { permille } => app.results.push(permille)
+        .SeekEnd { permille } => app.ends.push(permille)
     }
     cmds
 }
@@ -904,21 +911,27 @@ test "video: seek bar fraction dispatches real pointer click and drag" {
     assert app.results.len() == 2u64
     assert app.results[1u64] > 750u16 && app.results[1u64] < 770u16
 
-    // Soltar: End no emite otro seek.
+    // Soltar: End avisa el fin del gesto con la ultima fraccion, sin otro seek.
     w.input_with(mut app, .Up { x: 300.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
     assert app.results.len() == 2u64
+    assert app.ends.len() == 1u64
+    assert app.ends[0u64] == app.results[1u64]
 
-    // Click en el borde izquierdo: clampa a 0.
+    // Click en el borde izquierdo: clampa a 0 (Down=seek, Up=fin).
     w.input_with(mut app, .Down { x: 0.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
     w.input_with(mut app, .Up { x: 0.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
     assert app.results.len() == 3u64
     assert app.results[2u64] == 0u16
+    assert app.ends.len() == 2u64
+    assert app.ends[1u64] == 0u16
 
     // Click cerca del borde derecho: clampa a 1.
     w.input_with(mut app, .Down { x: 399.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
     w.input_with(mut app, .Up { x: 399.0, y: 10.0 }, seek_drag_draw, seek_drag_on)
     assert app.results.len() == 4u64
     assert app.results[3u64] == 1000u16
+    assert app.ends.len() == 3u64
+    assert app.ends[2u64] == 1000u16
 }
 
 test "video: fraction render variants in ui views" {
@@ -942,7 +955,7 @@ test "video: fraction render variants in ui views" {
         ui.Color.srgb(0x44u8, 0x44u8, 0x44u8, 0.5),
         ui.Color.srgb(0x25u8, 0xd3u8, 0x66u8, 1.0),
         true,
-        { _fraction => TestMsg.Seek },
+        { _fraction, _ended => TestMsg.Seek },
     )
     assert v1.node_count() > 2u64
 
@@ -1007,7 +1020,7 @@ test "video: fraction render variants in ui views" {
         Option<TestMsg>.Some(TestMsg.Close),
         Option<TestMsg>.Some(TestMsg.Play),
         Option<TestMsg>.Some(TestMsg.Play),
-        { _fraction => TestMsg.Seek },
+        { _fraction, _ended => TestMsg.Seek },
         Option<TestMsg>.Some(TestMsg.Back5),
         Option<TestMsg>.Some(TestMsg.Fwd5),
         Option<TestMsg>.Some(TestMsg.Mute),

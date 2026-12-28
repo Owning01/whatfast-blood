@@ -1461,7 +1461,7 @@ pub fn render_video_seek_bar_fraction<Msg>(
     track_color: ui.Color,
     fill_color: ui.Color,
     large: bool,
-    on_seek_fraction: |f32| -> Msg,
+    on_seek_fraction: |f32, bool| -> Msg,
 ) {
     let thumb_size = if large { 13.0 } else { 10.0 } * scale
     let track_h = if dragging {
@@ -1493,9 +1493,10 @@ pub fn render_video_seek_bar_fraction<Msg>(
             let local_x = ev.x - ev.rect.x
             let fraction = seek_bar_fraction_with_inset(local_x, ev.rect.w, inset)
             match ev.kind {
-                .Start => Option.Some(on_seek_fraction(fraction)),
-                .Move => Option.Some(on_seek_fraction(fraction)),
-                _ => Option<Msg>.None,
+                .Start => Option.Some(on_seek_fraction(fraction, false)),
+                .Move => Option.Some(on_seek_fraction(fraction, false)),
+                .End => Option.Some(on_seek_fraction(fraction, true)),
+                .Cancel => Option.Some(on_seek_fraction(fraction, true)),
             }
         })
         v.row("track", ui.Box {
@@ -1534,7 +1535,7 @@ pub fn render_video_seek_bar_fraction_opt<Msg>(
     track_color: ui.Color,
     fill_color: ui.Color,
     large: bool,
-    on_seek_fraction: |f32| -> Option<Msg>,
+    on_seek_fraction: |f32, bool| -> Option<Msg>,
 ) {
     let thumb_size = if large { 13.0 } else { 10.0 } * scale
     let track_h = if dragging {
@@ -1566,9 +1567,10 @@ pub fn render_video_seek_bar_fraction_opt<Msg>(
             let local_x = ev.x - ev.rect.x
             let fraction = seek_bar_fraction_with_inset(local_x, ev.rect.w, inset)
             match ev.kind {
-                .Start => on_seek_fraction(fraction),
-                .Move => on_seek_fraction(fraction),
-                _ => Option<Msg>.None,
+                .Start => on_seek_fraction(fraction, false),
+                .Move => on_seek_fraction(fraction, false),
+                .End => on_seek_fraction(fraction, true),
+                .Cancel => on_seek_fraction(fraction, true),
             }
         })
         v.row("track", ui.Box {
@@ -1598,6 +1600,8 @@ pub fn render_video_seek_bar_fraction_opt<Msg>(
 @derive(Copy)
 pub enum VideoBarEvent {
     Seek { fraction: f32 }
+    /// Soltar el arrastre de la barra de tiempo (oraculo: mouse-up del seek).
+    SeekEnd
     Volume { volume: f32 }
 }
 
@@ -2442,6 +2446,7 @@ pub fn render_video_player_fraction<Msg>(
         on_expand,
         { action => match action {
             .Seek { fraction } => Option<Msg>.Some(on_seek_fraction(fraction)),
+            .SeekEnd => Option<Msg>.None,
             .Volume { volume } => on_volume_fraction(volume),
         } },
         on_mute,
@@ -2535,6 +2540,7 @@ pub fn render_status_video_fraction<Msg>(
         on_expand,
         { action => match action {
             .Seek { fraction } => Option<Msg>.Some(on_seek_fraction(fraction)),
+            .SeekEnd => Option<Msg>.None,
             .Volume { volume } => on_volume_fraction(volume),
         } },
         on_mute,
@@ -2709,7 +2715,11 @@ priv fn render_video_player_size_fraction<Msg>(
                         seek_track,
                         accent,
                         false,
-                        { fraction => on_bar(VideoBarEvent.Seek { fraction: fraction }) },
+                        { fraction, ended => if ended {
+                            on_bar(VideoBarEvent.SeekEnd)
+                        } else {
+                            on_bar(VideoBarEvent.Seek { fraction: fraction })
+                        } },
                     )
                 })
             })
@@ -2812,7 +2822,7 @@ pub fn render_video_viewer_fraction<Msg>(
     move on_backdrop: Option<Msg>,
     move on_toggle: Option<Msg>,
     move on_toggle_small: Option<Msg>,
-    on_seek_fraction: |f32| -> Msg,
+    on_seek_fraction: |f32, bool| -> Msg,
     move on_back5: Option<Msg>,
     move on_forward5: Option<Msg>,
     move on_mute: Option<Msg>,

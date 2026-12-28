@@ -1328,6 +1328,8 @@ pub enum BubbleHit {
     VideoMute
     /// Arrastre en la barra de tiempo del video (fraccion 0..1).
     VideoSeek { fraction: f32 }
+    /// Fin del arrastre en la barra de tiempo (soltar o cancelar el gesto).
+    VideoSeekEnd
     /// Arrastre en la barra de volumen del video (0..1).
     VideoVolume { volume: f32 }
 }
@@ -1890,6 +1892,7 @@ priv fn video_block<Msg>(
         on_hit(BubbleHit.VideoExpand),
         { action => match action {
             .Seek { fraction } => on_hit(BubbleHit.VideoSeek { fraction: fraction }),
+            .SeekEnd => on_hit(BubbleHit.VideoSeekEnd),
             .Volume { volume } => on_hit(BubbleHit.VideoVolume { volume: volume }),
         } },
         on_hit(BubbleHit.VideoMute),

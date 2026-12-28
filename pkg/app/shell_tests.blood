@@ -3145,10 +3145,98 @@ test "shell: W3-S1b voice note actions and overlay video controls" {
             msg: wf.app.overlay_host.OverlayMsg.VideoSetVolume { volume: 0.35f32 }
         })
         assert std.f32.abs(app.overlays.video_playback.volume - 0.35f32) < 0.001f32
+        // Arrastrar la barra marca dragging y soltarla suprime el clic que sigue.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: 0.6f32 }
+        })
+        assert app.video_dragging
+        assert app.overlays.video_dragging
+        assert app.overlays.video_playback.playing
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoSeekEnd })
+        assert !app.video_dragging
+        assert !app.overlays.video_dragging
+        assert app.video_seek_suppress_click
+        let playing_before = app.overlays.video_playback.playing
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoToggle })
+        assert !app.video_seek_suppress_click
+        assert app.overlays.video_playback.playing == playing_before
+        // El fondo tambien consume el clic suprimido (no cierra el visor).
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.VideoSeekTo { fraction: 0.3f32 }
+        })
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoSeekEnd })
+        assert app.video_seek_suppress_click
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoBackdrop })
+        assert !app.video_seek_suppress_click
+        assert app.overlays.viewers.video_fullscreen
+        // Sin suppress el toggle vuelve a actuar.
+        app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoToggle })
+        assert app.overlays.video_playback.playing != playing_before
         app.apply(wf.app.shell.Msg.Overlay { msg: wf.app.overlay_host.OverlayMsg.VideoClose })
         assert app.last_effect == "overlay-close:video-fullscreen"
         assert !app.overlays.video_playback.active
         assert !app.overlays.video_playback.playing
+
+        // Burbuja: el arrastre del seek y su fin tambien suprimen el play.
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-video".clone()
+            chat_id: "c-voice".clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: Option.Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+                kind: "video".clone()
+                mime_type: "video/mp4".clone()
+                local_path: "C:/tmp/clip.mp4".clone()
+                duration_seconds: 10u32
+            }))
+        })
+        app.sync_derived()
+        // Arranca la sesion del video (sin archivo en disco queda esperando la descarga).
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-video".clone()
+                hit: wf.app.message_view.BubbleHit.VideoPlay
+            }
+        })
+        assert app.video.key.is_some()
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-video".clone()
+                hit: wf.app.message_view.BubbleHit.VideoSeek { fraction: 0.5f32 }
+            }
+        })
+        assert app.video_dragging
+        assert app.video.key.is_some()
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-video".clone()
+                hit: wf.app.message_view.BubbleHit.VideoSeekEnd
+            }
+        })
+        assert !app.video_dragging
+        assert app.video_seek_suppress_click
+        let video_before = app.video.clone()
+        let effect_before = app.last_effect.clone()
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-video".clone()
+                hit: wf.app.message_view.BubbleHit.VideoPlay
+            }
+        })
+        assert !app.video_seek_suppress_click
+        assert app.video.playing == video_before.playing
+        assert app.video.key.is_some()
+        assert app.last_effect == effect_before
+        // El segundo clic ya no esta suprimido: reinicia la sesion (oraculo
+        // toggle_video_playback con la descarga en curso).
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Bubble {
+                message_id: "m-video".clone()
+                hit: wf.app.message_view.BubbleHit.VideoPlay
+            }
+        })
+        assert app.last_effect == "video-play"
         app.close()
     }
 }
