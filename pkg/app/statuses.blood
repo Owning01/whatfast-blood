@@ -3442,7 +3442,7 @@ priv fn draw_gallery(
                     w: .Fill
                     h: .Hug
                     gap: 10.0 * scale
-                    pad: ui.Insets.xy(16.0 * scale, 32.0 * scale)
+                    pad: ui.Insets.xy(0.0, 60.0 * scale)
                     align: .Center
                 }, { mut v =>
                     v.canvas_static("empty-icon", ui.Size { w: icon_size, h: icon_size }, { mut c =>
@@ -3594,7 +3594,7 @@ priv fn draw_gallery_card(
         bg: .Some(pal.bg_elevated)
         hover_bg: .Some(pal.bg_hover)
         border: .Some(if unseen { pal.accent } else { pal.border })
-        border_w: 1.0 * scale
+        border_w: 1.0
         radius: 8.0 * scale
         clip_children: true
     })
@@ -3691,22 +3691,15 @@ priv fn draw_gallery_card(
                 })
             }
         }
-        v.col("bottom", ui.Box {
+        // Hora pegada al borde inferior y leyenda 24 px mas arriba (oraculo
+        // render_gallery_card: la hora queda absoluta abajo y la leyenda
+        // absoluta con bottom 24*scale).
+        v.col("hour-layer", ui.Box {
             w: .Fill
             h: .Fill
             justify: .End
             gap: 0.0
         }, { mut v =>
-            if painted && !caption.trim().is_empty() {
-                v.row("caption-bar", ui.Box {
-                    w: .Fill
-                    h: .Hug
-                    pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
-                    style: caption_bg
-                }, { mut v =>
-                    v.text_box("caption", caption.trim().clone(), .Fill, .Hug, caption_st)
-                })
-            }
             v.row("hour-bar", ui.Box {
                 w: .Fill
                 h: .Hug
@@ -3716,6 +3709,24 @@ priv fn draw_gallery_card(
                 v.text("hour", hour.clone(), hour_st)
             })
         })
+        if painted && !caption.trim().is_empty() {
+            v.col("caption-layer", ui.Box {
+                w: .Fill
+                h: .Fill
+                justify: .End
+                gap: 0.0
+                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 24.0 * scale }
+            }, { mut v =>
+                v.row("caption-bar", ui.Box {
+                    w: .Fill
+                    h: .Hug
+                    pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
+                    style: caption_bg
+                }, { mut v =>
+                    v.text_box("caption", caption.trim().clone(), .Fill, .Hug, caption_st)
+                })
+            })
+        }
     })
 }
 

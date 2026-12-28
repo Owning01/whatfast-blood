@@ -1417,7 +1417,7 @@ pub fn draw_reaction_details_with(
         style: backdrop_st
     }, { mut v =>
         v.col("reaction-details-card", ui.Box {
-            w: .Fixed { pt: REACTION_DETAILS_WIDTH }
+            w: .Fill
             max_w: REACTION_DETAILS_WIDTH
             h: .Hug
             style: card_st

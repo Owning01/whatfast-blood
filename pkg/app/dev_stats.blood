@@ -455,8 +455,10 @@ pub fn draw(
     }, { mut v =>
         v.on_click(Msg.Backdrop)
         v.col("dev-stats-modal", ui.Box {
-            w: .Fixed { pt: MODAL_WIDTH * scale }
+            w: .Fill
+            max_w: MODAL_WIDTH * scale
             h: .Hug
+            max_h: MODAL_MAX_HEIGHT * scale
             gap: 12.0 * scale
             pad: ui.Insets.all(16.0 * scale)
             style: modal_st
@@ -468,7 +470,22 @@ pub fn draw(
                 justify: .SpaceBetween
                 gap: 8.0 * scale
             }, { mut v =>
-                v.text("title", title_text, title_st)
+                v.row("header-title", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 8.0 * scale
+                }, { mut v =>
+                    wf.app.uix.icon_view(
+                        mut v,
+                        "title-icon",
+                        18.0 * scale,
+                        .Settings,
+                        pal.fg,
+                        1.7,
+                    )
+                    v.text("title", title_text, title_st)
+                })
                 v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 * scale }) { mut v =>
                     v.row("refresh", ui.Box { w: .Hug, h: .Hug, style: btn_st }) { mut v =>
                         v.on_click(Msg.Refresh)
