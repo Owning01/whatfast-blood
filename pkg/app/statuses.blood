@@ -3103,6 +3103,123 @@ priv fn draw_list(
     })
 }
 
+/// Círculo de "Mi estado" (oraculo render_own_ring): circulo secondary con
+/// el icono User adentro y el badge verde "+" abajo a la derecha. El "+" abre
+/// el selector de foto sin disparar el click del circulo.
+pub fn own_status_ring<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move ring_msg: Msg,
+    move badge_msg: Msg,
+) {
+    let ring_size = RING_SIZE * scale
+    let badge = OWN_BADGE_SIZE * scale
+    let circle_st = v.style(ui.Style {
+        bg: .Some(pal.bg_elevated)
+        radius: ring_size * 0.5
+    })
+    let badge_st = v.style(ui.Style {
+        bg: .Some(pal.accent)
+        radius: badge * 0.5
+    })
+    v.stack(key, ui.Box {
+        w: .Fixed { pt: ring_size }
+        h: .Fixed { pt: ring_size }
+        style: circle_st
+    }, { mut v =>
+        v.on_click(ring_msg)
+        v.row("user-layer", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+        }, { mut v =>
+            wf.app.uix.icon_view(mut v, "user", ring_size * 0.48, .User, pal.fg_muted, 1.7)
+        })
+        // Badge abajo a la derecha (oraculo: absolute right -2*scale y
+        // bottom 3.5*scale).
+        v.row("add-layer", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .End
+            justify: .End
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.5 * scale }
+        }, { mut v =>
+            v.row("add", ui.Box {
+                w: .Fixed { pt: badge }
+                h: .Fixed { pt: badge }
+                align: .Center
+                justify: .Center
+                style: badge_st
+            }, { mut v =>
+                v.on_click(badge_msg)
+                wf.app.uix.icon_view(mut v, "plus", 11.0 * scale, .Plus, pal.accent_fg, 1.7)
+            })
+        })
+    })
+}
+
+/// Boton chico "View status" del estado propio (oraculo status-my-view-btn):
+/// px 8, py 4, radio 6, bg secondary y texto xs MEDIUM.
+pub fn status_view_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .Some(pal.bg_elevated)
+        hover_bg: .Some(pal.bg_hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(8.0 * scale, 4.0 * scale)
+    })
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_MEDIUM, .Left)
+        color: .Some(pal.fg)
+    })
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        justify: .Center
+        style: st
+    }, { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, txt_st)
+    })
+}
+
+/// Boton de borrar el estado propio (oraculo status-my-delete-btn): p 4,
+/// radio 6 e icono Trash 16 muted.
+pub fn status_delete_btn<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    move msg: Msg,
+) {
+    let st = v.style(ui.Style {
+        bg: .None
+        hover_bg: .Some(pal.bg_hover)
+        radius: 6.0 * scale
+        pad: ui.Insets.all(4.0 * scale)
+    })
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        justify: .Center
+        style: st
+    }, { mut v =>
+        v.on_click(move msg)
+        wf.app.uix.icon_view(mut v, "ic", 16.0 * scale, .Trash, pal.fg_muted, 1.7)
+    })
+}
+
 /// The user's own status row at the top of the list.
 priv fn draw_own_row(
     mut v: ui.View<StatusMsg>,
@@ -3115,13 +3232,12 @@ priv fn draw_own_row(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
 ) {
+    let _ = avatars
     let own_message: Option<wf.protocol.Message> = Option.None
     let own_group: Option<wf.protocol.StatusGroup> = Option.None
-    let own_image = ui.ImageId.none()
     match own_index {
         .Some(index) => {
             let group = state.groups[index]
-            own_image = avatar_image_of(avatars, group)
             own_message = last_message(group)
             own_group = Option<wf.protocol.StatusGroup>.Some(group.clone())
         },
@@ -3133,20 +3249,6 @@ priv fn draw_own_row(
     })
     let name_st = v.style(wf.app.theme.semi_style(13.5 * scale, pal.fg))
     let sub_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
-    let ring_size = RING_SIZE * scale
-    let own_group_paint = match own_group.clone() {
-        .Some(group) => group.clone(),
-        .None => wf.protocol.StatusGroup {
-            sender_id: ME_SENDER_ID.clone()
-            sender_name: "You"
-            sender_phone_number: ""
-            messages: []
-        },
-    }
-    let badge_st = v.style(ui.Style {
-        bg: .Some(pal.accent)
-        radius: OWN_BADGE_SIZE * 0.5 * scale
-    })
     let has_own = own_group.is_some()
     v.row("status-own-row", ui.Box {
         w: .Fill
@@ -3158,61 +3260,19 @@ priv fn draw_own_row(
     }, { mut v =>
         // El anillo abre el visor solo con estado propio; si no, el selector
         // de foto (oraculo render_own_ring).
-        v.stack("own-avatar", ui.Box {
-            w: .Fixed { pt: ring_size }
-            h: .Fixed { pt: ring_size }
-        }, { mut v =>
-            let ring_click = if has_own {
-                StatusMsg.OpenOwnStatus
-            } else {
-                StatusMsg.ChoosePhoto
-            }
-            v.on_click(ring_click)
-            let paint_segments = vec_of_segments(StatusSegment.Unseen, 1u64)
-            let label = sender_label(own_group_paint.clone())
-            let seed = own_group_paint.sender_id.clone()
-            let inner = ring_avatar_inner_size(ring_size)
-            v.canvas_static("ring", ui.Size { w: ring_size, h: ring_size }, { mut c =>
-                paint_ring(mut c, ring_size, paint_segments.clone(), pal)
-            })
-            v.row("face-wrap", ui.Box {
-                w: .Fill
-                h: .Fill
-                align: .Center
-                justify: .Center
-            }, { mut v =>
-                wf.app.uix.avatar_circle(mut v, "face", seed.clone(), label.clone(), inner, pal.is_dark, own_image)
-            })
-            v.row("badge-wrap", ui.Box {
-                w: .Fill
-                h: .Fill
-                align: .End
-                justify: .End
-            }, { mut v =>
-                let badge = OWN_BADGE_SIZE * scale
-                v.row("badge", ui.Box {
-                    w: .Fixed { pt: badge }
-                    h: .Fixed { pt: badge }
-                    align: .Center
-                    justify: .Center
-                    style: badge_st
-                }, { mut v =>
-                    // El circulito "+" abre el selector de foto.
-                    v.on_click(StatusMsg.ChoosePhoto)
-                    let icon_size = badge * 0.62
-                    v.canvas_static("plus", ui.Size { w: icon_size, h: icon_size }, { mut c =>
-                        let st = ui.canvas.StrokeStyle {
-                            width: std.f32.max(icon_size * 0.16, 1.0)
-                            ink: white(1.0)
-                            caps: ui.CAP_ROUND
-                            ..ui.canvas.StrokeStyle.plain(white(1.0))
-                        }
-                        c.line(ui.canvas.Pt.new(icon_size * 0.15, icon_size * 0.5), ui.canvas.Pt.new(icon_size * 0.85, icon_size * 0.5), st)
-                        c.line(ui.canvas.Pt.new(icon_size * 0.5, icon_size * 0.15), ui.canvas.Pt.new(icon_size * 0.5, icon_size * 0.85), st)
-                    })
-                })
-            })
-        })
+        let ring_click = if has_own {
+            StatusMsg.OpenOwnStatus
+        } else {
+            StatusMsg.ChoosePhoto
+        }
+        own_status_ring(
+            mut v,
+            "own-avatar",
+            pal,
+            scale,
+            ring_click,
+            StatusMsg.ChoosePhoto,
+        )
         v.col("own-text", ui.Box {
             w: .Fill
             h: .Hug
@@ -3233,28 +3293,28 @@ priv fn draw_own_row(
         })
         match own_message.clone() {
             .Some(message) => {
-                wf.app.uix.action_btn(
-                    mut v,
-                    "own-view",
-                    catalog.t(TEXT_VIEW_STATUS),
-                    false,
-                    false,
-                    pal,
-                    scale,
-                    StatusMsg.OpenOwnStatus,
-                )
-                wf.app.uix.icon_btn(
-                    mut v,
-                    "own-delete",
-                    std.f32.max(26.0 * scale, 22.0),
-                    16.0 * scale,
-                    .Trash,
-                    pal.fg_muted,
-                    Option<ui.Color>.None,
-                    pal.bg_hover,
-                    13.0 * scale,
-                    StatusMsg.RequestDelete { message_id: message.id.clone() },
-                )
+                v.row("own-actions", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    gap: 8.0 * scale
+                    align: .Center
+                }, { mut v =>
+                    status_view_btn(
+                        mut v,
+                        "own-view",
+                        catalog.t(TEXT_VIEW_STATUS),
+                        pal,
+                        scale,
+                        StatusMsg.OpenOwnStatus,
+                    )
+                    status_delete_btn(
+                        mut v,
+                        "own-delete",
+                        pal,
+                        scale,
+                        StatusMsg.RequestDelete { message_id: message.id.clone() },
+                    )
+                })
             },
             .None => (),
         }
@@ -3620,11 +3680,17 @@ priv fn draw_gallery_card(
         .None => image_of(images.clone(), message.id.clone()),
     }
     let painted = !thumb_id.is_none()
-    let text_st = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg))
-    let muted_title = v.style(wf.app.theme.text_style(13.0 * scale, pal.fg_muted))
+    let text_st = v.style(ui.Style {
+        font: ui.Font.aligned(13.0 * scale, ui.FACE_REGULAR, .Center)
+        color: .Some(pal.fg)
+    })
+    let muted_title = v.style(ui.Style {
+        font: ui.Font.aligned(13.0 * scale, ui.FACE_REGULAR, .Center)
+        color: .Some(pal.fg_muted)
+    })
     let white_title = v.style(ui.Style {
-        font: ui.Font.aligned(12.0 * scale, ui.FACE_REGULAR, .Center)
-        color: .Some(white(1.0))
+        font: ui.Font.aligned(11.5 * scale, ui.FACE_REGULAR, .Center)
+        color: .Some(white(0.8))
     })
     let caption_st = v.style(ui.Style {
         font: ui.Font.aligned(11.5 * scale, ui.FACE_REGULAR, .Left)
