@@ -125,6 +125,8 @@ pub enum Msg {
     Tabs { msg: wf.app.tabs.TabsMsg }
     /// Mini reproductor flotante (audio / video en otro chat).
     MiniPlayer { msg: wf.app.mini_player.Msg }
+    /// Editor de medios overlay (recorte, filtros y trazos de una foto).
+    MediaEditor { msg: wf.app.media_editor_ui.Msg }
     /// Clic en el toast de info / error: lo cierra.
     DismissToastInfo
     DismissToastError
@@ -453,6 +455,19 @@ pub struct App {
     pub quit_requested: bool = false
     /// Carpeta de configuracion del perfil (wallpapers/fondos de galeria).
     pub config_dir: str = ""
+    /// Editor de medios overlay: estado puro autoritativo, snapshot liviano
+    /// que consume el dibujo y recursos de GPU ya subidos.
+    pub media_editor: Option<wf.app.media_editor.MediaEditor> = Option<wf.app.media_editor.MediaEditor>.None
+    pub media_editor_target: wf.app.app_impl.MediaEditorTarget = wf.app.app_impl.MediaEditorTarget.default()
+    pub media_editor_view: Option<wf.app.media_editor_ui.EditorView> = Option<wf.app.media_editor_ui.EditorView>.None
+    pub media_editor_preview_id: ui.ImageId = ui.ImageId.none()
+    pub media_editor_preview_path: str = ""
+    pub media_editor_preview_version: u64 = 0u64
+    pub media_editor_thumbs: Map<str, ui.ImageId> = Map.new()
+    pub media_editor_thumb_versions: Map<str, u64> = Map.new()
+    pub media_editor_drop_ids: Vec<ui.ImageId> = []
+    /// Ruta de la fuente de cada miniatura subida de la bandeja de fotos.
+    pub pending_thumb_paths: Map<u64, str> = Map.new()
 }
 
 /// Un aviso de escritorio pendiente de entregar al host.
@@ -4494,6 +4509,41 @@ priv fn App.apply_real_response(
             }
             app.sync_derived()
         },
+        .SendSticker => {
+            match response.result.clone() {
+                .Some(.SendSticker(sent)) => {
+                    match sent.message.clone() {
+                        .Some(message) => {
+                            let same_chat = match app.store.selected_chat_id.clone() {
+                                .Some(id) => id == message.chat_id
+                                .None => false
+                            }
+                            app.store.upsert_message(message.clone())
+                            app.note_outgoing(message)
+                            if same_chat {
+                                app.message_scroll_px = 0.0
+                                app.conversation.messages_scrolled_up = false
+                            }
+                            app.play_sent_sound()
+                            app.sync_derived()
+                        },
+                        .None => (),
+                    }
+                },
+                .Some(.Error(error)) => {
+                    app.last_effect = "sticker-send-failed".clone()
+                    // oraculo rpc_events.rs: not_found tiene su propio aviso.
+                    let message = if error.code == "not_found" {
+                        app.catalog.t("That sticker is no longer available")
+                    } else {
+                        app.catalog.t("The sticker could not be sent. Try again.")
+                    }
+                    app.push_error_toast(message)
+                    app.sync_derived()
+                },
+                _ => (),
+            }
+        },
         .LinkPreview { url } => {
             match response.result.clone() {
                 .Some(.GetLinkPreview(resp)) => {
@@ -7987,6 +8037,13 @@ priv fn App.escape(mut app: App) needs {
         app.last_effect = "escape-status-video".clone()
         return
     }
+    if app.media_editor.is_some() {
+        // oraculo navigation.rs:1461: el editor de medios se cierra antes
+        // que cualquier overlay de abajo.
+        app.close_media_editor()
+        app.last_effect = "escape-media-editor".clone()
+        return
+    }
     // Overlays raiz del host (orden del oraculo). No cierra la pantalla
     // Overlays del camino legacy: el segundo Escape lo hace screens.
     app.adopt_overlays_mirror()
@@ -8259,6 +8316,735 @@ priv fn App.screen_context_light(app: App) -> wf.app.screens.ScreenContext needs
 }
 
 // ---------------------------------------------------------------------------
+// Editor de medios overlay
+// ---------------------------------------------------------------------------
+
+/// Pasa una imagen BGRA (formato de render de `image`) a RGBA8 para subir.
+priv fn bgra_to_rgba(img: view image.Image) -> wf.app.image_cache.RgbaImage {
+    let count = img.pixels.len()
+    let out: Vec<u8> = Vec.with_capacity_u8(count)
+    let at: u64 = 0u64
+    while at + 3u64 < count {
+        out.push(img.pixels[at + 2u64])
+        out.push(img.pixels[at + 1u64])
+        out.push(img.pixels[at])
+        out.push(img.pixels[at + 3u64])
+        at += 4u64
+    }
+    wf.app.image_cache.RgbaImage { width: img.w, height: img.h, pixels: out }
+}
+
+/// Sube una imagen BGRA al host reutilizando (o creando) el id indicado.
+priv fn upload_bgra_image(
+    mut sh: ui.Window,
+    id: ui.ImageId,
+    img: view image.Image,
+) -> ui.ImageId needs { ui.WindowHost } {
+    let rgba = bgra_to_rgba(img)
+    sh.replace_image(id, rgba.pixels.view_of(), rgba.width.to_u64(), rgba.height.to_u64())
+}
+
+/// Recorte cuadrado central de una imagen BGRA ya renderizada, reducido al
+/// tamano de miniatura de la bandeja y listo para subir.
+priv fn editor_thumb_rgba(rendered: view image.Image) -> Option<wf.app.image_cache.RgbaImage> {
+    let side = if rendered.w < rendered.h { rendered.w } else { rendered.h }
+    if side == 0u32 {
+        return Option<wf.app.image_cache.RgbaImage>.None
+    }
+    let x = (rendered.w - side) / 2u32
+    let y = (rendered.h - side) / 2u32
+    let square = wf.app.media_editor.crop_image(rendered, x, y, side, side)
+    let resized = try {
+        image.resample(
+            square,
+            wf.app.composer_attachments.THUMB_BUFFER,
+            wf.app.composer_attachments.THUMB_BUFFER,
+            image.Filter.Bilinear,
+        )?
+    } catch {
+        _ => return Option<wf.app.image_cache.RgbaImage>.None
+    }
+    Option.Some(bgra_to_rgba(resized))
+}
+
+/// Suelta (mas tarde, en el pump) las imagenes de GPU del editor de medios.
+priv fn App.release_media_editor_images(mut app: App) {
+    if !app.media_editor_preview_id.is_none() {
+        app.media_editor_drop_ids.push(app.media_editor_preview_id)
+    }
+    app.media_editor_preview_id = ui.ImageId.none()
+    app.media_editor_preview_path = ""
+    app.media_editor_preview_version = 0u64
+    let keys = app.media_editor_thumbs.keys()
+    for i in 0..keys.len() {
+        match app.media_editor_thumbs.remove(keys[i].clone()) {
+            .Some(id) => if !id.is_none() { app.media_editor_drop_ids.push(id) },
+            .None => (),
+        }
+    }
+    app.media_editor_thumbs = Map.new()
+    app.media_editor_thumb_versions = Map.new()
+}
+
+/// Abre el editor de medios sobre una foto (oraculo open_media_editor).
+priv fn App.open_media_editor(
+    mut app: App,
+    path: str,
+    target: wf.app.app_impl.MediaEditorTarget,
+) needs { std.sys.Fs } {
+    let clean = path.trim().clone()
+    if clean.is_empty() {
+        return
+    }
+    app.release_media_editor_images()
+    app.media_editor_target = target
+    let editor = wf.app.media_editor.MediaEditor.new(clean.clone(), app.catalog)
+    let size = wf.app.media_editor.MediaEditor.drawn_size(editor)
+    editor.surface = Option.Some(wf.app.media_editor.SurfaceBounds {
+        x: 0.0
+        y: 0.0
+        width: size.width
+        height: size.height
+    })
+    app.media_editor = Option.Some(editor)
+    app.last_export_path = clean
+    app.sync_media_editor_view()
+}
+
+/// Cierra el editor de medios y suelta sus recursos en el siguiente pump.
+priv fn App.close_media_editor(mut app: App) {
+    app.release_media_editor_images()
+    app.media_editor = Option<wf.app.media_editor.MediaEditor>.None
+    app.media_editor_view = Option<wf.app.media_editor_ui.EditorView>.None
+}
+
+/// Arma el snapshot liviano que dibuja el editor con los ImageId ya subidos.
+priv fn App.sync_media_editor_view(mut app: App) {
+    let stored = std.mem.replace(mut app.media_editor, Option<wf.app.media_editor.MediaEditor>.None)
+    match move stored {
+        .None => {
+            app.media_editor_view = Option<wf.app.media_editor_ui.EditorView>.None
+        },
+        .Some(editor) => {
+            let count = editor.items.len()
+            let active = if count == 0u64 {
+                0u64
+            } else if editor.active_index < count {
+                editor.active_index
+            } else {
+                count - 1u64
+            }
+            let preview_id: ui.ImageId = if count == 0u64 {
+                ui.ImageId.none()
+            } else {
+                let path = editor.items[active].path.clone()
+                let version = editor.items[active].rendered_version
+                if app.media_editor_preview_path == path
+                    && app.media_editor_preview_version == version
+                    && !app.media_editor_preview_id.is_none()
+                {
+                    app.media_editor_preview_id
+                } else {
+                    ui.ImageId.none()
+                }
+            }
+            let thumbs: Vec<wf.app.media_editor_ui.EditorThumb> = []
+            for i in 0..count {
+                let path = editor.items[i].path.clone()
+                let version = editor.items[i].rendered_version
+                let image = ui.ImageId.none()
+                match app.media_editor_thumb_versions.lookup_str(path.clone()) {
+                    .Some(stored_ver) => if stored_ver == version {
+                        match app.media_editor_thumbs.lookup_str(path.clone()) {
+                            .Some(id) => image = id,
+                            .None => (),
+                        }
+                    },
+                    .None => (),
+                }
+                thumbs.push(wf.app.media_editor_ui.EditorThumb {
+                    index: i
+                    active: i == active
+                    image: image
+                })
+            }
+            app.media_editor_view = Option.Some(
+                wf.app.media_editor_ui.snapshot(editor, preview_id, thumbs)
+            )
+            app.media_editor = Option.Some(editor)
+        },
+    }
+}
+
+/// Sube a la GPU la vista previa y las miniaturas del editor de medios y
+/// refresca el snapshot. Tambien mantiene las miniaturas de la bandeja.
+pub fn App.pump_media_editor(mut app: App, mut sh: ui.Window) needs {
+    std.sys.Fs,
+    ui.WindowHost,
+} {
+    let drops = app.media_editor_drop_ids.clone()
+    app.media_editor_drop_ids = []
+    for i in 0..drops.len() {
+        let id = drops[i]
+        if !id.is_none() {
+            sh.release_image(id)
+        }
+    }
+    app.pump_pending_thumbs(mut sh)
+    let stored = std.mem.replace(mut app.media_editor, Option<wf.app.media_editor.MediaEditor>.None)
+    match move stored {
+        .None => (),
+        .Some(editor) => {
+            let uploaded = false
+            let count = editor.items.len()
+            let active = if count == 0u64 {
+                0u64
+            } else if editor.active_index < count {
+                editor.active_index
+            } else {
+                count - 1u64
+            }
+            if count > 0u64 {
+                let active_path = editor.items[active].path.clone()
+                let active_version = editor.items[active].rendered_version
+                let needs_preview = app.media_editor_preview_path != active_path
+                    || app.media_editor_preview_version != active_version
+                    || app.media_editor_preview_id.is_none()
+                if needs_preview && editor.items[active].rendered.is_some() {
+                    let rendered = editor.items[active].rendered.clone()
+                    match rendered {
+                        .Some(img) => {
+                            if img.w > 0u32 && img.h > 0u32 && img.pixels.len() > 0u64 {
+                                let id = upload_bgra_image(mut sh, app.media_editor_preview_id, img)
+                                if !id.is_none() {
+                                    app.media_editor_preview_id = id
+                                    app.media_editor_preview_path = active_path.clone()
+                                    app.media_editor_preview_version = active_version
+                                    uploaded = true
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+                // Miniaturas: una por item, refrescadas con rendered_version.
+                let paths: Set<str> = Set.new()
+                for i in 0..count {
+                    paths.insert(editor.items[i].path.clone())
+                }
+                let thumb_keys = app.media_editor_thumbs.keys()
+                for i in 0..thumb_keys.len() {
+                    let key = thumb_keys[i].clone()
+                    if !paths.contains(key.clone()) {
+                        match app.media_editor_thumbs.remove(key.clone()) {
+                            .Some(id) => if !id.is_none() { sh.release_image(id) },
+                            .None => (),
+                        }
+                        let _ = app.media_editor_thumb_versions.remove(key)
+                        uploaded = true
+                    }
+                }
+                for i in 0..count {
+                    let path = editor.items[i].path.clone()
+                    let version = editor.items[i].rendered_version
+                    let version_match = match app.media_editor_thumb_versions.lookup_str(path.clone()) {
+                        .Some(ver) => ver == version,
+                        .None => false,
+                    }
+                    let has_id = match app.media_editor_thumbs.lookup_str(path.clone()) {
+                        .Some(id) => !id.is_none(),
+                        .None => false,
+                    }
+                    if version_match && has_id {
+                        continue
+                    }
+                    let rendered = editor.items[i].rendered.clone()
+                    let rgba_opt = match rendered {
+                        .Some(img) => editor_thumb_rgba(img),
+                        .None => Option<wf.app.image_cache.RgbaImage>.None,
+                    }
+                    match rgba_opt {
+                        .Some(rgba) => {
+                            let old = match app.media_editor_thumbs.lookup_str(path.clone()) {
+                                .Some(id) => id,
+                                .None => ui.ImageId.none(),
+                            }
+                            let id = sh.replace_image(
+                                old,
+                                rgba.pixels.view_of(),
+                                rgba.width.to_u64(),
+                                rgba.height.to_u64(),
+                            )
+                            if !id.is_none() {
+                                app.media_editor_thumbs.insert(path.clone(), id)
+                                app.media_editor_thumb_versions.insert(path.clone(), version)
+                                uploaded = true
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+            }
+            app.media_editor = Option.Some(editor)
+            if uploaded || app.media_editor_view.is_none() {
+                app.sync_media_editor_view()
+            }
+        },
+    }
+}
+
+/// Mantiene subidas las miniaturas de las fotos en espera de la bandeja y
+/// libera las de fotos que ya no estan.
+priv fn App.pump_pending_thumbs(mut app: App, mut sh: ui.Window) needs {
+    std.sys.Fs,
+    ui.WindowHost,
+} {
+    let images = app.conversation.pending_images.clone()
+    let keep: Set<u64> = Set.new()
+    for i in 0..images.images.len() {
+        let image = images.images[i].clone()
+        keep.insert(image.id)
+        let thumb_opt = image.thumbnail.clone()
+        match thumb_opt {
+            .Some(render) => {
+                let current_path = match app.pending_thumb_paths.lookup(image.id) {
+                    .Some(value) => value.clone(),
+                    .None => "".clone(),
+                }
+                let existing = app.conversation.thumbs.lookup(image.id)
+                let stale = match existing {
+                    .Some(id) => id.is_none() || current_path != image.path,
+                    .None => true,
+                }
+                if stale {
+                    match render.frames.get_cloned(0u64) {
+                        .Some(frame) => {
+                            let rgba = wf.app.image_cache.rgba_of_frame(frame)
+                            if rgba.width > 0u32 && rgba.height > 0u32 && rgba.pixels.len() > 0u64 {
+                                let old = match existing {
+                                    .Some(id) => id,
+                                    .None => ui.ImageId.none(),
+                                }
+                                let id = sh.replace_image(
+                                    old,
+                                    rgba.pixels.view_of(),
+                                    rgba.width.to_u64(),
+                                    rgba.height.to_u64(),
+                                )
+                                if !id.is_none() {
+                                    app.conversation.thumbs.insert(image.id, id)
+                                    app.pending_thumb_paths.insert(image.id, image.path.clone())
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+            },
+            .None => {
+                match app.conversation.thumbs.remove(image.id) {
+                    .Some(id) => if !id.is_none() { sh.release_image(id) },
+                    .None => (),
+                }
+                let _ = app.pending_thumb_paths.remove(image.id)
+            },
+        }
+    }
+    let keys = app.conversation.thumbs.keys()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !keep.contains(key) {
+            match app.conversation.thumbs.remove(key) {
+                .Some(id) => if !id.is_none() { sh.release_image(id) },
+                .None => (),
+            }
+            let _ = app.pending_thumb_paths.remove(key)
+        }
+    }
+}
+
+/// Aplica un mensaje del editor de medios overlay sobre `App.media_editor`.
+priv fn App.apply_media_editor_msg(
+    mut app: App,
+    move msg: wf.app.media_editor_ui.Msg,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    let stored = std.mem.replace(mut app.media_editor, Option<wf.app.media_editor.MediaEditor>.None)
+    let editor = match move stored {
+        .Some(value) => value,
+        .None => return,
+    }
+    let emitted: Option<wf.app.media_editor.MediaEditorEvent> = Option.None
+    match move msg {
+        .Close => {
+            app.close_media_editor()
+            app.last_effect = "media-editor-close".clone()
+            return
+        },
+        .Undo => wf.app.media_editor.MediaEditor.undo(mut editor),
+        .Redo => wf.app.media_editor.MediaEditor.redo(mut editor),
+        .ToggleTool { tool } => wf.app.media_editor.MediaEditor.toggle_tool(mut editor, tool),
+        .RotateLeft => wf.app.media_editor.MediaEditor.rotate_left(mut editor),
+        .RotateRight => wf.app.media_editor.MediaEditor.rotate_right(mut editor),
+        .SetAspectRatio { ratio } => wf.app.media_editor.MediaEditor.set_aspect_ratio(mut editor, ratio),
+        .ResetCrop => wf.app.media_editor.MediaEditor.reset_crop(mut editor),
+        .SetFilter { filter } => wf.app.media_editor.MediaEditor.set_filter(mut editor, filter),
+        .SetPenColor { color } => editor.pen_color = color,
+        .SetPenWidth { width } => editor.pen_width = width,
+        .ClearStrokes => wf.app.media_editor.MediaEditor.clear_strokes(mut editor),
+        .TextInputChanged { text } => editor.text_input = text.clone(),
+        .AddText => wf.app.media_editor.MediaEditor.add_text_from_input(mut editor, app.catalog),
+        .SetTextColor { color } => editor.text_color = color,
+        .ToggleTextBg => editor.text_has_bg = !editor.text_has_bg,
+        .ClearTexts => wf.app.media_editor.MediaEditor.clear_texts(mut editor),
+        .AddShape { kind } => wf.app.media_editor.MediaEditor.add_shape(mut editor, kind),
+        .ClearShapes => wf.app.media_editor.MediaEditor.clear_shapes(mut editor),
+        .SetBlurBlockSize { size } => editor.blur_block_size = size,
+        .AddAutoBlur => wf.app.media_editor.MediaEditor.add_auto_blur(mut editor),
+        .ClearBlurs => wf.app.media_editor.MediaEditor.clear_blurs(mut editor),
+        .AddEmoji { emoji } => wf.app.media_editor.MediaEditor.add_emoji(mut editor, emoji.clone()),
+        .ClearEmojis => wf.app.media_editor.MediaEditor.clear_emojis(mut editor),
+        .ToggleHd => wf.app.media_editor.MediaEditor.toggle_hd(mut editor, app.catalog),
+        .SaveToDisk => wf.app.media_editor.MediaEditor.save_to_disk(mut editor, app.catalog),
+        .ExportSticker => {
+            emitted = wf.app.media_editor.MediaEditor.export_sticker_cutout(mut editor)
+        },
+        .CaptionChanged { text } => editor.caption = text.clone(),
+        .ToggleCaptionEmoji => editor.caption_emoji_open = !editor.caption_emoji_open,
+        .AppendCaptionEmoji { emoji } => {
+            wf.app.media_editor.MediaEditor.append_caption_emoji(mut editor, emoji.clone())
+        },
+        .TogglePrivacy => editor.status_privacy_open = !editor.status_privacy_open,
+        .SetPrivacy { choice } => {
+            let mode = match choice {
+                .Contacts => app.catalog.t("Status (My contacts)"),
+                .Excluded => app.catalog.t("Status (Excluded)"),
+                .Selected => app.catalog.t("Status (Selected)"),
+            }
+            editor.status_privacy_mode = mode
+            editor.status_privacy_open = false
+        },
+        .SelectItem { index } => wf.app.media_editor.MediaEditor.select_item(mut editor, index),
+        .RemoveItem { index } => wf.app.media_editor.MediaEditor.remove_item(mut editor, index),
+        .AddItems => {
+            if app.native_shell {
+                let title = app.catalog.t("Choose more photos")
+                let picked = app.native_open_files(title, "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp")
+                if !picked.is_empty() {
+                    wf.app.media_editor.MediaEditor.add_items_from_paths(mut editor, picked, app.catalog)
+                }
+            }
+        },
+        .Apply => {
+            emitted = wf.app.media_editor.MediaEditor.apply(mut editor, app.catalog)
+        },
+        .SurfaceDown { x, y } => {
+            wf.app.media_editor.MediaEditor.begin_drag(mut editor, x.to_f64(), y.to_f64())
+        },
+        .SurfaceMove { x, y } => {
+            wf.app.media_editor.MediaEditor.move_drag(mut editor, x.to_f64(), y.to_f64())
+        },
+        .SurfaceUp => wf.app.media_editor.MediaEditor.end_drag(mut editor),
+        .Noop => (),
+    }
+    match move emitted {
+        .Some(.Applied(edits)) => {
+            app.close_media_editor()
+            app.finish_media_editor_apply(edits)
+            return
+        },
+        .Some(.SendSticker(webp_data)) => {
+            app.close_media_editor()
+            app.send_custom_sticker(webp_data)
+            return
+        },
+        .Some(.Cancelled) => {
+            app.close_media_editor()
+            return
+        },
+        .None => (),
+    }
+    // Mantiene la superficie sincronizada con el item activo (oraculo: el
+    // canvas actualiza los bounds en cada layout).
+    let size = wf.app.media_editor.MediaEditor.drawn_size(editor)
+    editor.surface = Option.Some(wf.app.media_editor.SurfaceBounds {
+        x: 0.0
+        y: 0.0
+        width: size.width
+        height: size.height
+    })
+    app.media_editor = Option.Some(editor)
+    app.sync_media_editor_view()
+    app.last_effect = "media-editor-updated".clone()
+}
+
+/// Escribe la edicion en `data_dir/edited/<uuid>.<ext>` y devuelve la ruta.
+priv fn App.write_edited_file(
+    app: App,
+    edit: wf.app.media_editor.MediaEdit,
+) -> Result<str, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let source = edit.path.clone()
+    let ext = match wf.app.media_editor.extension_lower(source.clone()) {
+        .Some(value) => value.clone(),
+        .None => "png".clone(),
+    }
+    let dir = wf.model.join_path(wf.model.data_dir(), "edited")
+    let name = "${make_client_message_id()}.${ext}"
+    let destination = wf.model.join_path(dir.clone(), name)
+    let ready = try {
+        std.sys.Fs.make_dir_all(dir.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    if !ready {
+        return .Err("the picture could not be saved")
+    }
+    match wf.app.media_editor.apply_media_edit(edit, destination.clone()) {
+        .Ok(()) => .Ok(destination),
+        .Err(message) => .Err(message),
+    }
+}
+
+/// Reparte las ediciones aplicadas segun el destino con el que se abrio el
+/// editor (chat o estado).
+priv fn App.finish_media_editor_apply(
+    mut app: App,
+    edits: Vec<wf.app.media_editor.MediaEdit>,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    let target = app.media_editor_target
+    for i in 0..edits.len() {
+        let edit = edits[i].clone()
+        match target {
+            .Chat => app.stage_edited_picture(edit),
+            .Status => app.publish_edited_status(edit),
+        }
+    }
+    app.sync_derived()
+}
+
+/// Guarda la foto editada para el chat y la pone en la bandeja en lugar de
+/// la original (oraculo stage_edited_picture).
+priv fn App.stage_edited_picture(
+    mut app: App,
+    edit: wf.app.media_editor.MediaEdit,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    if app.store.selected_chat_id.is_none() {
+        return
+    }
+    let source = edit.path.clone()
+    let destination = match app.write_edited_file(edit) {
+        .Ok(path) => path,
+        .Err(reason) => {
+            app.last_effect = "media-editor-apply-failed".clone()
+            app.push_error_toast(reason)
+            return
+        },
+    }
+    let images = app.conversation.pending_images.clone()
+    if wf.app.composer_attachments.PendingImages.replace(mut images, source.clone(), destination.clone()) {
+        app.conversation.pending_images = images
+        app.last_effect = "media-editor-applied".clone()
+    } else {
+        app.conversation.pending_images = images
+        let paths: Vec<str> = []
+        paths.push(destination)
+        app.stage_images(paths)
+    }
+}
+
+/// Agrega fotos a la bandeja validando chat y conexion (oraculo stage_images).
+priv fn App.stage_images(mut app: App, paths: Vec<str>) needs { std.sys.Fs } {
+    if app.store.selected_chat_id.is_none() {
+        app.push_error_toast(app.catalog.t("Choose a conversation before sending"))
+        return
+    }
+    match app.store.connection_state.clone() {
+        .Connected => (),
+        _ => {
+            app.push_error_toast(app.catalog.t("Reconnect to WhatsApp before sending"))
+            return
+        },
+    }
+    let failure: Option<str> = Option.None
+    for i in 0..paths.len() {
+        let images = app.conversation.pending_images.clone()
+        match wf.app.composer_attachments.PendingImages.stage(mut images, paths[i].clone(), app.catalog.clone()) {
+            .Ok(()) => app.conversation.pending_images = images,
+            .Err(reason) => {
+                failure = Option.Some(reason.clone())
+                break
+            },
+        }
+    }
+    match failure {
+        .Some(reason) => {
+            app.conversation.toast_error = Option.Some(reason.clone())
+            app.push_error_toast(reason)
+        },
+        .None => (),
+    }
+}
+
+/// Publica la foto editada como estado (oraculo publish_edited_status).
+priv fn App.publish_edited_status(
+    mut app: App,
+    edit: wf.app.media_editor.MediaEdit,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    let caption = edit.caption.clone()
+    match app.write_edited_file(edit) {
+        .Ok(destination) => {
+            app.dispatch_screen(wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.PublishPhoto {
+                    path: destination
+                    caption: caption
+                }
+            })
+            app.last_effect = "status-media-editor-published".clone()
+        },
+        .Err(_) => (),
+    }
+}
+
+/// Envia un sticker creado con el editor (recorte exportado).
+priv fn App.send_custom_sticker(
+    mut app: App,
+    webp_data: Vec<u8>,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let chat_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => {
+            app.push_error_toast(app.catalog.t("Choose a conversation before sending"))
+            return
+        },
+    }
+    match app.store.connection_state.clone() {
+        .Connected => (),
+        _ => {
+            app.push_error_toast(app.catalog.t("Reconnect to WhatsApp before sending"))
+            return
+        },
+    }
+    if !app.real_mode {
+        // Demo sin backend: mismo eco local que la biblioteca de stickers.
+        let now_ms = app.now_ms
+        let message = wf.protocol.Message {
+            id: "local-sticker-${now_ms}"
+            chat_id: chat_id.clone()
+            sender_id: "me@s.whatsapp.net".clone()
+            sender_name: "You".clone()
+            from_me: true
+            timestamp_ms: now_ms
+            status: wf.protocol.MessageStatus.Sent
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                mime_type: "image/webp".clone()
+                sticker: true
+                width: 512u32
+                height: 512u32
+            }))
+        }
+        app.store.upsert_message(message)
+        app.play_sent_sound()
+        app.last_effect = "sticker-sent".clone()
+        app.sync_derived()
+        return
+    }
+    let outcome: std.Result<u64, wf.protocol.TransportError> = .Err(wf.protocol.TransportError {
+        kind: .WriterUnavailable
+        message: "backend is not real"
+    })
+    match move app.backend {
+        .Real(client) => {
+            outcome = client.request_send_sticker(
+                make_client_message_id(),
+                chat_id.clone(),
+                webp_data.clone(),
+            )
+            app.backend = .Real(client)
+        },
+        .Fake(fake) => {
+            app.backend = .Fake(fake)
+        },
+    }
+    match outcome {
+        .Ok(_) => app.last_effect = "sticker-sent".clone(),
+        .Err(error) => {
+            app.last_effect = "sticker-send-failed".clone()
+            app.push_error_toast(error.message.clone())
+        },
+    }
+    app.sync_derived()
+}
+
+/// Selector nativo de fotos para la bandeja del chat (oraculo choose_image).
+priv fn App.choose_pending_images(mut app: App) needs {
+    std.sys.Fs,
+    wf.platform.WinPlatform,
+} {
+    app.last_effect = "choose-image".clone()
+    let ready = match app.store.connection_state {
+        .Connected => app.store.selected_chat_id.is_some(),
+        _ => false,
+    }
+    if ready && app.native_shell {
+        let title = app.catalog.t(wf.app.composer.TEXT_CHOOSE_PHOTOS)
+        let picked = app.native_open_files(title, "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp")
+        for i in 0..picked.len() {
+            let images = app.conversation.pending_images.clone()
+            match wf.app.composer_attachments.PendingImages.stage(mut images, picked[i].clone(), app.catalog) {
+                .Ok(()) => {
+                    app.conversation.pending_images = images
+                    app.last_effect = "image-staged".clone()
+                },
+                .Err(reason) => {
+                    app.conversation.toast_error = Option<str>.Some(reason.clone())
+                    app.push_error_toast(reason)
+                    app.last_effect = "image-stage-failed".clone()
+                    break
+                },
+            }
+        }
+    }
+}
+// ---------------------------------------------------------------------------
 // Update
 // ---------------------------------------------------------------------------
 
@@ -8301,6 +9087,7 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
         .Paste => app.paste_clipboard(),
         .Tabs { msg } => app.handle_tabs_msg(msg),
         .MiniPlayer { msg } => app.handle_mini_player_msg(msg),
+        .MediaEditor { msg } => app.apply_media_editor_msg(msg),
         .SelectChat { id } => {
             let _ = app.select_chat(id)
         },
@@ -8322,7 +9109,10 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
             app.schedule_draft_save(app.draft)
         },
         .Send => {
-            if app.chat_switcher.is_some() {
+            if app.media_editor.is_some() {
+                // El editor overlay captura la entrada: Enter no envia al chat.
+                app.last_effect = "media-editor-blocked-send".clone()
+            } else if app.chat_switcher.is_some() {
                 app.commit_chat_switcher()
             } else {
                 if app.conversation.text.trim().is_empty() && !app.draft.trim().is_empty() {
@@ -13525,30 +14315,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             // Selector de fotos: solo con conversacion abierta y conexion viva
             // (oraculo composer.rs choose_image); las elegidas entran a la
             // bandeja en orden y la primera rechazada corta el lote.
-            app.last_effect = "choose-image".clone()
-            let ready = match app.store.connection_state {
-                .Connected => app.store.selected_chat_id.is_some(),
-                _ => false,
-            }
-            if ready && app.native_shell {
-                let title = app.catalog.t(wf.app.composer.TEXT_CHOOSE_PHOTOS)
-                let picked = app.native_open_files(title, "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp")
-                for i in 0..picked.len() {
-                    let images = app.conversation.pending_images.clone()
-                    match wf.app.composer_attachments.PendingImages.stage(mut images, picked[i].clone(), app.catalog) {
-                        .Ok(()) => {
-                            app.conversation.pending_images = images
-                            app.last_effect = "image-staged".clone()
-                        },
-                        .Err(reason) => {
-                            app.conversation.toast_error = Option<str>.Some(reason.clone())
-                            app.push_error_toast(reason)
-                            app.last_effect = "image-stage-failed".clone()
-                            break
-                        },
-                    }
-                }
-            }
+            app.choose_pending_images()
         },
         .ToggleEmojiPanel => {
             app.last_effect = "toggle-emoji".clone()
@@ -13593,8 +14360,30 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             }
         },
         .Attachments { msg } => {
-            let _ = msg
+            // La bandeja del compositor: estado propio sobre conversation.
+            let state = wf.app.composer_attachments.ComposerAttachmentsState {
+                pending_images: app.conversation.pending_images.clone()
+                pending_files: app.conversation.pending_files.clone()
+                drop_flash: app.conversation.drop_flash.clone()
+                drop_flash_serial: match app.conversation.drop_flash.clone() {
+                    .Some(flash) => flash.serial
+                    .None => 0u64
+                }
+            }
+            let action = wf.app.composer_attachments.update(mut state, msg)
+            app.conversation.pending_images = state.pending_images.clone()
+            app.conversation.pending_files = state.pending_files.clone()
+            app.conversation.drop_flash = state.drop_flash.clone()
             app.last_effect = "attachments-updated".clone()
+            match action {
+                .None => {},
+                .ChooseImage => app.choose_pending_images(),
+                .EditImage { index, path } => {
+                    let _ = index
+                    app.open_media_editor(path, wf.app.app_impl.MediaEditorTarget.Chat)
+                    app.last_effect = "media-editor".clone()
+                },
+            }
         },
         .Sticker { msg } => {
             let state = app.conversation.sticker_state.clone()
@@ -13775,7 +14564,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.sync_derived()
         },
         .OpenMediaEditor { path, .. } => {
-            app.last_export_path = path.clone()
+            app.open_media_editor(path, wf.app.app_impl.MediaEditorTarget.Chat)
             app.last_effect = "media-editor".clone()
         },
         .LoadStickerLibrary => {
@@ -14219,9 +15008,10 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
             }
         },
         .OpenMediaEditor { path } => {
-            app.last_export_path = path.clone()
+            // oraculo choose_photo_status: la foto va directo al editor con
+            // destino estado, sin aviso intermedio.
+            app.open_media_editor(path, wf.app.app_impl.MediaEditorTarget.Status)
             app.last_effect = "status-media-editor".clone()
-            app.push_toast(app.catalog.t("Preparing status"))
         },
         .SaveSeen => {
             let state = app.screens.statuses.clone()
@@ -16223,6 +17013,27 @@ pub fn draw(app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.WinPl
                 },
             )
         }
+        // Editor de medios overlay (oraculo render/mod.rs:1525): encima del
+        // visor de estados y debajo de los toasts.
+        match app.media_editor_view.clone() {
+            .Some(editor_view) => {
+                let catalog = app.catalog.clone()
+                let emoji = app.emoji_images.clone()
+                v.scope(
+                    "media-editor-scope",
+                    { move m => Msg.MediaEditor { msg: move m } },
+                    { mut child =>
+                        wf.app.media_editor_ui.draw(
+                            mut child,
+                            editor_view.clone(),
+                            catalog.clone(),
+                            emoji.clone(),
+                        )
+                    },
+                )
+            },
+            .None => (),
+        }
         // Toasts host on top of everything.
         draw_toasts(mut v, app, pal, scale)
     })
@@ -17063,6 +17874,7 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                         let now_ms = std.sys.Clock.now() / 1_000_000u64
                         app.ensure_avatars()
                         app.pump_images(mut lw.sh, now_ms)
+                        app.pump_media_editor(mut lw.sh)
                         let draw_now_ns = std.sys.Clock.now()
                         app.pump_video(mut lw.sh, draw_now_ns)
                         app.pump_call(mut lw.sh, draw_now_ns)

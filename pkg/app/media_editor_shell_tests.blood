@@ -1,0 +1,356 @@
+// Tests del cableado del editor de medios en la shell (wf.app.shell):
+// apertura desde la bandeja del chat y desde estados, edicion, apply,
+// publicacion de estado, sticker, drag de la superficie, pump GPU y cierre.
+namespace wf.app.media_editor_shell_tests
+
+priv const TEST_NOW_MS: i64 = 1_770_000_000_000i64
+
+priv fn make_app() -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: ""
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: TEST_NOW_MS
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), "", 0i32)
+}
+
+priv fn chat_app() -> wf.app.shell.App {
+    let app = make_app()
+    app.store.upsert_chat(wf.protocol.Chat {
+        id: "c-edit".clone()
+        title: "Edicion".clone()
+        kind: .Direct
+        phone_number: "+54 9 381 000-0002".clone()
+    })
+    let _ = app.store.select_chat("c-edit".clone())
+    app.store.set_connection_state(wf.protocol.ConnectionState.Connected)
+    app.sync_derived()
+    app
+}
+
+priv fn write_png(path: str, w: u32, h: u32) needs { std.sys.Fs } {
+    let bytes = wf.app.test_support.solid_png(w, h, 30u8, 120u8, 200u8, 255u8)
+    let ok = try {
+        std.sys.Fs.write(path.clone(), bytes)?
+        true
+    } catch {
+        _ => false
+    }
+    assert ok
+}
+
+priv fn stage_pending(mut app: wf.app.shell.App, path: str) needs { std.sys.Fs } {
+    let images = app.conversation.pending_images.clone()
+    match wf.app.composer_attachments.PendingImages.stage(mut images, path, app.catalog.clone()) {
+        .Ok(()) => app.conversation.pending_images = images,
+        .Err(_) => assert false,
+    }
+    assert app.conversation.pending_images.images.len() == 1u64
+}
+
+priv fn open_from_tray(mut app: wf.app.shell.App) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    app.apply(wf.app.shell.Msg.Conversation {
+        msg: wf.app.conversation.ConversationMsg.Attachments {
+            msg: wf.app.composer_attachments.AttachmentsMsg.EditImage { index: 0u64 }
+        }
+    })
+}
+
+test "media editor shell: edit pending chat photo and replace it with the edited file" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Process.Test, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-shell-chat")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+        let app = chat_app()
+        let catalog = app.catalog.clone()
+        let src = wf.model.join_path(dir.clone(), "photo.png")
+        write_png(src.clone(), 80u32, 40u32)
+        stage_pending(mut app, src.clone())
+
+        // EditImage de la miniatura abre el editor con destino chat.
+        open_from_tray(mut app)
+        assert app.last_effect == "media-editor"
+        assert app.media_editor_target == wf.app.app_impl.MediaEditorTarget.Chat
+        assert app.media_editor.is_some()
+        assert app.media_editor_view.is_some()
+        let opened = match app.media_editor.clone() {
+            .Some(value) => value,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert opened.items.len() == 1u64
+        assert opened.items[0u64].path == src
+        match opened.surface {
+            .Some(bounds) => {
+                assert bounds.x == 0.0 && bounds.y == 0.0
+                assert bounds.width == 200.0 && bounds.height == 100.0
+            },
+            .None => assert false,
+        }
+        assert opened.status_privacy_mode == catalog.t("Status (Excluded)")
+
+        // Herramienta, filtro, HD y privacidad via Msg del editor.
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Pen }
+        })
+        assert app.last_effect == "media-editor-updated"
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.SetFilter { filter: wf.app.media_editor.ImageFilter.Grayscale }
+        })
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.ToggleHd })
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.TogglePrivacy })
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.SetPrivacy { choice: wf.app.media_editor_ui.PrivacyChoice.Contacts }
+        })
+        match app.media_editor.clone() {
+            .Some(editor) => {
+                assert editor.active_tool == wf.app.media_editor.EditorTool.Pen
+                assert editor.items[0u64].filter == wf.app.media_editor.ImageFilter.Grayscale
+                assert editor.items[0u64].is_hd
+                assert editor.status_privacy_mode == catalog.t("Status (My contacts)")
+                assert !editor.status_privacy_open
+            },
+            .None => assert false,
+        }
+        match app.media_editor_view.clone() {
+            .Some(view) => {
+                assert view.active_tool == wf.app.media_editor.EditorTool.Pen
+                assert view.filter == wf.app.media_editor.ImageFilter.Grayscale
+                assert view.is_hd
+                assert view.status_privacy_mode == catalog.t("Status (My contacts)")
+                assert view.can_undo
+            },
+            .None => assert false,
+        }
+
+        // Apply: escribe edited/<id>.png y reemplaza la pendiente original.
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.Apply })
+        assert app.media_editor.is_none()
+        assert app.media_editor_view.is_none()
+        assert app.last_effect == "media-editor-applied"
+        assert app.conversation.pending_images.images.len() == 1u64
+        let edited = app.conversation.pending_images.images[0u64].path.clone()
+        assert edited != src
+        assert std.text.contains(edited.clone(), "edited")
+        assert (std.sys.Fs.exists(edited.clone()) ?? false)
+        assert app.conversation.pending_images.images[0u64].id == 0u64
+
+        // Reabrir y cerrar con Escape: no toca la bandeja.
+        open_from_tray(mut app)
+        assert app.media_editor.is_some()
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.Close })
+        assert app.last_effect == "media-editor-close"
+        assert app.media_editor.is_none()
+        open_from_tray(mut app)
+        assert app.media_editor.is_some()
+        app.apply(wf.app.shell.Msg.Escape)
+        assert app.last_effect == "escape-media-editor"
+        assert app.media_editor.is_none()
+        assert app.media_editor_view.is_none()
+        assert app.conversation.pending_images.images[0u64].path == edited
+        app.close()
+    }
+}
+
+test "media editor shell: status photo opens the editor and publishes the edited file" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Process.Test, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-shell-status")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+        let app = chat_app()
+        let catalog = app.catalog.clone()
+        let src = wf.model.join_path(dir.clone(), "estado.png")
+        write_png(src.clone(), 80u32, 40u32)
+
+        // PhotoChosen de estados: la foto va directo al editor (sin toast).
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Status {
+                msg: wf.app.statuses.StatusMsg.PhotoChosen { path: src.clone() }
+            }
+        })
+        assert app.last_effect == "status-media-editor"
+        assert app.media_editor_target == wf.app.app_impl.MediaEditorTarget.Status
+        assert app.media_editor.is_some()
+        assert app.media_editor_view.is_some()
+        assert app.toast_info != catalog.t("Preparing status")
+
+        // Girar, comentar y publicar.
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.RotateRight })
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.CaptionChanged { text: "  mi estado  ".clone() }
+        })
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.Apply })
+        assert app.media_editor.is_none()
+        assert app.media_editor_view.is_none()
+        assert app.toast_info == catalog.t("Status published")
+        assert app.last_toast == catalog.t("Status published")
+
+        // El estado local guarda la foto editada con su comentario.
+        let groups = app.screens.statuses.groups.clone()
+        let found = false
+        for i in 0..groups.len() {
+            for j in 0..groups[i].messages.len() {
+                let message = groups[i].messages[j].clone()
+                let content = message.content.clone()
+                match content {
+                    .Some(.Image(picture)) => {
+                        if std.text.contains(picture.local_path.clone(), "edited") {
+                            found = true
+                            assert picture.caption == "mi estado"
+                            assert (std.sys.Fs.exists(picture.local_path.clone()) ?? false)
+                        }
+                    },
+                    _ => (),
+                }
+            }
+        }
+        assert found
+        app.close()
+    }
+}
+
+test "media editor shell: export sticker closes the editor and sends a local sticker" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Process.Test, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-shell-sticker")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+        let app = chat_app()
+        let src = wf.model.join_path(dir.clone(), "sticker.png")
+        write_png(src.clone(), 64u32, 64u32)
+        stage_pending(mut app, src.clone())
+        open_from_tray(mut app)
+        assert app.media_editor.is_some()
+
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.ExportSticker })
+        assert app.media_editor.is_none()
+        assert app.media_editor_view.is_none()
+        assert app.last_effect == "sticker-sent"
+        // El recorte quedo en data_dir/stickers y el mensaje local es un sticker.
+        let stickers_dir = wf.model.join_path(dir.clone(), "stickers")
+        let files = std.sys.Fs.list(stickers_dir) ?? []
+        assert files.len() == 1u64
+        let messages = app.store.messages_for("c-edit".clone())
+        let sent = false
+        for i in 0..messages.len() {
+            let message = messages[i].clone()
+            if std.text.contains(message.id.clone(), "local-sticker-") {
+                sent = true
+                assert message.from_me
+                assert message.chat_id == "c-edit"
+                match message.content {
+                    .Some(.Image(sticker)) => {
+                        assert sticker.sticker
+                        assert sticker.mime_type == "image/webp"
+                        assert sticker.width == 512u32 && sticker.height == 512u32
+                    },
+                    _ => assert false,
+                }
+            }
+        }
+        assert sent
+        app.close()
+    }
+}
+
+test "media editor shell: surface drag crops the active photo" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Process.Test, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-shell-drag")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+        let app = chat_app()
+        let src = wf.model.join_path(dir.clone(), "drag.png")
+        write_png(src.clone(), 80u32, 40u32)
+        stage_pending(mut app, src.clone())
+        open_from_tray(mut app)
+        assert app.media_editor.is_some()
+
+        // Con tool None el gesto agarra la esquina SE del recorte (surface 200x100).
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.SurfaceDown { x: 199.0, y: 99.0 }
+        })
+        match app.media_editor_view.clone() {
+            .Some(view) => assert view.dragging,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.MediaEditor {
+            msg: wf.app.media_editor_ui.Msg.SurfaceMove { x: 100.0, y: 50.0 }
+        })
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.SurfaceUp })
+        match app.media_editor_view.clone() {
+            .Some(view) => {
+                assert !view.dragging
+                // Esquina en (40, 20) con min_edge 60 (24 * wpp 2.5): 60 x 40.
+                assert wf.app.test_support.approx(view.crop.width.to_f32(), 60.0)
+                assert wf.app.test_support.approx(view.crop.height.to_f32(), 40.0)
+            },
+            .None => assert false,
+        }
+        app.close()
+    }
+}
+
+test "media editor shell: pump uploads the preview and thumbs and releases them on close" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, std.sys.Process.Test, wf.platform.WinPlatform, ui.WindowHost } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-shell-pump")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+        let app = chat_app()
+        let src = wf.model.join_path(dir.clone(), "pump.png")
+        write_png(src.clone(), 80u32, 40u32)
+        stage_pending(mut app, src.clone())
+        open_from_tray(mut app)
+        let sh = ui.Window.open(400.0, 300.0, "wf-media-pump", .Dark, .Headless {})
+        defer sh.close()
+
+        app.pump_media_editor(mut sh)
+        assert !app.media_editor_preview_id.is_none()
+        assert app.media_editor_preview_path == src
+        let first_preview = app.media_editor_preview_id
+        match app.media_editor_view.clone() {
+            .Some(view) => {
+                assert view.preview == first_preview
+                assert view.thumbs.len() == 1u64
+                assert view.thumbs[0u64].active
+                assert !view.thumbs[0u64].image.is_none()
+            },
+            .None => assert false,
+        }
+        // La miniatura de la bandeja tambien se subio.
+        let pending_id = app.conversation.pending_images.images[0u64].id
+        let thumb = app.conversation.thumbs.lookup(pending_id)
+        match thumb {
+            .Some(id) => assert !id.is_none(),
+            .None => assert false,
+        }
+        // Sin cambios no vuelve a subir nada.
+        app.pump_media_editor(mut sh)
+        assert app.media_editor_preview_id == first_preview
+
+        // Cerrar suelta los ids en el siguiente pump.
+        app.apply(wf.app.shell.Msg.MediaEditor { msg: wf.app.media_editor_ui.Msg.Close })
+        assert app.media_editor.is_none()
+        assert app.media_editor_view.is_none()
+        app.pump_media_editor(mut sh)
+        assert app.media_editor_preview_id.is_none()
+        assert app.media_editor_drop_ids.is_empty()
+        assert app.media_editor_thumbs.keys().is_empty()
+        app.close()
+    }
+}

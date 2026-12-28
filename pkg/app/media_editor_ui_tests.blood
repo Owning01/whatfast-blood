@@ -1,0 +1,194 @@
+// Tests del overlay del editor de medios (wf.app.media_editor_ui): el
+// snapshot liviano que consume el dibujo y el render real en ui.View.
+namespace wf.app.media_editor_ui_tests
+
+priv fn write_png(path: str, w: u32, h: u32) needs { std.sys.Fs } {
+    let bytes = wf.app.test_support.solid_png(w, h, 200u8, 100u8, 50u8, 255u8)
+    let ok = try {
+        std.sys.Fs.write(path.clone(), bytes)?
+        true
+    } catch {
+        _ => false
+    }
+    assert ok
+}
+
+priv fn open_editor(dir: str, name: str, w: u32, h: u32) -> wf.app.media_editor.MediaEditor needs { std.sys.Fs } {
+    let path = wf.model.join_path(dir, name)
+    write_png(path.clone(), w, h)
+    wf.app.media_editor.MediaEditor.new(path, wf.app.test_support.cat())
+}
+
+test "media_editor_ui: snapshot maps the editor state into the lightweight view" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-editor-ui-snap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let catalog = wf.app.test_support.cat()
+        let editor = open_editor(dir.clone(), "photo.png".clone(), 80u32, 40u32)
+
+        // Defaults del editor: una foto 80x40 entera, sin recorto, tool None.
+        let view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert view.item_count == 1u64
+        assert view.active_index == 0u64
+        assert view.active_tool == wf.app.media_editor.EditorTool.None
+        assert !view.can_undo && !view.can_redo
+        assert !view.is_hd
+        assert view.filter == wf.app.media_editor.ImageFilter.Normal
+        assert view.pen_color == [0u8, 168, 132, 255]
+        assert view.pen_width == 5.0
+        assert view.blur_block_size == 14u32
+        assert view.text_color == [255u8, 255, 255, 255]
+        assert view.text_has_bg
+        assert view.active_blur_rect is .None
+        assert view.active_stroke is .None
+        assert !view.dragging
+        assert !view.working
+        assert view.error is .None
+        assert view.caption == ""
+        assert view.text_input == ""
+        assert !view.caption_emoji_open
+        assert !view.status_privacy_open
+        assert view.status_privacy_mode == catalog.t("Status (Excluded)")
+        assert view.save_notice is .None
+        // 80x40 con la escala dinamica tope 2.5: lienzo 200x100 y escala 2.5.
+        assert wf.app.test_support.approx(view.drawn_w, 200.0)
+        assert wf.app.test_support.approx(view.drawn_h, 100.0)
+        assert view.scale_x == 2.5 && view.scale_y == 2.5
+        assert view.crop.x == 0.0 && view.crop.y == 0.0
+        assert view.crop.width == 80.0 && view.crop.height == 40.0
+        assert view.texts.is_empty() && view.emojis.is_empty() && view.shapes.is_empty()
+        assert view.preview.is_none()
+        assert view.thumbs.is_empty()
+
+        // Rotar a la derecha: el lienzo intercambia ejes y aparece el undo.
+        wf.app.media_editor.MediaEditor.rotate_right(mut editor)
+        let rotated = wf.app.media_editor_ui.snapshot(editor, ui.ImageId { raw: 5u32 }, [])
+        assert rotated.can_undo && !rotated.can_redo
+        assert wf.app.test_support.approx(rotated.drawn_w, 100.0)
+        assert wf.app.test_support.approx(rotated.drawn_h, 200.0)
+        assert rotated.scale_x == 2.5 && rotated.scale_y == 2.5
+        assert rotated.crop.width == 40.0 && rotated.crop.height == 80.0
+        assert rotated.preview.raw == 5u32
+
+        // Un segundo item activa el carrusel: active se recalcula por indice.
+        let second = wf.model.join_path(dir.clone(), "second.png")
+        write_png(second.clone(), 60u32, 60u32)
+        let extra: Vec<str> = []
+        extra.push(second.clone())
+        wf.app.media_editor.MediaEditor.add_items_from_paths(mut editor, extra, catalog)
+        assert wf.app.media_editor.MediaEditor.active_index(editor) == 1u64
+        wf.app.media_editor.MediaEditor.set_filter(mut editor, wf.app.media_editor.ImageFilter.Sepia)
+        editor.caption = "hola"
+        wf.app.media_editor.MediaEditor.toggle_tool(mut editor, wf.app.media_editor.EditorTool.Pen)
+        let thumbs: Vec<wf.app.media_editor_ui.EditorThumb> = []
+        thumbs.push(wf.app.media_editor_ui.EditorThumb {
+            index: 0u64
+            active: true
+            image: ui.ImageId { raw: 7u32 }
+        })
+        thumbs.push(wf.app.media_editor_ui.EditorThumb {
+            index: 1u64
+            active: false
+            image: ui.ImageId { raw: 8u32 }
+        })
+        let active = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), thumbs)
+        assert active.item_count == 2u64
+        assert active.active_index == 1u64
+        assert active.active_tool == wf.app.media_editor.EditorTool.Pen
+        assert active.filter == wf.app.media_editor.ImageFilter.Sepia
+        assert active.caption == "hola"
+        assert active.can_undo
+        // El item activo es el cuadrado 60x60: 60*2.5 = 150 de lado.
+        assert wf.app.test_support.approx(active.drawn_w, 150.0)
+        assert wf.app.test_support.approx(active.drawn_h, 150.0)
+        assert active.thumbs.len() == 2u64
+        assert !active.thumbs[0u64].active
+        assert active.thumbs[1u64].active
+        assert active.thumbs[0u64].image.raw == 7u32
+        assert active.thumbs[1u64].image.raw == 8u32
+
+        // Select item vuelve a mover el indice activo.
+        wf.app.media_editor.MediaEditor.select_item(mut editor, 0u64)
+        let first = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert first.active_index == 0u64
+        // El item 0 conserva su rotacion y el activo 0 se recalcula en thumbs.
+        assert first.crop.width == 40.0 && first.crop.height == 80.0
+    }
+}
+
+test "media_editor_ui: draw builds the full editor layout and reacts to tool and modal state" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-media-editor-ui-draw")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let catalog = wf.app.test_support.cat()
+        let emoji = wf.app.emoji_color.EmojiImages.empty()
+        let editor = open_editor(dir.clone(), "photo.png".clone(), 80u32, 40u32)
+
+        // Arbol base: top bar, tools, canvass, caption y bottom bar.
+        let view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        let v = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v, view.clone(), catalog.clone(), emoji.clone())
+        let base_nodes = v.node_count()
+        assert base_nodes > 60u64
+
+        // Con una herramienta activa se suma la sub-toolbar.
+        wf.app.media_editor.MediaEditor.toggle_tool(mut editor, wf.app.media_editor.EditorTool.Pen)
+        let pen_view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert pen_view.active_tool == wf.app.media_editor.EditorTool.Pen
+        let v_pen = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v_pen, pen_view, catalog.clone(), emoji.clone())
+        assert v_pen.node_count() > base_nodes
+
+        // El modal de privacidad abierto agrega las opciones.
+        wf.app.media_editor.MediaEditor.toggle_tool(mut editor, wf.app.media_editor.EditorTool.Pen)
+        editor.status_privacy_open = true
+        let privacy_view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert privacy_view.status_privacy_open
+        let v_privacy = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v_privacy, privacy_view, catalog.clone(), emoji.clone())
+        assert v_privacy.node_count() > base_nodes
+
+        // El capturador de emojis del comentario tambien suma.
+        editor.status_privacy_open = false
+        editor.caption_emoji_open = true
+        let picker_view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert picker_view.caption_emoji_open
+        let v_picker = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v_picker, picker_view, catalog.clone(), emoji.clone())
+        assert v_picker.node_count() > base_nodes
+
+        // Dos items dibujan el carrusel con miniaturas y boton de quitar.
+        editor.caption_emoji_open = false
+        let second = wf.model.join_path(dir.clone(), "second.png")
+        write_png(second.clone(), 60u32, 60u32)
+        let extra: Vec<str> = []
+        extra.push(second.clone())
+        wf.app.media_editor.MediaEditor.add_items_from_paths(mut editor, extra, catalog.clone())
+        let thumbs: Vec<wf.app.media_editor_ui.EditorThumb> = []
+        thumbs.push(wf.app.media_editor_ui.EditorThumb {
+            index: 0u64
+            active: false
+            image: ui.ImageId { raw: 7u32 }
+        })
+        thumbs.push(wf.app.media_editor_ui.EditorThumb {
+            index: 1u64
+            active: true
+            image: ui.ImageId { raw: 8u32 }
+        })
+        let carousel = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), thumbs)
+        assert carousel.thumbs.len() == 2u64
+        let v_carousel = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v_carousel, carousel, catalog.clone(), emoji.clone())
+        assert v_carousel.node_count() > base_nodes
+
+        // El aviso de guardado se pinta encima.
+        editor.save_notice = Option.Some("Photo saved to Downloads".clone())
+        let notice_view = wf.app.media_editor_ui.snapshot(editor, ui.ImageId.none(), [])
+        assert notice_view.save_notice is .Some("Photo saved to Downloads")
+        let v_notice = ui.View.new<wf.app.media_editor_ui.Msg>(8192u64, 1280.0, 800.0)
+        wf.app.media_editor_ui.draw(mut v_notice, notice_view, catalog, emoji)
+        assert v_notice.node_count() > base_nodes
+    }
+}

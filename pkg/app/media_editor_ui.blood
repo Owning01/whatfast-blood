@@ -1,0 +1,1766 @@
+namespace wf.app.media_editor_ui
+
+// Overlay del editor de medios (port 1:1 de la vista de
+// `crates/whatfast-ui/src/media_editor.rs`).
+//
+// `MediaEditor` (wf.app.media_editor) es la maquina de estados pura: items,
+// herramientas, recorte, filtros, trazos, textos, emojis, formas, undo/redo,
+// comentario y privacidad. Este modulo arma el snapshot liviano que consume el
+// dibujo (`EditorView`, sin imagenes) y pinta el editor completo con ui.View.
+// Los ImageId del preview y del carrusel los sube el shell
+// (`App.pump_media_editor`): aca solo se referencian.
+//
+// Adaptaciones documentadas:
+// - El oracle usa posicion absoluta; ui 0.0.23 no la tiene: cada capa
+//   flotante se ubica con un stack y un col lleno con pad (esquinas iniciales)
+//   o align/justify (esquinas finales). El pad no acepta negativos (se
+//   satura a 0), asi que los tiradores del recorte en el borde quedan enteros
+//   dentro de la superficie en vez de recortados a la mitad.
+// - InputState de GPUI es un campo de texto de ui.View (v.field); el label
+//   del campo hace de placeholder.
+// - Los iconos Undo, Redo, Palette, Edit y Crop no existen en wf.app.icons:
+//   se dibujan con canvas inline. Close, Download, Smile, Sticker, Send,
+//   Statuses y Plus si son iconos de la app.
+// - Los emojis pasan por wf.app.emoji_color (fuente a color cuando esta).
+// - El editor es siempre oscuro: los colores del oracle son fijos y no se
+//   multiplican por la escala de la interfaz.
+
+@derive(Copy, Eq)
+pub enum PrivacyChoice {
+    Contacts
+    Excluded
+    Selected
+}
+
+pub enum Msg {
+    Close
+    Undo
+    Redo
+    ToggleTool { tool: wf.app.media_editor.EditorTool }
+    RotateLeft
+    RotateRight
+    SetAspectRatio { ratio: f64 }
+    ResetCrop
+    SetFilter { filter: wf.app.media_editor.ImageFilter }
+    SetPenColor { color: [u8; 4] }
+    SetPenWidth { width: f64 }
+    ClearStrokes
+    TextInputChanged { text: str }
+    AddText
+    SetTextColor { color: [u8; 4] }
+    ToggleTextBg
+    ClearTexts
+    AddShape { kind: wf.app.media_editor.ShapeKind }
+    ClearShapes
+    SetBlurBlockSize { size: u32 }
+    AddAutoBlur
+    ClearBlurs
+    AddEmoji { emoji: str }
+    ClearEmojis
+    ToggleHd
+    SaveToDisk
+    ExportSticker
+    CaptionChanged { text: str }
+    ToggleCaptionEmoji
+    AppendCaptionEmoji { emoji: str }
+    TogglePrivacy
+    SetPrivacy { choice: PrivacyChoice }
+    SelectItem { index: u64 }
+    RemoveItem { index: u64 }
+    AddItems
+    Apply
+    SurfaceDown { x: f32, y: f32 }
+    SurfaceMove { x: f32, y: f32 }
+    SurfaceUp
+    Noop
+}
+
+/// Una miniatura del carrusel inferior.
+pub struct EditorThumb {
+    pub index: u64 = 0u64
+    pub active: bool = false
+    pub image: ui.ImageId = ui.ImageId.none()
+}
+
+/// Snapshot liviano del editor para dibujar un cuadro sin copiar las fotos.
+pub struct EditorView {
+    pub item_count: u64 = 0u64
+    pub active_index: u64 = 0u64
+    pub active_tool: wf.app.media_editor.EditorTool = wf.app.media_editor.EditorTool.None
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+    pub is_hd: bool = false
+    pub filter: wf.app.media_editor.ImageFilter = wf.app.media_editor.ImageFilter.Normal
+    pub pen_color: [u8; 4] = [0u8, 168u8, 132u8, 255u8]
+    pub pen_width: f64 = 5.0
+    pub blur_block_size: u32 = 14u32
+    pub text_color: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
+    pub text_has_bg: bool = true
+    pub active_blur_rect: Option<wf.core.media_crop.CropRect> = Option<wf.core.media_crop.CropRect>.None
+    pub active_stroke: Option<wf.app.media_editor.DrawStroke> = Option<wf.app.media_editor.DrawStroke>.None
+    pub dragging: bool = false
+    pub working: bool = false
+    pub error: Option<str> = Option<str>.None
+    pub caption: str = ""
+    pub text_input: str = ""
+    pub caption_emoji_open: bool = false
+    pub status_privacy_open: bool = false
+    pub status_privacy_mode: str = ""
+    pub save_notice: Option<str> = Option<str>.None
+    pub drawn_w: f32 = 0.0
+    pub drawn_h: f32 = 0.0
+    pub crop: wf.core.media_crop.CropRect = wf.core.media_crop.CropRect {
+        x: 0.0
+        y: 0.0
+        width: 0.0
+        height: 0.0
+    }
+    pub scale_x: f64 = 1.0
+    pub scale_y: f64 = 1.0
+    pub texts: Vec<wf.app.media_editor.TextOverlay> = []
+    pub emojis: Vec<wf.app.media_editor.EmojiOverlay> = []
+    pub shapes: Vec<wf.app.media_editor.ShapeOverlay> = []
+    pub preview: ui.ImageId = ui.ImageId.none()
+    pub thumbs: Vec<EditorThumb> = []
+}
+
+// ---------------------------------------------------------------------------
+// Snapshot
+// ---------------------------------------------------------------------------
+
+priv fn rotated_size_of(
+    natural: wf.core.media_crop.PixelSize,
+    rotation: wf.core.media_crop.Rotation,
+) -> wf.core.media_crop.PixelSize {
+    let size = try {
+        wf.core.media_crop.rotated_size(natural, rotation)?
+    } catch {
+        _ => wf.core.media_crop.PixelSize { width: 0.0, height: 0.0 }
+    }
+    size
+}
+
+priv fn drawn_size_of(rotated: wf.core.media_crop.PixelSize) -> wf.core.media_crop.PixelSize {
+    if rotated.width <= 0.0 || rotated.height <= 0.0 {
+        return wf.core.media_crop.PixelSize { width: 460.0, height: 320.0 }
+    }
+    let scale = wf.app.media_editor.display_scale(rotated)
+    wf.core.media_crop.PixelSize {
+        width: std.num.max<f64>(wf.app.media_editor.round_half_away(rotated.width * scale), 40.0)
+        height: std.num.max<f64>(wf.app.media_editor.round_half_away(rotated.height * scale), 40.0)
+    }
+}
+
+/// Arma el snapshot que consume [[draw]] a partir del estado puro del editor.
+pub fn snapshot(
+    editor: wf.app.media_editor.MediaEditor,
+    preview: ui.ImageId,
+    move thumbs: Vec<EditorThumb>,
+) -> EditorView {
+    let count = editor.items.len()
+    let idx = if count == 0u64 {
+        0u64
+    } else if editor.active_index < count {
+        editor.active_index
+    } else {
+        count - 1u64
+    }
+    let has_item = count > 0u64
+    let natural = if has_item {
+        editor.items[idx].natural
+    } else {
+        wf.core.media_crop.PixelSize { width: 0.0, height: 0.0 }
+    }
+    let rotation = if has_item {
+        editor.items[idx].rotation
+    } else {
+        wf.core.media_crop.Rotation.Deg0
+    }
+    let rotated = rotated_size_of(natural, rotation)
+    let crop = if has_item {
+        match editor.items[idx].crop {
+            .Some(value) => value,
+            .None => wf.core.media_crop.CropRect {
+                x: 0.0
+                y: 0.0
+                width: rotated.width
+                height: rotated.height
+            },
+        }
+    } else {
+        wf.core.media_crop.CropRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    }
+    let drawn = drawn_size_of(rotated)
+    let sx = if drawn.width > 0.0 && rotated.width > 0.0 {
+        drawn.width / rotated.width
+    } else {
+        1.0
+    }
+    let sy = if drawn.height > 0.0 && rotated.height > 0.0 {
+        drawn.height / rotated.height
+    } else {
+        1.0
+    }
+    let stroke: Option<wf.app.media_editor.DrawStroke> = match editor.active_stroke.clone() {
+        .Some(value) => Option<wf.app.media_editor.DrawStroke>.Some(value.clone()),
+        .None => Option<wf.app.media_editor.DrawStroke>.None,
+    }
+    let error: Option<str> = match editor.error.clone() {
+        .Some(value) => Option<str>.Some(value.clone()),
+        .None => Option<str>.None,
+    }
+    let notice: Option<str> = match editor.save_notice.clone() {
+        .Some(value) => Option<str>.Some(value.clone()),
+        .None => Option<str>.None,
+    }
+    let thumb_list = thumbs
+    for ti in 0..thumb_list.len() {
+        thumb_list[ti].active = thumb_list[ti].index == idx
+    }
+    let is_hd = has_item && editor.items[idx].is_hd
+    let filter = if has_item {
+        editor.items[idx].filter
+    } else {
+        wf.app.media_editor.ImageFilter.Normal
+    }
+    let texts: Vec<wf.app.media_editor.TextOverlay> = if has_item {
+        editor.items[idx].texts.clone()
+    } else {
+        []
+    }
+    let emojis: Vec<wf.app.media_editor.EmojiOverlay> = if has_item {
+        editor.items[idx].emojis.clone()
+    } else {
+        []
+    }
+    let shapes: Vec<wf.app.media_editor.ShapeOverlay> = if has_item {
+        editor.items[idx].shapes.clone()
+    } else {
+        []
+    }
+    EditorView {
+        item_count: count
+        active_index: idx
+        active_tool: editor.active_tool
+        can_undo: !editor.undo_stack.is_empty()
+        can_redo: !editor.redo_stack.is_empty()
+        is_hd: is_hd
+        filter: filter
+        pen_color: editor.pen_color
+        pen_width: editor.pen_width
+        blur_block_size: editor.blur_block_size
+        text_color: editor.text_color
+        text_has_bg: editor.text_has_bg
+        active_blur_rect: editor.active_blur_rect
+        active_stroke: stroke
+        dragging: editor.drag.is_some() || editor.active_stroke.is_some() || editor.active_blur_start.is_some()
+        working: editor.working
+        error: error
+        caption: editor.caption.clone()
+        text_input: editor.text_input.clone()
+        caption_emoji_open: editor.caption_emoji_open
+        status_privacy_open: editor.status_privacy_open
+        status_privacy_mode: editor.status_privacy_mode.clone()
+        save_notice: notice
+        drawn_w: drawn.width.to_f32()
+        drawn_h: drawn.height.to_f32()
+        crop: crop
+        scale_x: sx
+        scale_y: sy
+        texts: texts
+        emojis: emojis
+        shapes: shapes
+        preview: preview
+        thumbs: thumb_list
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers de color, tipografia e iconos
+// ---------------------------------------------------------------------------
+
+const PEN_WHITE: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
+const PEN_BLACK: [u8; 4] = [0u8, 0u8, 0u8, 255u8]
+const PEN_GREEN: [u8; 4] = [0u8, 168u8, 132u8, 255u8]
+const PEN_RED: [u8; 4] = [234u8, 67u8, 53u8, 255u8]
+const PEN_YELLOW: [u8; 4] = [251u8, 188u8, 4u8, 255u8]
+const PEN_BLUE: [u8; 4] = [66u8, 133u8, 244u8, 255u8]
+const PEN_PURPLE: [u8; 4] = [161u8, 66u8, 244u8, 255u8]
+
+priv fn col(hex: u32, alpha: f32) -> ui.Color {
+    ui.Color.from_rgb(hex, alpha)
+}
+
+priv fn same_rgba(a: [u8; 4], b: [u8; 4]) -> bool {
+    a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]
+}
+
+priv fn stroke_style(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle {
+        width: width
+        ink: ink
+        caps: ui.CAP_ROUND
+        ..ui.canvas.StrokeStyle.plain(ink)
+    }
+}
+
+priv fn canvas_line(
+    mut c: ui.canvas.Ctx,
+    x1: f32,
+    y1: f32,
+    x2: f32,
+    y2: f32,
+    style: ui.canvas.StrokeStyle,
+) {
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), style)
+}
+
+priv fn paint_crop_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let s = stroke_style(ink, 2.0)
+    canvas_line(mut c, 1.0, 11.0, 1.0, 1.0, s)
+    canvas_line(mut c, 1.0, 1.0, 11.0, 1.0, s)
+    canvas_line(mut c, 5.0, 15.0, 15.0, 15.0, s)
+    canvas_line(mut c, 15.0, 5.0, 15.0, 15.0, s)
+}
+
+priv fn paint_undo_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let s = stroke_style(ink, 1.7)
+    let cx = 9.0
+    let cy = 9.0
+    c.arc(ui.canvas.Pt.new(cx, cy), 5.2, 0.4, 6.2831855 - 0.4, s)
+    canvas_line(mut c, cx - 3.96, cy - 5.76, cx - 5.22, cy - 1.98, s)
+    canvas_line(mut c, cx - 5.22, cy - 1.98, cx - 1.44, cy - 2.52, s)
+}
+
+priv fn paint_redo_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let s = stroke_style(ink, 1.7)
+    let cx = 9.0
+    let cy = 9.0
+    c.arc(ui.canvas.Pt.new(cx, cy), 5.2, 0.4, 6.2831855 - 0.4, s)
+    canvas_line(mut c, cx + 3.96, cy - 5.76, cx + 5.22, cy - 1.98, s)
+    canvas_line(mut c, cx + 5.22, cy - 1.98, cx + 1.44, cy - 2.52, s)
+}
+
+priv fn paint_palette_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let s = stroke_style(ink, 1.7)
+    c.arc(ui.canvas.Pt.new(9.0, 9.0), 6.4, 0.7, 6.2831855 - 1.0, s)
+    let dot = stroke_style(ink, 2.6)
+    canvas_line(mut c, 6.0, 6.4, 6.1, 6.4, dot)
+    canvas_line(mut c, 9.6, 5.2, 9.7, 5.2, dot)
+    canvas_line(mut c, 12.2, 7.6, 12.3, 7.6, dot)
+}
+
+priv fn paint_pen_icon(mut c: ui.canvas.Ctx, ink: ui.Color) {
+    let s = stroke_style(ink, 1.7)
+    canvas_line(mut c, 4.0, 14.0, 14.0, 4.0, s)
+    canvas_line(mut c, 4.0, 14.0, 5.0, 10.0, s)
+    canvas_line(mut c, 4.0, 14.0, 8.0, 13.0, s)
+    canvas_line(mut c, 3.0, 15.0, 4.0, 14.0, s)
+}
+
+priv fn tool_cell_style(mut v: ui.View<Msg>, active: bool) -> ui.StyleId {
+    let bg: Option<ui.Color> = if active {
+        .Some(col(0x202c33, 1.0))
+    } else {
+        .None
+    }
+    v.style(ui.Style {
+        bg: bg
+        hover_bg: .Some(col(0xffffff, 0.082))
+        pressed_bg: .Some(col(0xffffff, 0.082))
+        radius: 6.0
+    })
+}
+
+priv fn ghost_button(mut v: ui.View<Msg>, key: str, label: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        hover_bg: .Some(col(0xffffff, 0.082))
+        pressed_bg: .Some(col(0xffffff, 0.082))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let tst = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(col(0xd1d7db, 1.0))
+    })
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        justify: .Center
+        style: st
+    }, { mut v =>
+        v.on_click(move msg)
+        v.text("lbl", label, tst)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Dibujo
+// ---------------------------------------------------------------------------
+
+/// El overlay completo a pantalla completa del editor de medios.
+pub fn draw(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let root_st = v.style(ui.Style {
+        bg: .Some(col(0x0c1317, 1.0))
+        overlay: true
+        blocks_input: true
+    })
+    v.stack("media-editor", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: root_st
+    }, { mut v =>
+        v.col("media-editor-main", ui.Box {
+            w: .Fill
+            h: .Fill
+            justify: .SpaceBetween
+        }, { mut v =>
+            draw_top_bar(mut v, view.clone(), catalog.clone())
+            if view.active_tool != wf.app.media_editor.EditorTool.None {
+                draw_sub_toolbar(mut v, view.clone(), catalog.clone(), emoji.clone())
+            }
+            draw_canvas(mut v, view.clone(), catalog.clone(), emoji.clone())
+            draw_floating_caption(mut v, view.clone(), catalog.clone(), emoji.clone())
+            draw_bottom_bar(mut v, view.clone(), catalog.clone())
+        })
+        if view.status_privacy_open {
+            draw_privacy_modal(mut v, view.clone(), catalog.clone())
+        }
+        match view.save_notice.clone() {
+            .Some(message) => draw_save_notice(mut v, message),
+            .None => (),
+        }
+    })
+}
+
+priv fn draw_top_bar(mut v: ui.View<Msg>, view: EditorView, catalog: wf.i18n.Catalog) {
+    let bar_st = v.style(ui.Style { bg: .Some(col(0x0c1317, 0.949)) })
+    let line_st = v.style(ui.Style { bg: .Some(col(0x182229, 1.0)) })
+    let div_st = v.style(ui.Style { bg: .Some(col(0x2a3942, 1.0)) })
+    let tools_st = v.style(ui.Style {
+        bg: .Some(col(0x182229, 0.6))
+        radius: 8.0
+    })
+    let hover = col(0xffffff, 0.082)
+    let idle_ink = col(0xd1d7db, 1.0)
+    let disabled_ink = col(0x404e57, 1.0)
+    let circle_st = v.style(ui.Style { hover_bg: .Some(hover), pressed_bg: .Some(hover), radius: 999.0 })
+    let undo_hover: Option<ui.Color> = if view.can_undo { .Some(hover) } else { .None }
+    let undo_st = v.style(ui.Style { hover_bg: undo_hover, pressed_bg: undo_hover, radius: 999.0 })
+    let redo_hover: Option<ui.Color> = if view.can_redo { .Some(hover) } else { .None }
+    let redo_st = v.style(ui.Style { hover_bg: redo_hover, pressed_bg: redo_hover, radius: 999.0 })
+    let undo_ink = if view.can_undo { idle_ink } else { disabled_ink }
+    let redo_ink = if view.can_redo { idle_ink } else { disabled_ink }
+    v.col("editor-top", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 56.0 }
+        style: bar_st
+    }, { mut v =>
+        v.row("editor-top-row", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 55.0 }
+            align: .Center
+            justify: .SpaceBetween
+            pad: ui.Insets.xy(16.0, 0.0)
+        }, { mut v =>
+            // Izquierda: cerrar, deshacer, rehacer.
+            v.row("editor-top-left", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 12.0
+            }, { mut v =>
+                v.row("editor-close-btn", ui.Box {
+                    w: .Fixed { pt: 36.0 }
+                    h: .Fixed { pt: 36.0 }
+                    align: .Center
+                    justify: .Center
+                    style: circle_st
+                }, { mut v =>
+                    v.on_click(Msg.Close)
+                    wf.app.uix.icon_view(mut v, "ic", 20.0, .Close, idle_ink, 1.7)
+                })
+                v.rect("editor-top-sep-1", ui.Box {
+                    w: .Fixed { pt: 1.0 }
+                    h: .Fixed { pt: 20.0 }
+                    style: div_st
+                })
+                v.row("editor-undo-btn", ui.Box {
+                    w: .Fixed { pt: 36.0 }
+                    h: .Fixed { pt: 36.0 }
+                    align: .Center
+                    justify: .Center
+                    style: undo_st
+                }, { mut v =>
+                    v.on_click(Msg.Undo)
+                    v.canvas_static("ic", ui.Size { w: 18.0, h: 18.0 }, { mut c =>
+                        paint_undo_icon(mut c, undo_ink)
+                    })
+                })
+                v.row("editor-redo-btn", ui.Box {
+                    w: .Fixed { pt: 36.0 }
+                    h: .Fixed { pt: 36.0 }
+                    align: .Center
+                    justify: .Center
+                    style: redo_st
+                }, { mut v =>
+                    v.on_click(Msg.Redo)
+                    v.canvas_static("ic", ui.Size { w: 18.0, h: 18.0 }, { mut c =>
+                        paint_redo_icon(mut c, redo_ink)
+                    })
+                })
+            })
+            // Centro: herramientas y calidad HD.
+            v.row("editor-tools", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 6.0
+                pad: ui.Insets.all(4.0)
+                style: tools_st
+            }, { mut v =>
+                draw_tool_cells(mut v, view.clone())
+            })
+            // Derecha: guardar en disco.
+            v.row("editor-download-btn", ui.Box {
+                w: .Fixed { pt: 36.0 }
+                h: .Fixed { pt: 36.0 }
+                align: .Center
+                justify: .Center
+                style: circle_st
+            }, { mut v =>
+                v.on_click(Msg.SaveToDisk)
+                wf.app.uix.icon_view(mut v, "ic", 18.0, .Download, idle_ink, 1.7)
+            })
+        })
+        v.rect("editor-top-border", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: 1.0 }
+            style: line_st
+        })
+    })
+}
+
+priv fn draw_tool_cells(mut v: ui.View<Msg>, view: EditorView) {
+    let active_ink = col(0x00a884, 1.0)
+    let idle_ink = col(0xd1d7db, 1.0)
+
+    // Recorte.
+    let crop_on = view.active_tool == wf.app.media_editor.EditorTool.Crop
+    let crop_st = tool_cell_style(mut v, crop_on)
+    let crop_ink = if crop_on { active_ink } else { idle_ink }
+    v.row("tool-crop", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: crop_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Crop })
+        v.canvas_static("ic", ui.Size { w: 16.0, h: 16.0 }, { mut c =>
+            paint_crop_icon(mut c, crop_ink)
+        })
+    })
+    // Filtros.
+    let filters_on = view.active_tool == wf.app.media_editor.EditorTool.Filters
+    let filters_st = tool_cell_style(mut v, filters_on)
+    let filters_ink = if filters_on { active_ink } else { idle_ink }
+    v.row("tool-filters", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: filters_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Filters })
+        v.canvas_static("ic", ui.Size { w: 18.0, h: 18.0 }, { mut c =>
+            paint_palette_icon(mut c, filters_ink)
+        })
+    })
+    // Lapiz.
+    let pen_on = view.active_tool == wf.app.media_editor.EditorTool.Pen
+    let pen_st = tool_cell_style(mut v, pen_on)
+    let pen_ink = if pen_on { active_ink } else { idle_ink }
+    v.row("tool-pen", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: pen_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Pen })
+        v.canvas_static("ic", ui.Size { w: 18.0, h: 18.0 }, { mut c =>
+            paint_pen_icon(mut c, pen_ink)
+        })
+    })
+    // Texto (Aa).
+    let text_on = view.active_tool == wf.app.media_editor.EditorTool.Text
+    let text_st = tool_cell_style(mut v, text_on)
+    let text_ink = if text_on { active_ink } else { idle_ink }
+    let aa_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_BOLD)
+        color: .Some(text_ink)
+    })
+    v.row("tool-text", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: text_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Text })
+        v.text("aa", "Aa", aa_st)
+    })
+    // Formas.
+    let shapes_on = view.active_tool == wf.app.media_editor.EditorTool.Shapes
+    let shapes_st = tool_cell_style(mut v, shapes_on)
+    let shapes_ink = if shapes_on { active_ink } else { idle_ink }
+    let square_st = v.style(ui.Style {
+        border: .Some(shapes_ink)
+        border_w: 2.0
+        radius: 2.0
+    })
+    v.row("tool-shapes", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: shapes_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Shapes })
+        v.rect("sq", ui.Box {
+            w: .Fixed { pt: 15.0 }
+            h: .Fixed { pt: 15.0 }
+            style: square_st
+        })
+    })
+    // Difuminado (grilla 3x3).
+    let blur_on = view.active_tool == wf.app.media_editor.EditorTool.Blur
+    let blur_st = tool_cell_style(mut v, blur_on)
+    let cell_a = v.style(ui.Style { bg: .Some(col(0xd1d7db, 1.0)), radius: 1.0 })
+    let cell_b = v.style(ui.Style { bg: .Some(col(0x8696a0, 1.0)), radius: 1.0 })
+    v.row("tool-blur", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: blur_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Blur })
+        v.col("blur-grid", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 1.5
+        }, { mut v =>
+            for row in 0..3u64 {
+                v.row("blur-row-${row}", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    align: .Center
+                    gap: 1.5
+                }, { mut v =>
+                    for column in 0..3u64 {
+                        let odd = (row + column) % 2u64 == 1u64
+                        let cst = if odd { cell_b } else { cell_a }
+                        v.rect("blur-cell-${row}-${column}", ui.Box {
+                            w: .Fixed { pt: 3.5 }
+                            h: .Fixed { pt: 3.5 }
+                            style: cst
+                        })
+                    }
+                })
+            }
+        })
+    })
+    // Stickers (emojis).
+    let stickers_on = view.active_tool == wf.app.media_editor.EditorTool.Stickers
+    let stickers_st = tool_cell_style(mut v, stickers_on)
+    let stickers_ink = if stickers_on { active_ink } else { idle_ink }
+    v.row("tool-stickers", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: stickers_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleTool { tool: wf.app.media_editor.EditorTool.Stickers })
+        wf.app.uix.icon_view(mut v, "ic", 18.0, .Smile, stickers_ink, 1.7)
+    })
+    // Recorte para sticker (exportar sticker).
+    let cutout_st = tool_cell_style(mut v, false)
+    v.row("tool-sticker-cutout", ui.Box {
+        w: .Fixed { pt: 36.0 }
+        h: .Fixed { pt: 36.0 }
+        align: .Center
+        justify: .Center
+        style: cutout_st
+    }, { mut v =>
+        v.on_click(Msg.ExportSticker)
+        wf.app.uix.icon_view(mut v, "ic", 18.0, .Sticker, idle_ink, 1.7)
+    })
+    // Calidad HD.
+    let hd_st = v.style(ui.Style {
+        bg: if view.is_hd { Option.Some(col(0x00a884, 0.125)) } else { Option.None }
+        hover_bg: .Some(col(0xffffff, 0.082))
+        pressed_bg: .Some(col(0xffffff, 0.082))
+        border: .Some(if view.is_hd { active_ink } else { col(0x54656f, 1.0) })
+        border_w: 1.0
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 4.0)
+    })
+    let hd_txt = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_BOLD)
+        color: .Some(if view.is_hd { active_ink } else { col(0x8696a0, 1.0) })
+    })
+    v.row("tool-hd-toggle", ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        justify: .Center
+        style: hd_st
+    }, { mut v =>
+        v.on_click(Msg.ToggleHd)
+        v.text("hd", "HD", hd_txt)
+    })
+}
+
+priv fn draw_sub_toolbar(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let shell_st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        border: .Some(col(0x2a3942, 1.0))
+        border_w: 1.0
+        radius: 999.0
+        shadow_blur: 8.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.2
+    })
+    let sep_st = v.style(ui.Style { bg: .Some(col(0x2a3942, 1.0)) })
+    v.row("editor-sub-wrap", ui.Box {
+        w: .Fill
+        h: .Hug
+        justify: .Center
+        pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 0.0 }
+    }, { mut v =>
+        v.row("editor-sub-bar", ui.Box {
+            w: .Hug
+            h: .Fixed { pt: 42.0 }
+            align: .Center
+            gap: 12.0
+            pad: ui.Insets.xy(16.0, 0.0)
+            style: shell_st
+        }, { mut v =>
+            match view.active_tool {
+                .Crop => {
+                    ghost_button(mut v, "crop-rotate-left", "↶ 90°", Msg.RotateLeft)
+                    ghost_button(mut v, "crop-rotate-right", "↷ 90°", Msg.RotateRight)
+                    v.rect("crop-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "crop-aspect-1-1", "1:1", Msg.SetAspectRatio { ratio: 1.0 })
+                    let r43: f64 = 4.0 / 3.0
+                    ghost_button(mut v, "crop-aspect-4-3", "4:3", Msg.SetAspectRatio { ratio: r43 })
+                    let r169: f64 = 16.0 / 9.0
+                    ghost_button(mut v, "crop-aspect-16-9", "16:9", Msg.SetAspectRatio { ratio: r169 })
+                    v.rect("crop-sep-2", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "crop-reset", catalog.t("Reset"), Msg.ResetCrop)
+                },
+                .Filters => {
+                    filter_chip(mut v, "filter-chip-0", "Normal", wf.app.media_editor.ImageFilter.Normal, view.filter)
+                    filter_chip(mut v, "filter-chip-1", "Pop", wf.app.media_editor.ImageFilter.HighContrast, view.filter)
+                    filter_chip(mut v, "filter-chip-2", "B&N", wf.app.media_editor.ImageFilter.Grayscale, view.filter)
+                    filter_chip(mut v, "filter-chip-3", "Cálido", wf.app.media_editor.ImageFilter.Warm, view.filter)
+                    filter_chip(mut v, "filter-chip-4", "Frío", wf.app.media_editor.ImageFilter.Cool, view.filter)
+                    filter_chip(mut v, "filter-chip-5", "Sepia", wf.app.media_editor.ImageFilter.Sepia, view.filter)
+                },
+                .Pen => {
+                    pen_color_dot(mut v, "pen-color-0", PEN_WHITE, same_rgba(view.pen_color, PEN_WHITE), 18.0)
+                    pen_color_dot(mut v, "pen-color-1", PEN_BLACK, same_rgba(view.pen_color, PEN_BLACK), 18.0)
+                    pen_color_dot(mut v, "pen-color-2", PEN_GREEN, same_rgba(view.pen_color, PEN_GREEN), 18.0)
+                    pen_color_dot(mut v, "pen-color-3", PEN_RED, same_rgba(view.pen_color, PEN_RED), 18.0)
+                    pen_color_dot(mut v, "pen-color-4", PEN_YELLOW, same_rgba(view.pen_color, PEN_YELLOW), 18.0)
+                    pen_color_dot(mut v, "pen-color-5", PEN_BLUE, same_rgba(view.pen_color, PEN_BLUE), 18.0)
+                    pen_color_dot(mut v, "pen-color-6", PEN_PURPLE, same_rgba(view.pen_color, PEN_PURPLE), 18.0)
+                    v.rect("pen-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    pen_width_dot(mut v, "pen-width-0", 3.0, 3.0, view.pen_width)
+                    pen_width_dot(mut v, "pen-width-1", 7.0, 7.0, view.pen_width)
+                    pen_width_dot(mut v, "pen-width-2", 14.0, 12.0, view.pen_width)
+                    v.rect("pen-sep-2", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "pen-clear", catalog.t("Clear strokes"), Msg.ClearStrokes)
+                },
+                .Text => {
+                    let input_st = v.style(ui.Style {
+                        bg: .Some(col(0x182229, 1.0))
+                        border: .Some(col(0x2a3942, 1.0))
+                        border_w: 1.0
+                        radius: 6.0
+                        pad: ui.Insets.xy(8.0, 0.0)
+                        color: .Some(col(0xd1d7db, 1.0))
+                        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                    })
+                    let spec = ui.FieldSpec {
+                        w: .Fixed { pt: 200.0 }
+                        h: .Fixed { pt: 26.0 }
+                        font: Option.Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+                        style: input_st
+                    }
+                    v.field("editor-text-input", catalog.t("Write your text..."), view.text_input.clone(), spec) { move value =>
+                        Msg.TextInputChanged { text: move value }
+                    }
+                    ghost_button(mut v, "text-add-btn", "+ Añadir", Msg.AddText)
+                    v.rect("text-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    text_color_dot(mut v, "text-col-0", PEN_WHITE, same_rgba(view.text_color, PEN_WHITE))
+                    text_color_dot(mut v, "text-col-1", PEN_GREEN, same_rgba(view.text_color, PEN_GREEN))
+                    text_color_dot(mut v, "text-col-2", PEN_YELLOW, same_rgba(view.text_color, PEN_YELLOW))
+                    text_color_dot(mut v, "text-col-3", PEN_RED, same_rgba(view.text_color, PEN_RED))
+                    let bg_label = if view.text_has_bg {
+                        catalog.t("Background: On")
+                    } else {
+                        catalog.t("Background: Off")
+                    }
+                    ghost_button(mut v, "text-bg-toggle", bg_label, Msg.ToggleTextBg)
+                    ghost_button(mut v, "text-clear-btn", catalog.t("Clear text"), Msg.ClearTexts)
+                },
+                .Shapes => {
+                    ghost_button(mut v, "shape-rect", "▢ Rectángulo", Msg.AddShape { kind: wf.app.media_editor.ShapeKind.Rectangle })
+                    ghost_button(mut v, "shape-circle", "◯ Círculo", Msg.AddShape { kind: wf.app.media_editor.ShapeKind.Circle })
+                    ghost_button(mut v, "shape-arrow", "➜ Flecha", Msg.AddShape { kind: wf.app.media_editor.ShapeKind.Arrow })
+                    v.rect("shape-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "shape-clear", catalog.t("Clear shapes"), Msg.ClearShapes)
+                },
+                .Blur => {
+                    ghost_button(mut v, "blur-normal", "14px", Msg.SetBlurBlockSize { size: 14u32 })
+                    ghost_button(mut v, "blur-heavy", "24px", Msg.SetBlurBlockSize { size: 24u32 })
+                    ghost_button(mut v, "blur-center-auto", "+ Censurar centro", Msg.AddAutoBlur)
+                    v.rect("blur-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "blur-clear", catalog.t("Clear blurs"), Msg.ClearBlurs)
+                },
+                .Stickers => {
+                    let emojis = ["😀", "😂", "😍", "🔥", "🎉", "👍", "💯", "👏", "❤️", "🚀", "🐶", "🍕", "🥳", "🤩"]
+                    let est = v.style(ui.Style {
+                        hover_bg: .Some(col(0xffffff, 0.125))
+                        radius: 4.0
+                        pad: ui.Insets.xy(6.0, 2.0)
+                    })
+                    let et = v.style(ui.Style {
+                        font: ui.Font.sized(16.0, ui.FACE_REGULAR)
+                        color: .Some(col(0xd1d7db, 1.0))
+                    })
+                    for i in 0..emojis.len() {
+                        let em = emojis[i].clone()
+                        v.row("sticker-em-${i}", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            justify: .Center
+                            style: est
+                        }, { mut v =>
+                            v.on_click(Msg.AddEmoji { emoji: em.clone() })
+                            wf.app.emoji_color.text_with_emoji(mut v, "e", em.clone(), et, 16.0, emoji.clone())
+                        })
+                    }
+                    v.rect("stickers-sep-1", ui.Box {
+                        w: .Fixed { pt: 1.0 }
+                        h: .Fixed { pt: 16.0 }
+                        style: sep_st
+                    })
+                    ghost_button(mut v, "stickers-clear", catalog.t("Clear emojis"), Msg.ClearEmojis)
+                },
+                .None => {
+                    let hint_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(col(0x8696a0, 1.0))
+                    })
+                    v.text("hint", catalog.t("Click or drag on the photo to edit"), hint_st)
+                },
+            }
+        })
+    })
+}
+
+priv fn filter_chip(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    filter: wf.app.media_editor.ImageFilter,
+    active_filter: wf.app.media_editor.ImageFilter,
+) {
+    let active = filter == active_filter
+    let bg = if active { col(0x00a884, 1.0) } else { col(0x182229, 1.0) }
+    let fg = if active { col(0xffffff, 1.0) } else { col(0xd1d7db, 1.0) }
+    let hover: Option<ui.Color> = if active { .None } else { .Some(col(0x2a3942, 1.0)) }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: hover
+        pressed_bg: hover
+        radius: 999.0
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let tst = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        color: .Some(fg)
+    })
+    v.row(key, ui.Box {
+        w: .Hug
+        h: .Hug
+        align: .Center
+        justify: .Center
+        style: st
+    }, { mut v =>
+        v.on_click(Msg.SetFilter { filter: filter })
+        v.text("lbl", label, tst)
+    })
+}
+
+priv fn pen_color_dot(
+    mut v: ui.View<Msg>,
+    key: str,
+    color: [u8; 4],
+    selected: bool,
+    side: f32,
+) {
+    let fill = ui.Color.srgb(color[0], color[1], color[2], 1.0)
+    let border = if selected { col(0xffffff, 1.0) } else { col(0x2a3942, 1.0) }
+    let st = v.style(ui.Style {
+        bg: .Some(fill)
+        border: .Some(border)
+        border_w: 2.0
+        radius: 999.0
+    })
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: side }
+        h: .Fixed { pt: side }
+        style: st
+    })
+    v.on_click(Msg.SetPenColor { color: color })
+}
+
+priv fn text_color_dot(
+    mut v: ui.View<Msg>,
+    key: str,
+    color: [u8; 4],
+    selected: bool,
+) {
+    let fill = ui.Color.srgb(color[0], color[1], color[2], 1.0)
+    let border = if selected { col(0xffffff, 1.0) } else { col(0x2a3942, 1.0) }
+    let st = v.style(ui.Style {
+        bg: .Some(fill)
+        border: .Some(border)
+        border_w: 2.0
+        radius: 999.0
+    })
+    v.rect(key, ui.Box {
+        w: .Fixed { pt: 16.0 }
+        h: .Fixed { pt: 16.0 }
+        style: st
+    })
+    v.on_click(Msg.SetTextColor { color: color })
+}
+
+priv fn pen_width_dot(
+    mut v: ui.View<Msg>,
+    key: str,
+    width: f64,
+    dot: f32,
+    current: f64,
+) {
+    let selected = (current - width).abs() < 0.1
+    let bg: Option<ui.Color> = if selected { .Some(col(0xffffff, 0.125)) } else { .None }
+    let st = v.style(ui.Style { bg: bg, radius: 999.0 })
+    v.row(key, ui.Box {
+        w: .Fixed { pt: 20.0 }
+        h: .Fixed { pt: 20.0 }
+        align: .Center
+        justify: .Center
+        style: st
+    }, { mut v =>
+        v.on_click(Msg.SetPenWidth { width: width })
+        let dot_st = v.style(ui.Style { bg: .Some(col(0xd1d7db, 1.0)), radius: 999.0 })
+        v.rect("dot", ui.Box {
+            w: .Fixed { pt: dot }
+            h: .Fixed { pt: dot }
+            style: dot_st
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Lienzo central y capas de la foto
+// ---------------------------------------------------------------------------
+
+priv fn draw_canvas(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let area_st = v.style(ui.Style { clip_children: true })
+    v.col("editor-canvas-area", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Center
+        pad: ui.Insets.all(16.0)
+        style: area_st
+    }, { mut v =>
+        draw_surface(mut v, view.clone(), catalog.clone(), emoji.clone())
+    })
+}
+
+priv fn draw_surface(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let surf_st = v.style(ui.Style {
+        bg: .Some(col(0x182229, 1.0))
+        radius: 6.0
+        clip_children: true
+    })
+    let dw = view.drawn_w
+    let dh = view.drawn_h
+    let has_preview = !view.preview.is_none()
+    v.stack("editor-surface", ui.Box {
+        w: .Fixed { pt: dw }
+        h: .Fixed { pt: dh }
+        style: surf_st
+    }, { mut v =>
+        if has_preview {
+            v.image("editor-preview", ui.Size { w: dw, h: dh }, view.preview)
+        } else {
+            let message = match view.error.clone() {
+                .Some(err) => catalog.t_args("Could not load the image: {error}", [("error", err)]),
+                .None => if view.working {
+                    catalog.t("Loading image…")
+                } else {
+                    catalog.t("Select a photo")
+                },
+            }
+            let pst = v.style(ui.Style {
+                font: ui.Font.aligned(14.0, ui.FACE_REGULAR, .Center)
+                color: .Some(col(0x8696a0, 1.0))
+            })
+            v.col("editor-surface-placeholder", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Center
+                justify: .Center
+                pad: ui.Insets.all(16.0)
+            }, { mut v =>
+                v.text_box("editor-surface-text", message.clone(), .Fill, .Hug, pst)
+            })
+        }
+        draw_surface_layers(mut v, view.clone(), emoji.clone())
+    })
+    v.on_input(|move ev| match ev.kind {
+        .Down { button: .Left, .. } => .Send(Msg.SurfaceDown { x: ev.x, y: ev.y }),
+        .Move => .Send(Msg.SurfaceMove { x: ev.x, y: ev.y }),
+        .Up { button: .Left } => .Send(Msg.SurfaceUp),
+        .Cancel => .Send(Msg.SurfaceUp),
+        _ => .Pass,
+    })
+}
+
+priv fn draw_surface_layers(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let sx = view.scale_x
+    let sy = view.scale_y
+
+    // Formas flotantes.
+    for i in 0..view.shapes.len() {
+        let shape = view.shapes[i].clone()
+        let c4 = shape.color
+        let ink = ui.Color.srgb(c4[0], c4[1], c4[2], 1.0)
+        let left = std.f32.max((shape.x * sx).to_f32(), 0.0)
+        let top = std.f32.max((shape.y * sy).to_f32(), 0.0)
+        let sw = std.f32.max((shape.width * sx).to_f32(), 0.0)
+        let sh = std.f32.max((shape.height * sy).to_f32(), 0.0)
+        match shape.kind {
+            .Rectangle => {
+                let st = v.style(ui.Style { border: .Some(ink), border_w: 3.0, radius: 4.0 })
+                v.col("shape-wrap-${i}", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Start
+                    justify: .Start
+                    pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+                }, { mut v =>
+                    v.rect("shape-${i}", ui.Box {
+                        w: .Fixed { pt: sw }
+                        h: .Fixed { pt: sh }
+                        style: st
+                    })
+                })
+            },
+            .Circle => {
+                let st = v.style(ui.Style { border: .Some(ink), border_w: 3.0, radius: 999.0 })
+                v.col("shape-wrap-${i}", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Start
+                    justify: .Start
+                    pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+                }, { mut v =>
+                    v.rect("shape-${i}", ui.Box {
+                        w: .Fixed { pt: sw }
+                        h: .Fixed { pt: sh }
+                        style: st
+                    })
+                })
+            },
+            .Arrow => {
+                let st = v.style(ui.Style {
+                    font: ui.Font.sized(32.0, ui.FACE_REGULAR)
+                    color: .Some(ink)
+                })
+                v.col("shape-wrap-${i}", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    align: .Start
+                    justify: .Start
+                    pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+                }, { mut v =>
+                    v.text("shape-${i}", "➔", st)
+                })
+            },
+        }
+    }
+
+    // Textos flotantes.
+    for i in 0..view.texts.len() {
+        let t = view.texts[i].clone()
+        let c4 = t.color
+        let ink = ui.Color.srgb(c4[0], c4[1], c4[2], 1.0)
+        let left = std.f32.max((t.x * sx).to_f32(), 0.0)
+        let top = std.f32.max((t.y * sy).to_f32(), 0.0)
+        let bg: Option<ui.Color> = if t.has_bg { .Some(col(0x000000, 0.667)) } else { .None }
+        let box_st = v.style(ui.Style {
+            bg: bg
+            radius: 6.0
+            pad: ui.Insets.xy(10.0, 4.0)
+            shadow_blur: 8.0
+            shadow_dy: 2.0
+            shadow_alpha: 0.2
+        })
+        let tst = v.style(ui.Style {
+            font: ui.Font.sized(18.0, ui.FACE_BOLD)
+            color: .Some(ink)
+        })
+        let body = t.text.clone()
+        v.col("text-wrap-${i}", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+        }, { mut v =>
+            v.row("text-box-${i}", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                style: box_st
+            }, { mut v =>
+                v.text("t", body.clone(), tst)
+            })
+        })
+    }
+
+    // Emojis flotantes.
+    for i in 0..view.emojis.len() {
+        let em = view.emojis[i].clone()
+        let size = em.size
+        let left = std.f32.max(em.x.to_f32() * sx.to_f32() - size * 0.5, 0.0)
+        let top = std.f32.max(em.y.to_f32() * sy.to_f32() - size * 0.5, 0.0)
+        let est = v.style(ui.Style {
+            font: ui.Font.sized(size, ui.FACE_REGULAR)
+            color: .Some(col(0xffffff, 1.0))
+        })
+        v.col("emoji-wrap-${i}", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+        }, { mut v =>
+            wf.app.emoji_color.text_with_emoji(mut v, "e", em.emoji.clone(), est, size, emoji.clone())
+        })
+    }
+
+    // Contorno vivo del mosaico que se esta arrastrando.
+    match view.active_blur_rect {
+        .Some(r) => {
+            let left = std.f32.max((r.x * sx).to_f32(), 0.0)
+            let top = std.f32.max((r.y * sy).to_f32(), 0.0)
+            let bw = std.f32.max((r.width * sx).to_f32(), 0.0)
+            let bh = std.f32.max((r.height * sy).to_f32(), 0.0)
+            let st = v.style(ui.Style {
+                border: .Some(col(0x00a884, 1.0))
+                border_w: 2.0
+                bg: .Some(col(0x00a884, 0.208))
+            })
+            v.col("blur-wrap", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Start
+                justify: .Start
+                pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+            }, { mut v =>
+                v.rect("blur-rect", ui.Box {
+                    w: .Fixed { pt: bw }
+                    h: .Fixed { pt: bh }
+                    style: st
+                })
+            })
+        },
+        .None => (),
+    }
+
+    // Trazo vivo del lapiz.
+    match view.active_stroke.clone() {
+        .Some(stroke) => {
+            let count = stroke.points.len()
+            if count > 1u64 {
+                let c4 = stroke.color
+                let ink = ui.Color.srgb(c4[0], c4[1], c4[2], 1.0)
+                let d = std.f32.max((stroke.width * (sx + sy) / 2.0).to_f32(), 2.0)
+                let dot_st = v.style(ui.Style { bg: .Some(ink), radius: 999.0 })
+                for p in 0..count {
+                    let pt = stroke.points[p]
+                    let left = std.f32.max(pt.0.to_f32() * sx.to_f32() - d * 0.5, 0.0)
+                    let top = std.f32.max(pt.1.to_f32() * sy.to_f32() - d * 0.5, 0.0)
+                    v.col("stroke-wrap-${p}", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        align: .Start
+                        justify: .Start
+                        pad: ui.Insets { left: left, top: top, right: 0.0, bottom: 0.0 }
+                    }, { mut v =>
+                        v.rect("stroke-pt-${p}", ui.Box {
+                            w: .Fixed { pt: d }
+                            h: .Fixed { pt: d }
+                            style: dot_st
+                        })
+                    })
+                }
+            }
+        },
+        .None => (),
+    }
+
+    // Recorte y regla de tercios (con la herramienta Recorte o arrastrando).
+    if view.active_tool == wf.app.media_editor.EditorTool.Crop || view.dragging {
+        let crop = view.crop
+        let cx = std.f32.max((crop.x * sx).to_f32(), 0.0)
+        let cy = std.f32.max((crop.y * sy).to_f32(), 0.0)
+        let cw = std.f32.max((crop.width * sx).to_f32(), 0.0)
+        let ch = std.f32.max((crop.height * sy).to_f32(), 0.0)
+        let border_ink = col(0x00a884, 1.0)
+        let grid_ink = col(0xffffff, 0.271)
+        let border_s = stroke_style(border_ink, 2.0)
+        let grid_s = stroke_style(grid_ink, 1.0)
+        let wrap_w = cw
+        let wrap_h = ch
+        v.col("crop-frame-wrap", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Start
+            justify: .Start
+            pad: ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0 }
+        }, { mut v =>
+            v.canvas_static("crop-frame", ui.Size { w: wrap_w, h: wrap_h }, { mut c =>
+                canvas_line(mut c, 1.0, 1.0, std.f32.max(cw - 1.0, 1.0), 1.0, border_s)
+                canvas_line(mut c, 1.0, std.f32.max(ch - 1.0, 1.0), std.f32.max(cw - 1.0, 1.0), std.f32.max(ch - 1.0, 1.0), border_s)
+                canvas_line(mut c, 1.0, 1.0, 1.0, std.f32.max(ch - 1.0, 1.0), border_s)
+                canvas_line(mut c, std.f32.max(cw - 1.0, 1.0), 1.0, std.f32.max(cw - 1.0, 1.0), std.f32.max(ch - 1.0, 1.0), border_s)
+                canvas_line(mut c, cw / 3.0, 0.0, cw / 3.0, ch, grid_s)
+                canvas_line(mut c, cw * 2.0 / 3.0, 0.0, cw * 2.0 / 3.0, ch, grid_s)
+                canvas_line(mut c, 0.0, ch / 3.0, cw, ch / 3.0, grid_s)
+                canvas_line(mut c, 0.0, ch * 2.0 / 3.0, cw, ch * 2.0 / 3.0, grid_s)
+            })
+        })
+        let edge = 12.0
+        let half = edge * 0.5
+        let handle_st = v.style(ui.Style {
+            bg: .Some(border_ink)
+            border: .Some(col(0xffffff, 1.0))
+            border_w: 1.0
+            radius: 4.0
+        })
+        let xs = [
+            crop.x,
+            crop.x + crop.width,
+            crop.x,
+            crop.x + crop.width,
+            crop.x + crop.width / 2.0,
+            crop.x + crop.width / 2.0,
+            crop.x,
+            crop.x + crop.width,
+        ]
+        let ys = [
+            crop.y,
+            crop.y,
+            crop.y + crop.height,
+            crop.y + crop.height,
+            crop.y,
+            crop.y + crop.height,
+            crop.y + crop.height / 2.0,
+            crop.y + crop.height / 2.0,
+        ]
+        for hi in 0..8u64 {
+            let hx = (xs[hi] * sx).to_f32() - half
+            let hy = (ys[hi] * sy).to_f32() - half
+            v.col("crop-handle-wrap-${hi}", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .Start
+                justify: .Start
+                pad: ui.Insets {
+                    left: std.f32.max(hx, 0.0)
+                    top: std.f32.max(hy, 0.0)
+                    right: 0.0
+                    bottom: 0.0
+                }
+            }, { mut v =>
+                v.rect("crop-handle-${hi}", ui.Box {
+                    w: .Fixed { pt: edge }
+                    h: .Fixed { pt: edge }
+                    style: handle_st
+                })
+            })
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Comentario flotante
+// ---------------------------------------------------------------------------
+
+priv fn draw_floating_caption(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+    emoji: wf.app.emoji_color.EmojiImages,
+) {
+    let picker_st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        border: .Some(col(0x2a3942, 1.0))
+        border_w: 1.0
+        radius: 999.0
+        shadow_blur: 16.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.25
+        pad: ui.Insets.xy(12.0, 6.0)
+    })
+    let em_st = v.style(ui.Style {
+        hover_bg: .Some(col(0xffffff, 0.125))
+        radius: 4.0
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    let em_txt = v.style(ui.Style {
+        font: ui.Font.sized(16.0, ui.FACE_REGULAR)
+        color: .Some(col(0xd1d7db, 1.0))
+    })
+    let capsule_st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        border: .Some(col(0x2a3942, 1.0))
+        border_w: 1.0
+        radius: 999.0
+    })
+    let smile_st = v.style(ui.Style {
+        hover_bg: .Some(col(0xffffff, 0.082))
+        pressed_bg: .Some(col(0xffffff, 0.082))
+        radius: 999.0
+    })
+    let cap_input_st = v.style(ui.Style {
+        radius: 4.0
+        color: .Some(col(0xd1d7db, 1.0))
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    let cap_spec = ui.FieldSpec {
+        w: .Fill
+        h: .Fixed { pt: 24.0 }
+        font: Option.Some(ui.Font.sized(14.0, ui.FACE_REGULAR))
+        style: cap_input_st
+    }
+    v.col("editor-caption-bar", ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: 8.0
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 12.0 }
+    }, { mut v =>
+        if view.caption_emoji_open {
+            let emojis = ["😀", "😂", "❤️", "🔥", "✨", "🎉", "👍", "👏", "🙏", "🥳"]
+            v.row("caption-emoji-pill", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                gap: 6.0
+                style: picker_st
+            }, { mut v =>
+                for i in 0..emojis.len() {
+                    let em = emojis[i].clone()
+                    v.row("caption-em-${i}", ui.Box {
+                        w: .Hug
+                        h: .Hug
+                        align: .Center
+                        justify: .Center
+                        style: em_st
+                    }, { mut v =>
+                        v.on_click(Msg.AppendCaptionEmoji { emoji: em.clone() })
+                        wf.app.emoji_color.text_with_emoji(mut v, "e", em.clone(), em_txt, 16.0, emoji.clone())
+                    })
+                }
+            })
+        }
+        v.row("editor-caption-capsule", ui.Box {
+            w: .Fixed { pt: 580.0 }
+            h: .Fixed { pt: 46.0 }
+            align: .Center
+            justify: .SpaceBetween
+            gap: 8.0
+            pad: ui.Insets.xy(16.0, 0.0)
+            style: capsule_st
+        }, { mut v =>
+            v.row("caption-field-wrap", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+            }, { mut v =>
+                v.field(
+                    "editor-caption",
+                    catalog.t("Add a comment"),
+                    view.caption.clone(),
+                    cap_spec,
+                ) { move value =>
+                    Msg.CaptionChanged { text: move value }
+                }
+            })
+            v.row("caption-smile-toggle", ui.Box {
+                w: .Fixed { pt: 32.0 }
+                h: .Fixed { pt: 32.0 }
+                align: .Center
+                justify: .Center
+                style: smile_st
+            }, { mut v =>
+                v.on_click(Msg.ToggleCaptionEmoji)
+                wf.app.uix.icon_view(mut v, "ic", 20.0, .Smile, col(0x8696a0, 1.0), 1.7)
+            })
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Barra inferior: privacidad, carrusel y enviar
+// ---------------------------------------------------------------------------
+
+priv fn draw_bottom_bar(mut v: ui.View<Msg>, view: EditorView, catalog: wf.i18n.Catalog) {
+    let pill_st = v.style(ui.Style {
+        bg: .Some(col(0x00a884, 0.082))
+        hover_bg: .Some(col(0x00a884, 0.145))
+        pressed_bg: .Some(col(0x00a884, 0.145))
+        border: .Some(col(0x00a884, 0.251))
+        border_w: 1.0
+        radius: 999.0
+        pad: ui.Insets.xy(14.0, 6.0)
+    })
+    let pill_txt = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        color: .Some(col(0x00a884, 1.0))
+    })
+    let add_st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        hover_bg: .Some(col(0xffffff, 0.082))
+        pressed_bg: .Some(col(0xffffff, 0.082))
+        border: .Some(col(0x2a3942, 1.0))
+        border_w: 1.0
+        radius: 6.0
+    })
+    let send_st = v.style(ui.Style {
+        bg: .Some(col(0x00a884, 1.0))
+        hover_bg: .Some(col(0x02906f, 1.0))
+        pressed_bg: .Some(col(0x02906f, 1.0))
+        radius: 999.0
+        shadow_blur: 8.0
+        shadow_dy: 2.0
+        shadow_alpha: 0.2
+    })
+    v.row("editor-bottom-bar", ui.Box {
+        w: .Fill
+        h: .Fixed { pt: 72.0 }
+        align: .Center
+        justify: .SpaceBetween
+        pad: ui.Insets.xy(24.0, 0.0)
+    }, { mut v =>
+        // Pildora de privacidad de estados.
+        v.row("status-privacy-pill", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 8.0
+            style: pill_st
+        }, { mut v =>
+            v.on_click(Msg.TogglePrivacy)
+            wf.app.uix.icon_view(mut v, "ic", 18.0, .Statuses, col(0x00a884, 1.0), 1.7)
+            v.text("mode", view.status_privacy_mode.clone(), pill_txt)
+        })
+        // Carrusel de fotos + agregar.
+        v.row("editor-carousel", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            gap: 10.0
+        }, { mut v =>
+            for i in 0..view.thumbs.len() {
+                let thumb = view.thumbs[i].clone()
+                draw_thumb(mut v, thumb, i, view.item_count)
+            }
+            v.row("editor-add-media-btn", ui.Box {
+                w: .Fixed { pt: 54.0 }
+                h: .Fixed { pt: 54.0 }
+                align: .Center
+                justify: .Center
+                style: add_st
+            }, { mut v =>
+                v.on_click(Msg.AddItems)
+                wf.app.uix.icon_view(mut v, "ic", 22.0, .Plus, col(0xd1d7db, 1.0), 1.7)
+            })
+        })
+        // Boton de enviar.
+        v.row("editor-send-btn", ui.Box {
+            w: .Fixed { pt: 54.0 }
+            h: .Fixed { pt: 54.0 }
+            align: .Center
+            justify: .Center
+            style: send_st
+        }, { mut v =>
+            v.on_click(Msg.Apply)
+            wf.app.uix.icon_view(mut v, "ic", 22.0, .Send, col(0x0b141a, 1.0), 1.7)
+        })
+    })
+}
+
+priv fn draw_thumb(
+    mut v: ui.View<Msg>,
+    thumb: EditorThumb,
+    slot: u64,
+    item_count: u64,
+) {
+    let border = if thumb.active { col(0x00a884, 1.0) } else { col(0x2a3942, 1.0) }
+    let opacity = if thumb.active { 1.0 } else { 0.7 }
+    let st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        border: .Some(border)
+        border_w: 2.0
+        radius: 6.0
+        opacity: opacity
+        hover_opacity: .Some(1.0)
+        clip_children: true
+        pad: ui.Insets.all(2.0)
+    })
+    let rst = v.style(ui.Style {
+        bg: .Some(col(0x000000, 0.8))
+        radius: 999.0
+    })
+    let xt = v.style(ui.Style {
+        font: ui.Font.sized(10.0, ui.FACE_REGULAR)
+        color: .Some(col(0xffffff, 1.0))
+    })
+    let dots_txt = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(col(0x8696a0, 1.0))
+    })
+    v.stack("editor-thumb-${slot}", ui.Box {
+        w: .Fixed { pt: 54.0 }
+        h: .Fixed { pt: 54.0 }
+    }, { mut v =>
+        v.row("editor-thumb-box", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+            style: st
+        }, { mut v =>
+            v.on_click(Msg.SelectItem { index: thumb.index })
+            if !thumb.image.is_none() {
+                v.image("img", ui.Size { w: 50.0, h: 50.0 }, thumb.image)
+            } else {
+                v.text("dots", "...", dots_txt)
+            }
+        })
+        if item_count > 1u64 {
+            v.col("thumb-remove-wrap", ui.Box {
+                w: .Fill
+                h: .Fill
+                align: .End
+                justify: .Start
+                pad: ui.Insets.all(2.0)
+            }, { mut v =>
+                v.row("thumb-remove-${slot}", ui.Box {
+                    w: .Fixed { pt: 16.0 }
+                    h: .Fixed { pt: 16.0 }
+                    align: .Center
+                    justify: .Center
+                    style: rst
+                }, { mut v =>
+                    v.on_click(Msg.RemoveItem { index: thumb.index })
+                    v.text("x", "✕", xt)
+                })
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Modal de privacidad y aviso de guardado
+// ---------------------------------------------------------------------------
+
+priv fn draw_privacy_modal(
+    mut v: ui.View<Msg>,
+    view: EditorView,
+    catalog: wf.i18n.Catalog,
+) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(col(0x202c33, 1.0))
+        border: .Some(col(0x2a3942, 1.0))
+        border_w: 1.0
+        radius: 8.0
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.3
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_BOLD)
+        color: .Some(col(0xffffff, 1.0))
+    })
+    let opt_st = v.style(ui.Style {
+        hover_bg: .Some(col(0xffffff, 0.063))
+        pressed_bg: .Some(col(0xffffff, 0.063))
+        radius: 6.0
+        pad: ui.Insets.all(8.0)
+    })
+    let opt_txt = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+        color: .Some(col(0xd1d7db, 1.0))
+    })
+    let _ = view
+    v.col("editor-privacy-layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Start
+        justify: .End
+        pad: ui.Insets { left: 24.0, top: 0.0, right: 0.0, bottom: 80.0 }
+    }, { mut v =>
+        v.col("editor-privacy-modal", ui.Box {
+            w: .Fixed { pt: 320.0 }
+            h: .Hug
+            gap: 12.0
+            style: card_st
+        }, { mut v =>
+            v.text("title", catalog.t("Who can see my statuses"), title_st)
+            v.col("options", ui.Box {
+                w: .Fill
+                h: .Hug
+                gap: 8.0
+            }, { mut v =>
+                privacy_option(mut v, "priv-opt-contacts", catalog.t("My contacts"), PrivacyChoice.Contacts, opt_st, opt_txt)
+                privacy_option(mut v, "priv-opt-excluded", catalog.t("My contacts, except…"), PrivacyChoice.Excluded, opt_st, opt_txt)
+                privacy_option(mut v, "priv-opt-selected", catalog.t("Only share with…"), PrivacyChoice.Selected, opt_st, opt_txt)
+            })
+        })
+    })
+}
+
+priv fn privacy_option(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    choice: PrivacyChoice,
+    opt_st: ui.StyleId,
+    opt_txt: ui.StyleId,
+) {
+    let msg = Msg.SetPrivacy { choice: choice }
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        style: opt_st
+    }, { mut v =>
+        v.on_click(msg)
+        v.text("lbl", label, opt_txt)
+    })
+}
+
+priv fn draw_save_notice(mut v: ui.View<Msg>, message: str) {
+    let pill_st = v.style(ui.Style {
+        bg: .Some(col(0x00a884, 1.0))
+        radius: 999.0
+        pad: ui.Insets.xy(16.0, 8.0)
+        shadow_blur: 16.0
+        shadow_dy: 4.0
+        shadow_alpha: 0.25
+    })
+    let txt_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MEDIUM)
+        color: .Some(col(0xffffff, 1.0))
+    })
+    v.col("editor-save-notice-layer", ui.Box {
+        w: .Fill
+        h: .Fill
+        align: .Center
+        justify: .Start
+        pad: ui.Insets { left: 0.0, top: 64.0, right: 0.0, bottom: 0.0 }
+    }, { mut v =>
+        v.row("editor-save-notice", ui.Box {
+            w: .Hug
+            h: .Hug
+            align: .Center
+            justify: .Center
+            style: pill_st
+        }, { mut v =>
+            v.text("msg", message, txt_st)
+        })
+    })
+}

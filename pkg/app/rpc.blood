@@ -1262,6 +1262,25 @@ pub fn RpcClient.request_send_sticker_from_library(
     )
 }
 
+/// Envia un sticker propio (el recorte exportado desde el editor de medios).
+pub fn RpcClient.request_send_sticker(
+    mut client: RpcClient,
+    client_message_id: str,
+    chat_id: str,
+    webp_data: Vec<u8>,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.SendSticker(wf.protocol.SendStickerRequest {
+            client_message_id: client_message_id.clone(),
+            chat_id: chat_id.clone(),
+            webp_data: webp_data.clone(),
+            reply_to_message_id: ""
+            reply_to_chat_id: ""
+        }),
+        PendingRequest.SendSticker,
+    )
+}
+
 /// Comparte un contacto en la conversacion abierta.
 pub fn RpcClient.request_send_contact(
     mut client: RpcClient,
