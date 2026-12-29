@@ -359,6 +359,12 @@ pub struct ConversationState {
     pub cached_row_heights: Vec<f32> = []
     pub cached_row_offsets: Vec<f32> = []
     pub cached_total_height: f32 = 0.0
+    /// Scroll virtual anclado al fondo (0 = mensajes mas nuevos, >0 = hacia arriba).
+    pub scroll_from_bottom: f32 = 0.0
+    /// Alto visible real de `messages-list` leido de la escena en el frame anterior.
+    pub messages_view_h: f32 = 0.0
+    pub messages_bar_drag: bool = false
+    pub messages_bar_grab: f32 = 0.0
 }
 
 pub fn ConversationState.new() -> ConversationState {
@@ -464,6 +470,10 @@ pub enum ConversationMsg {
     VideoMute { message_id: str }
     VideoSave { message_id: str }
     VideoExpand { message_id: str }
+    MessagesWheel { dy: f32 }
+    MessagesBarDown { y: f32 }
+    MessagesBarMove { y: f32 }
+    MessagesBarUp
     Noop
 }
 
@@ -2986,9 +2996,26 @@ pub fn update(
         }
         .LoadOlder => ConversationAction.LoadOlder,
         .JumpLatest => {
+            state.scroll_from_bottom = 0.0
             state.messages_scrolled_up = false
             state.sticky_date_label = Option<str>.None
             ConversationAction.JumpLatest
+        }
+        .MessagesWheel { dy } => {
+            let _ = apply_messages_wheel(mut state, dy, state.cached_total_height)
+            ConversationAction.None
+        }
+        .MessagesBarDown { y } => {
+            let _ = apply_messages_bar_down(mut state, y, state.cached_total_height)
+            ConversationAction.None
+        }
+        .MessagesBarMove { y } => {
+            let _ = apply_messages_bar_move(mut state, y, state.cached_total_height)
+            ConversationAction.None
+        }
+        .MessagesBarUp => {
+            let _ = apply_messages_bar_up(mut state)
+            ConversationAction.None
         }
         .Back => ConversationAction.Back,
         .ToggleSidebar => {
@@ -6118,7 +6145,11 @@ pub fn draw_single_message(
         let images = state.album_images
         let scope_key = "zap-msg-${row_index}"
         let inner_key = "zap-${index}"
-        v.col("msg-row-${row_index}", ui.Box { w: .Fill, h: .Hug }, { mut v =>
+        v.col("msg-row-${row_index}", ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 * scale }
+        }, { mut v =>
             v.scope(
                 scope_key,
                 { move m => ConversationMsg.Zap { msg: move m } },
@@ -6137,22 +6168,15 @@ pub fn draw_single_message(
         return
     }
     let starts_day = starts_a_day(messages, index, state.tz_offset_min)
-    if starts_day {
-        let label = message_day_label(
+    let day_label = if starts_day {
+        message_day_label(
             message.timestamp_ms,
             state.now_ms,
             state.tz_offset_min,
             catalog,
         )
-        if !label.is_empty() {
-            draw_day_separator(
-                mut v,
-                "day-${row_index}",
-                label,
-                pal,
-                scale,
-            )
-        }
+    } else {
+        ""
     }
     let starts_cluster = starts_cluster_given_day(messages, index, starts_day)
     let gap = cluster_extra_gap(index, starts_cluster, starts_day, scale)
@@ -6182,9 +6206,23 @@ pub fn draw_single_message(
     v.col("msg-row-${row_index}", ui.Box {
         w: .Fill
         h: .Hug
-        pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 }
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 * scale }
     }, { mut v =>
-        match selection {
+        if !day_label.is_empty() {
+            draw_day_separator(
+                mut v,
+                "day-${row_index}",
+                day_label,
+                pal,
+                scale,
+            )
+        }
+        v.col("msg-row-inner", ui.Box {
+            w: .Fill
+            h: .Hug
+            pad: ui.Insets { left: 0.0, top: gap, right: 0.0, bottom: 0.0 }
+        }, { mut v =>
+            match selection {
             Option.Some(sel) => {
                 let checked = MessageSelection.contains(sel, message.id)
                 let cb_st = v.style(ui.Style {
@@ -6294,6 +6332,7 @@ pub fn draw_single_message(
                 )
             }
         }
+        })
     })
 }
 
@@ -6429,20 +6468,26 @@ pub fn draw_album_row(
     let scope_key = "album-row-${row_index}"
     let album_key = "album-${first_index}"
     let images = state.album_images
-    v.scope(
-        scope_key,
-        { move m => ConversationMsg.Album { msg: move m } },
-        { mut child =>
-            wf.app.album.render_photo_album(
-                mut child,
-                album_key,
-                bubble,
-                images,
-                pal,
-                catalog,
-            )
-        },
-    )
+    v.col("album-wrap-${row_index}", ui.Box {
+        w: .Fill
+        h: .Hug
+        pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 * scale }
+    }, { mut v =>
+        v.scope(
+            scope_key,
+            { move m => ConversationMsg.Album { msg: move m } },
+            { mut child =>
+                wf.app.album.render_photo_album(
+                    mut child,
+                    album_key,
+                    bubble,
+                    images,
+                    pal,
+                    catalog,
+                )
+            },
+        )
+    })
 }
 
 /// Clave estable del layout cacheado para el hilo actual.
@@ -6547,7 +6592,171 @@ pub fn ensure_layout_cache(
     state.cached_display_rows = rows
     state.cached_row_heights = heights
     state.cached_row_offsets = offsets
-    state.cached_total_height = y
+    state.cached_total_height = y + 32.0 * scale
+}
+
+pub const MESSAGES_OVERSCAN_ROWS: u64 = 8u64
+pub const WHEEL_SCROLL_MULT: f32 = 3.5
+
+/// True cuando el usuario esta cerca del techo del hilo y hay mas historial.
+pub fn near_top_for_load_older(state: ConversationState, scale: f32) -> bool {
+    if !state.has_older_messages || state.cached_total_height <= 0.0 {
+        return false
+    }
+    let view_h = if state.messages_view_h > 0.0 { state.messages_view_h } else { 600.0 }
+    let max_off = messages_max_offset(view_h, state.cached_total_height)
+    max_off > 0.0 && state.scroll_from_bottom >= max_off - 120.0 * scale
+}
+
+/// Maximo desplazamiento vertical del hilo de mensajes.
+pub fn messages_max_offset(view_h: f32, total_h: f32) -> f32 {
+    if total_h > view_h { total_h - view_h } else { 0.0 }
+}
+
+/// Offset desde el techo del hilo correspondiente a `scroll_from_bottom`.
+/// Cuando `scroll_from_bottom == 0.0`, devuelve `max_off` (el fondo real).
+pub fn messages_top_offset(scroll_from_bottom: f32, view_h: f32, total_h: f32) -> f32 {
+    let max_off = messages_max_offset(view_h, total_h)
+    let from_bot = std.f32.clamp(scroll_from_bottom, 0.0, max_off)
+    max_off - from_bot
+}
+
+/// Calcula `ui.ListAt` y rango [first, end) para `v.list("messages-list", ...)`,
+/// anclado al fondo cuando `scroll_from_bottom == 0.0`.
+/// Devuelve `(at, first, end, top_offset)`.
+pub fn messages_list_window(
+    offsets: Vec<f32>,
+    heights: Vec<f32>,
+    total_h: f32,
+    view_h_in: f32,
+    scroll_from_bottom: f32,
+) -> (ui.ListAt, u64, u64, f32) {
+    let n = offsets.len()
+    if n == 0u64 || heights.len() != n {
+        let empty = ui.ListAt {
+            first: 0u64
+            end: 0u64
+            anchor: 0u64
+            top: 0.0
+            sticky: Option<ui.Sticky>.None
+            count: 0u64
+        }
+        return (empty, 0u64, 0u64, 0.0)
+    }
+    let view_h = if view_h_in > 0.0 { view_h_in } else { 600.0 }
+    let max_off = messages_max_offset(view_h, total_h)
+    let top_off = messages_top_offset(scroll_from_bottom, view_h, total_h)
+    // Busqueda binaria de la primera fila cuyo fondo alcanza `top_off`.
+    let a: u64 = 0u64
+    let b: u64 = n
+    while a < b {
+        let mid = a + (b - a) / 2u64
+        if offsets[mid] + heights[mid] < top_off {
+            a = mid + 1u64
+        } else {
+            b = mid
+        }
+    }
+    let anchor = if a < n { a } else { n - 1u64 }
+    let within = std.f32.max(top_off - offsets[anchor], 0.0)
+    let first = if anchor > MESSAGES_OVERSCAN_ROWS { anchor - MESSAGES_OVERSCAN_ROWS } else { 0u64 }
+    let hi = top_off + view_h
+    let j = anchor
+    while j < n && offsets[j] <= hi {
+        j += 1u64
+    }
+    let last_vis = if j > anchor { j } else { std.num.min<u64>(anchor + 1u64, n) }
+    let end = std.num.min<u64>(last_vis + MESSAGES_OVERSCAN_ROWS, n)
+    if max_off <= 0.0 {
+        let at_all = ui.ListAt {
+            first: 0u64
+            end: n
+            anchor: 0u64
+            top: 0.0
+            sticky: Option<ui.Sticky>.None
+            count: n
+        }
+        return (at_all, 0u64, n, 0.0)
+    }
+    let at = ui.ListAt {
+        first: first
+        end: end
+        anchor: anchor
+        top: -within
+        sticky: Option<ui.Sticky>.None
+        count: n
+    }
+    (at, first, end, top_off)
+}
+
+/// Rueda sobre el hilo de mensajes: `dy < 0` sube hacia viejos (`scroll_from_bottom` sube).
+pub fn apply_messages_wheel(mut state: ConversationState, dy: f32, total_h: f32) -> bool {
+    let view_h = if state.messages_view_h > 0.0 { state.messages_view_h } else { 600.0 }
+    let max_off = messages_max_offset(view_h, total_h)
+    let current = std.f32.clamp(state.scroll_from_bottom, 0.0, max_off)
+    let next = std.f32.clamp(current - dy, 0.0, max_off)
+    let changed = next != state.scroll_from_bottom
+    state.scroll_from_bottom = next
+    let threshold = 48.0 * (if state.ui_scale > 0.0 { state.ui_scale } else { 1.0 })
+    state.messages_scrolled_up = next > threshold
+    changed
+}
+
+/// Inicio de arrastre del pulgar de la barra de mensajes.
+pub fn apply_messages_bar_down(mut state: ConversationState, y: f32, total_h: f32) -> bool {
+    let view_h = if state.messages_view_h > 0.0 { state.messages_view_h } else { 600.0 }
+    let max_off = messages_max_offset(view_h, total_h)
+    if max_off <= 0.0 || view_h <= 0.0 {
+        return false
+    }
+    let top_off = messages_top_offset(state.scroll_from_bottom, view_h, total_h)
+    let thumb = wf.app.scrollbar.thumb_metrics(view_h, total_h, top_off, wf.app.scrollbar.LANE)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 {
+        return false
+    }
+    state.messages_bar_drag = true
+    if y >= thumb.offset && y <= thumb.offset + thumb.size {
+        state.messages_bar_grab = y - thumb.offset
+    } else {
+        state.messages_bar_grab = thumb.size * 0.5
+        let t = std.f32.clamp((y - state.messages_bar_grab) / travel, 0.0, 1.0)
+        let next_top = t * max_off
+        state.scroll_from_bottom = max_off - next_top
+        let threshold = 48.0 * (if state.ui_scale > 0.0 { state.ui_scale } else { 1.0 })
+        state.messages_scrolled_up = state.scroll_from_bottom > threshold
+    }
+    true
+}
+
+/// Arrastre del pulgar de la barra de mensajes.
+pub fn apply_messages_bar_move(mut state: ConversationState, y: f32, total_h: f32) -> bool {
+    if !state.messages_bar_drag {
+        return false
+    }
+    let view_h = if state.messages_view_h > 0.0 { state.messages_view_h } else { 600.0 }
+    let max_off = messages_max_offset(view_h, total_h)
+    let top_off = messages_top_offset(state.scroll_from_bottom, view_h, total_h)
+    let thumb = wf.app.scrollbar.thumb_metrics(view_h, total_h, top_off, wf.app.scrollbar.LANE)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 || max_off <= 0.0 {
+        return false
+    }
+    let t = std.f32.clamp((y - state.messages_bar_grab) / travel, 0.0, 1.0)
+    let next_top = t * max_off
+    let next_bot = std.f32.clamp(max_off - next_top, 0.0, max_off)
+    let changed = next_bot != state.scroll_from_bottom
+    state.scroll_from_bottom = next_bot
+    let threshold = 48.0 * (if state.ui_scale > 0.0 { state.ui_scale } else { 1.0 })
+    state.messages_scrolled_up = next_bot > threshold
+    changed
+}
+
+/// Fin del arrastre del pulgar de la barra de mensajes.
+pub fn apply_messages_bar_up(mut state: ConversationState) -> bool {
+    let was = state.messages_bar_drag
+    state.messages_bar_drag = false
+    was
 }
 
 /// Calcula la ventana visible de filas [first, end) y alturas de spacer.
@@ -6739,6 +6948,7 @@ pub fn draw_messages_range(
                 v.col("zap-pile-${di}", ui.Box {
                     w: .Fill
                     h: .Hug
+                    pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 3.0 * scale }
                 }, { mut v =>
                     v.scope(
                         "zap-pile-scope-${di}",
@@ -7540,7 +7750,7 @@ pub fn draw_with_messages(
             row_heights.push(h)
             y = y + h + (if i + 1u64 < rows.len() { gap } else { 0.0 })
         }
-        total_height = y
+        total_height = y + 32.0 * scale
     }
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
     let area_st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
@@ -7614,21 +7824,28 @@ pub fn draw_with_messages(
                         draw_sync_skeleton(mut v, pal, scale)
                     }
                 } else {
-                    let msg_scroll_bits = v.scope_id().child("messages-list").bits
-                    let msg_sample = wf.app.scrollbar.find_sample(state.scrolls, msg_scroll_bits)
-                    let win = message_window(row_offsets, row_heights, total_height, msg_sample, scale)
-                    v.scroll("messages-list", ui.Box {
+                    let msg_view_h = if state.messages_view_h > 0.0 {
+                        state.messages_view_h
+                    } else {
+                        std.f32.max(safe_h - 140.0 * scale, 120.0)
+                    }
+                    let win = messages_list_window(
+                        row_offsets,
+                        row_heights,
+                        total_height,
+                        msg_view_h,
+                        state.scroll_from_bottom,
+                    )
+                    let at = win.0
+                    let first_row = win.1
+                    let end_row = win.2
+                    let top_off = win.3
+                    let dragging = state.messages_bar_drag
+                    v.list("messages-list", ui.Box {
                         w: .Fill
                         h: .Fill
-                        gap: 3.0 * scale
                         pad: ui.Insets.all(16.0 * scale)
-                    }, { mut v =>
-                        if win.2 > 0.0 {
-                            v.rect("msg-top-spacer", ui.Box {
-                                w: .Fill
-                                h: .Fixed { pt: win.2 }
-                            })
-                        }
+                    }, at, { mut v =>
                         draw_messages_range(
                             mut v,
                             state,
@@ -7636,27 +7853,58 @@ pub fn draw_with_messages(
                             chat,
                             messages,
                             rows,
-                            win.0,
-                            win.1,
+                            first_row,
+                            end_row,
                             pal,
                             scale,
                             bubble_width,
                             catalog,
                         )
-                        if win.3 > 0.0 {
-                            v.rect("msg-bot-spacer", ui.Box {
-                                w: .Fill
-                                h: .Fixed { pt: win.3 }
-                            })
-                        }
+                    })
+                    v.on_input(|move ev| match ev.kind {
+                        .Wheel { dy, .. } => .Send(ConversationMsg.MessagesWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                        _ => .Pass,
+                    })
+                    v.row("messages-bar-lane", ui.Box {
+                        w: .Fill
+                        h: .Fill
+                        justify: .End
+                    }, { mut v =>
+                        v.col("messages-scrollbar", ui.Box {
+                            w: .Fixed { pt: wf.app.scrollbar.LANE }
+                            h: .Fill
+                        }, { mut v =>
+                            let bar_id = v.scope_id()
+                            let hovered = v.is_hovered(bar_id) || dragging
+                            wf.app.scrollbar.draw_with_thumb_hover(
+                                mut v,
+                                "messages-scrollbar-bar",
+                                msg_view_h,
+                                total_height,
+                                top_off,
+                                ui.Color.clear(),
+                                pal.fg_subtle,
+                                pal.fg_muted,
+                                hovered,
+                            )
+                        })
+                        v.on_input(|move ev| match ev.kind {
+                            .Down { button: .Left, .. } => .Send(ConversationMsg.MessagesBarDown { y: ev.y }),
+                            .Move { .. } => if dragging {
+                                .Send(ConversationMsg.MessagesBarMove { y: ev.y })
+                            } else {
+                                .Pass
+                            },
+                            .Up { .. } => if dragging {
+                                .Send(ConversationMsg.MessagesBarUp)
+                            } else {
+                                .Pass
+                            },
+                            .Wheel { dy, .. } => .Send(ConversationMsg.MessagesWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                            _ => .Pass,
+                        })
                     })
                 }
-                wf.app.scrollbar.draw_overlay(
-                    mut v,
-                    "messages-list",
-                    state.scrolls.clone(),
-                    pal,
-                )
                 draw_sticky_date(mut v, state, pal, scale)
                 if has_newer_to_jump(state) {
                     draw_jump_latest(mut v, chat, pal, scale)

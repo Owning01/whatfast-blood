@@ -240,7 +240,7 @@ test "shell: message items describe the selected thread" {
         assert other > 0u64
         // Fake messages alternate from_me; the first is the oldest one.
         let first = items[0u64].clone()
-        assert first.id == "message-988"
+        assert first.id == "message-950"
         // A revoked message reads as the deleted label.
         let catalog = wf.i18n.Catalog.fallback()
         let revoked = wf.protocol.Message { id: "m1", chat_id: "c", revoked: true }
@@ -2817,6 +2817,29 @@ test "shell: image pipeline decodes, wires maps, evicts, re-uploads and skips br
             }
             assert pumps2 < 32u64
         }
+        // En Chats con bandejas cerradas solo decodifica lo visible (14);
+        // stickers, GIFs, estados y canales se cargan bajo demanda.
+        app2.conversation.sticker_tray_open = true
+        app2.conversation.gif_tray_open = true
+        app2.sync_derived()
+        for _ in 0..8u64 {
+            app2.pump_images(mut sh, 0u64)
+            if !app2.images_pending() { break }
+        }
+        app2.nav = wf.app.shell.Nav.Statuses
+        app2.sync_derived()
+        for _ in 0..8u64 {
+            app2.pump_images(mut sh, 0u64)
+            if !app2.images_pending() { break }
+        }
+        app2.nav = wf.app.shell.Nav.Channels
+        app2.sync_derived()
+        for _ in 0..8u64 {
+            app2.pump_images(mut sh, 0u64)
+            if !app2.images_pending() { break }
+        }
+        app2.nav = wf.app.shell.Nav.Chats
+        app2.sync_derived()
         assert app2.image_failures == 0u64
         assert app2.image_decodes == 19u64
         assert app2.image_uploads == 19u64

@@ -615,7 +615,12 @@ pub fn visible_ids_cache_key(state: SidebarState, store: wf.model.Store) -> str 
         .Some(name) => name,
         .None => "",
     }
-    "${store.chats_rev}|${store.messages_rev}|${state.favorites_rev}|${state.folders_rev}|${filter_code}|${state.query.len()}|${effective_query}|${folder_name.len()}|${folder_name}"
+    let msg_rev: u64 = if state.filter == SidebarFilter.Mentions {
+        store.messages_rev
+    } else {
+        0u64
+    }
+    "${store.chats_rev}|${msg_rev}|${state.favorites_rev}|${state.folders_rev}|${filter_code}|${state.query.len()}|${effective_query}|${folder_name.len()}|${folder_name}"
 }
 
 /// Recalcula los ids visibles para el estado actual (sin cache).
@@ -943,6 +948,8 @@ pub fn chat_list_thumb(state: SidebarState, content_h: f32) -> wf.app.scrollbar.
     let offset = chat_list_clamp(state, content_h)
     wf.app.scrollbar.thumb_metrics(view_h, content_h, offset, wf.app.scrollbar.LANE)
 }
+
+pub const WHEEL_SCROLL_MULT: f32 = 3.5
 
 /// Rueda sobre la lista de chats: mueve el offset y lo acota al contenido.
 pub fn apply_chat_list_wheel(mut state: SidebarState, dy: f32, content_h: f32) -> bool {
@@ -2942,7 +2949,7 @@ priv fn draw_list_with_ids(
                 }
             })
             v.on_input(|move ev| match ev.kind {
-                .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
                 _ => .Pass,
             })
             v.row("chat-list-bar-lane", ui.Box {
@@ -2975,7 +2982,7 @@ priv fn draw_list_with_ids(
                     .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
                     .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
                     .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
-                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
                     _ => .Pass,
                 })
             })
@@ -3090,7 +3097,7 @@ pub fn draw_archived(
                     }
                 })
                 v.on_input(|move ev| match ev.kind {
-                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
                     _ => .Pass,
                 })
                 v.row("archived-chat-bar-lane", ui.Box {
@@ -3121,7 +3128,7 @@ pub fn draw_archived(
                         .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
                         .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
                         .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
-                        .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
+                        .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
                         _ => .Pass,
                     })
                 })

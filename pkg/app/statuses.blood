@@ -244,6 +244,10 @@ pub enum StatusMsg {
     AvatarPressed { key: str, at_ns: u64 }
     AvatarClicked { key: str, at_ns: u64, path: str, name: str, group_index: u64, sender_id: str }
     AvatarPressCancelled
+    ListWheel { dy: f32 }
+    ListBarDown { y: f32 }
+    ListBarMove { y: f32 }
+    ListBarUp
 }
 
 /// What the screen asks the host of the application to do.
@@ -343,6 +347,12 @@ pub struct StatusState {
     pub avatar_press: Option<(str, u64)> = Option<(str, u64)>.None
     /// Muestras del scroll nativo de la escena (la barra de la vista inline).
     pub scrolls: Vec<wf.app.scrollbar.Sample> = []
+    /// Estado de scroll virtual de la lista full-width de estados.
+    pub list_scroll: f32 = 0.0
+    pub list_view_h: f32 = 0.0
+    pub list_total_h: f32 = 0.0
+    pub list_bar_drag: bool = false
+    pub list_bar_grab: f32 = 0.0
 }
 
 // ---------------------------------------------------------------------------
@@ -2179,6 +2189,22 @@ pub fn update(mut state: StatusState, move msg: StatusMsg, now_ms: i64) -> Statu
             state.video.stop()
             StatusAction.StopVideo
         },
+        .ListWheel { dy } => {
+            let _ = apply_statuses_wheel(mut state, dy, state.list_total_h)
+            StatusAction.None
+        },
+        .ListBarDown { y } => {
+            let _ = apply_statuses_bar_down(mut state, y, state.list_total_h)
+            StatusAction.None
+        },
+        .ListBarMove { y } => {
+            let _ = apply_statuses_bar_move(mut state, y, state.list_total_h)
+            StatusAction.None
+        },
+        .ListBarUp => {
+            let _ = apply_statuses_bar_up(mut state)
+            StatusAction.None
+        },
     }
 }
 
@@ -3009,6 +3035,7 @@ priv fn draw_list(
     let loading = state.loading
     let error = state.error.clone()
     let list_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
+    let s_bits = v.scope_id().child("statuses-list").bits
     v.scroll("statuses-list", ui.Box {
         w: .Fill
         h: .Fill
@@ -3102,7 +3129,6 @@ priv fn draw_list(
             let first: u64 = 0u64
             let end: u64 = n_vis
             if n_vis > 25u64 {
-                let s_bits = v.scope_id().child("statuses-list").bits
                 match wf.app.scrollbar.find_sample(state.scrolls, s_bits) {
                     .Some(s) => {
                         let overscan = 500.0 * scale
@@ -3489,6 +3515,561 @@ priv fn draw_status_row(
             14.0 * scale,
             StatusMsg.MuteSender { sender_id: sender_id.clone() },
         )
+    })
+}
+
+pub const STATUS_WHEEL_MULT: f32 = 3.5
+pub const STATUS_OVERSCAN_ROWS: u64 = 3u64
+
+/// Indices de los grupos visibles (no silenciados y con mensajes), con "Mi estado" primero.
+pub fn statuses_visible_indices(state: StatusState) -> Vec<u64> {
+    let groups = state.groups
+    let own: Vec<u64> = []
+    let others: Vec<u64> = []
+    for i in 0..groups.len() {
+        let group = groups[i]
+        let muted = state.muted_senders.contains(group.sender_id)
+        if muted || group.messages.is_empty() {
+            continue
+        }
+        if group_is_own(group) {
+            own.push(i)
+        } else {
+            others.push(i)
+        }
+    }
+    let out: Vec<u64> = []
+    for i in 0..own.len() { out.push(own[i]) }
+    for i in 0..others.len() { out.push(others[i]) }
+    out
+}
+
+/// Columnas que entran en `avail_w` para las tarjetas de estado.
+pub fn statuses_cols_for_width(avail_w: f32, scale: f32) -> u64 {
+    let card_w = GALLERY_CARD_WIDTH * scale
+    let gap = GALLERY_CARD_GAP * scale
+    let safe_w = std.f32.max(avail_w, card_w)
+    let raw_cols = std.f32.floor((safe_w + gap) / (card_w + gap))
+    if raw_cols < 1.0 { 1u64 } else if raw_cols > 12.0 { 12u64 } else { raw_cols.to_u64() }
+}
+
+/// Alturas y offsets acumulados por persona (1 hijo de `v.list` por persona).
+/// Devuelve `(visible_indices, offsets, heights, total_h)`.
+pub fn statuses_block_metrics(
+    state: StatusState,
+    avail_w: f32,
+    scale: f32,
+) -> (Vec<u64>, Vec<f32>, Vec<f32>, f32) {
+    let visible = statuses_visible_indices(state)
+    let n = visible.len()
+    let offsets: Vec<f32> = []
+    let heights: Vec<f32> = []
+    if n == 0u64 {
+        return (visible, offsets, heights, 0.0)
+    }
+    let card_h = GALLERY_CARD_HEIGHT * scale
+    let gap = GALLERY_CARD_GAP * scale
+    let cols = statuses_cols_for_width(avail_w, scale)
+    let header_h = 44.0 * scale
+    let block_bottom_pad = 18.0 * scale
+    let y: f32 = 0.0
+    for k in 0..n {
+        let count = state.groups[visible[k]].messages.len()
+        let nrows = (count + cols - 1u64) / cols
+        let cards_h = nrows.to_f32() * card_h + (if nrows > 1u64 { (nrows - 1u64).to_f32() * gap } else { 0.0 })
+        let bh = header_h + 10.0 * scale + cards_h + block_bottom_pad
+        offsets.push(y)
+        heights.push(bh)
+        y = y + bh
+    }
+    (visible, offsets, heights, y + 28.0 * scale)
+}
+
+/// Ventana virtual para `v.list("statuses-vlist", ...)`.
+/// Devuelve `(at, first, end, clamped_scroll)`.
+pub fn statuses_list_window(
+    offsets: Vec<f32>,
+    heights: Vec<f32>,
+    total_h: f32,
+    view_h_in: f32,
+    scroll: f32,
+) -> (ui.ListAt, u64, u64, f32) {
+    let n = offsets.len()
+    if n == 0u64 || heights.len() != n {
+        let empty = ui.ListAt {
+            first: 0u64
+            end: 0u64
+            anchor: 0u64
+            top: 0.0
+            sticky: Option<ui.Sticky>.None
+            count: 0u64
+        }
+        return (empty, 0u64, 0u64, 0.0)
+    }
+    let view_h = if view_h_in > 0.0 { view_h_in } else { 600.0 }
+    let max_off = if total_h > view_h { total_h - view_h } else { 0.0 }
+    let top_off = std.f32.clamp(scroll, 0.0, max_off)
+    if max_off <= 0.0 {
+        let at_all = ui.ListAt {
+            first: 0u64
+            end: n
+            anchor: 0u64
+            top: 0.0
+            sticky: Option<ui.Sticky>.None
+            count: n
+        }
+        return (at_all, 0u64, n, 0.0)
+    }
+    let a: u64 = 0u64
+    let b: u64 = n
+    while a < b {
+        let mid = a + (b - a) / 2u64
+        if offsets[mid] + heights[mid] < top_off {
+            a = mid + 1u64
+        } else {
+            b = mid
+        }
+    }
+    let anchor = if a < n { a } else { n - 1u64 }
+    let within = std.f32.max(top_off - offsets[anchor], 0.0)
+    let first = if anchor > STATUS_OVERSCAN_ROWS { anchor - STATUS_OVERSCAN_ROWS } else { 0u64 }
+    let hi = top_off + view_h
+    let j = anchor
+    while j < n && offsets[j] <= hi {
+        j += 1u64
+    }
+    let last_vis = if j > anchor { j } else { std.num.min<u64>(anchor + 1u64, n) }
+    let end = std.num.min<u64>(last_vis + STATUS_OVERSCAN_ROWS, n)
+    let at = ui.ListAt {
+        first: first
+        end: end
+        anchor: anchor
+        top: -within
+        sticky: Option<ui.Sticky>.None
+        count: n
+    }
+    (at, first, end, top_off)
+}
+
+/// Rueda sobre la lista full-width de estados.
+pub fn apply_statuses_wheel(mut state: StatusState, dy: f32, total_h: f32) -> bool {
+    let view_h = if state.list_view_h > 0.0 { state.list_view_h } else { 600.0 }
+    let max_off = if total_h > view_h { total_h - view_h } else { 0.0 }
+    let current = std.f32.clamp(state.list_scroll, 0.0, max_off)
+    let next = std.f32.clamp(current + dy, 0.0, max_off)
+    let changed = next != state.list_scroll
+    state.list_scroll = next
+    changed
+}
+
+/// Inicio de arrastre del pulgar de la barra de estados.
+pub fn apply_statuses_bar_down(mut state: StatusState, y: f32, total_h: f32) -> bool {
+    let view_h = if state.list_view_h > 0.0 { state.list_view_h } else { 600.0 }
+    let max_off = if total_h > view_h { total_h - view_h } else { 0.0 }
+    if max_off <= 0.0 || view_h <= 0.0 {
+        return false
+    }
+    let clamped = std.f32.clamp(state.list_scroll, 0.0, max_off)
+    let thumb = wf.app.scrollbar.thumb_metrics(view_h, total_h, clamped, wf.app.scrollbar.LANE)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 {
+        return false
+    }
+    state.list_bar_drag = true
+    if y >= thumb.offset && y <= thumb.offset + thumb.size {
+        state.list_bar_grab = y - thumb.offset
+    } else {
+        state.list_bar_grab = thumb.size * 0.5
+        let t = std.f32.clamp((y - state.list_bar_grab) / travel, 0.0, 1.0)
+        state.list_scroll = t * max_off
+    }
+    true
+}
+
+/// Arrastre del pulgar de la barra de estados.
+pub fn apply_statuses_bar_move(mut state: StatusState, y: f32, total_h: f32) -> bool {
+    if !state.list_bar_drag {
+        return false
+    }
+    let view_h = if state.list_view_h > 0.0 { state.list_view_h } else { 600.0 }
+    let max_off = if total_h > view_h { total_h - view_h } else { 0.0 }
+    let clamped = std.f32.clamp(state.list_scroll, 0.0, max_off)
+    let thumb = wf.app.scrollbar.thumb_metrics(view_h, total_h, clamped, wf.app.scrollbar.LANE)
+    let travel = view_h - thumb.size
+    if travel <= 0.0 || max_off <= 0.0 {
+        return false
+    }
+    let t = std.f32.clamp((y - state.list_bar_grab) / travel, 0.0, 1.0)
+    let next = std.f32.clamp(t * max_off, 0.0, max_off)
+    let changed = next != state.list_scroll
+    state.list_scroll = next
+    changed
+}
+
+/// Fin de arrastre del pulgar de la barra de estados.
+pub fn apply_statuses_bar_up(mut state: StatusState) -> bool {
+    let was = state.list_bar_drag
+    state.list_bar_drag = false
+    was
+}
+
+/// Vista full-width de estados: cabecera compacta con los botones
+/// "Estado de texto" y "Foto o video", compositor desplegable opcional y
+/// lista virtualizada con una fila horizontal por persona que salta a la
+/// linea siguiente cuando excede el ancho disponible.
+pub fn draw_full_rows(
+    mut v: ui.View<StatusMsg>,
+    state: StatusState,
+    avatars: Map<str, ui.ImageId>,
+    images: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    tz_offset_min: i32,
+    catalog: wf.i18n.Catalog,
+    now_ms: i64,
+    avail_w: f32,
+) {
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
+    let vp = v.vp()
+    let effective_avail = if avail_w > 0.0 {
+        avail_w
+    } else {
+        std.f32.max(vp.w - 96.0 * scale, GALLERY_CARD_WIDTH * scale)
+    }
+    let gap = GALLERY_CARD_GAP * scale
+    let cols = statuses_cols_for_width(effective_avail, scale)
+    let metrics = statuses_block_metrics(state.clone(), effective_avail, scale)
+    let visible = metrics.0
+    let offsets = metrics.1
+    let heights = metrics.2
+    let total_h = metrics.3
+    let view_h = if state.list_view_h > 0.0 {
+        state.list_view_h
+    } else {
+        std.f32.max(vp.h - 80.0 * scale, 240.0)
+    }
+    let win = statuses_list_window(offsets, heights, total_h, view_h, state.list_scroll)
+    let at = win.0
+    let first = win.1
+    let end = win.2
+    let clamped_scroll = win.3
+    let dragging = state.list_bar_drag
+    let composer_open = state.strip.text_composer_open
+
+    v.col("statuses-full-root", ui.Box {
+        w: .Fill
+        h: .Fill
+        gap: 0.0
+        style: root_st
+    }, { mut v =>
+        // Cabecera compacta: titulo a la izquierda y botones de creacion a la derecha.
+        v.row("statuses-full-header", ui.Box {
+            w: .Fill
+            h: .Hug
+            gap: 12.0 * scale
+            pad: ui.Insets.xy(20.0 * scale, 12.0 * scale)
+            align: .Center
+            justify: .SpaceBetween
+            style: v.style(ui.Style { bg: .Some(pal.bg_panel) })
+        }, { mut v =>
+            v.row("statuses-full-title-group", ui.Box {
+                w: .Hug
+                h: .Hug
+                gap: 10.0 * scale
+                align: .Center
+            }, { mut v =>
+                let title_st = v.style(wf.app.theme.bold_style(22.0 * scale, pal.fg))
+                v.text("statuses-full-title", catalog.t(TEXT_STATES), title_st)
+                if state.loading && state.groups.is_empty() {
+                    let loading_st = v.style(ui.Style {
+                        bg: .Some(pal.bg_elevated)
+                        radius: 999.0
+                        pad: ui.Insets.xy(10.0 * scale, 4.0 * scale)
+                    })
+                    let loading_txt = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
+                    v.row("statuses-loading-pill", ui.Box {
+                        w: .Hug
+                        h: .Hug
+                        style: loading_st
+                    }, { mut v =>
+                        v.text("label", catalog.t(TEXT_LOADING), loading_txt)
+                    })
+                }
+            })
+            v.row("statuses-full-actions", ui.Box {
+                w: .Hug
+                h: .Hug
+                gap: 8.0 * scale
+                align: .Center
+            }, { mut v =>
+                let text_btn_st = v.style(ui.Style {
+                    bg: .Some(if composer_open { pal.accent_soft } else { pal.bg_elevated })
+                    hover_bg: .Some(pal.bg_hover)
+                    pressed_bg: .Some(pal.bg_active)
+                    border: .Some(if composer_open { pal.accent } else { pal.border })
+                    border_w: 1.0
+                    radius: 999.0
+                    pad: ui.Insets.xy(14.0 * scale, 7.0 * scale)
+                })
+                let text_ink = if composer_open { pal.accent } else { pal.fg }
+                let text_lbl_st = v.style(wf.app.theme.semi_style(13.0 * scale, text_ink))
+                v.row("statuses-btn-text", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    gap: 7.0 * scale
+                    align: .Center
+                    style: text_btn_st
+                }, { mut v =>
+                    v.on_click(StatusMsg.ToggleTextComposer)
+                    v.canvas_static("glyph", ui.Size { w: 14.0 * scale, h: 14.0 * scale }, { mut c =>
+                        paint_pencil_glyph(mut c, 14.0 * scale, text_ink)
+                    })
+                    v.text("label", catalog.t(TEXT_TEXT_STATUS), text_lbl_st)
+                })
+                let media_btn_st = v.style(ui.Style {
+                    bg: .Some(pal.accent)
+                    hover_bg: .Some(pal.accent_hover)
+                    pressed_bg: .Some(pal.accent)
+                    radius: 999.0
+                    pad: ui.Insets.xy(14.0 * scale, 7.0 * scale)
+                })
+                let media_ink = pal.accent_fg
+                let media_lbl_st = v.style(wf.app.theme.semi_style(13.0 * scale, media_ink))
+                v.row("statuses-btn-media", ui.Box {
+                    w: .Hug
+                    h: .Hug
+                    gap: 7.0 * scale
+                    align: .Center
+                    style: media_btn_st
+                }, { mut v =>
+                    v.on_click(StatusMsg.ChoosePhoto)
+                    v.canvas_static("glyph", ui.Size { w: 14.0 * scale, h: 14.0 * scale }, { mut c =>
+                        paint_camera_glyph(mut c, 14.0 * scale, media_ink)
+                    })
+                    v.text("label", catalog.t(TEXT_PHOTO_AND_VIDEO), media_lbl_st)
+                })
+            })
+        })
+        wf.app.uix.divider_h(mut v, "statuses-full-divider", pal.border)
+        if composer_open {
+            v.row("statuses-composer-bar", ui.Box {
+                w: .Fill
+                h: .Hug
+                pad: ui.Insets.xy(20.0 * scale, 12.0 * scale)
+                justify: .Center
+                style: v.style(ui.Style { bg: .Some(pal.bg_panel) })
+            }, { mut v =>
+                draw_text_composer(mut v, state.clone(), pal, scale, catalog)
+            })
+            wf.app.uix.divider_h(mut v, "statuses-composer-divider", pal.border)
+        }
+        if state.strip.viewer.is_none() {
+            draw_toast(mut v, state, pal, scale, catalog)
+        }
+        v.stack("statuses-vlist-stack", ui.Box {
+            w: .Fill
+            h: .Fill
+            min_h: 0.0
+        }, { mut v =>
+            if visible.is_empty() {
+                let empty_st = v.style(ui.Style {
+                    font: ui.Font.aligned(14.0 * scale, ui.FACE_REGULAR, .Center)
+                    color: .Some(pal.fg_muted)
+                })
+                let icon_size = 42.0 * scale
+                let ink = pal.fg_muted
+                v.col("statuses-full-empty", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    gap: 10.0 * scale
+                    align: .Center
+                    justify: .Center
+                }, { mut v =>
+                    v.canvas_static("empty-icon", ui.Size { w: icon_size, h: icon_size }, { mut c =>
+                        wf.app.icons.paint_at(mut c, icon_size * 0.5, icon_size * 0.5, icon_size, .Statuses, ink, 1.6)
+                    })
+                    v.text("empty-text", if state.loading { catalog.t(TEXT_LOADING) } else { catalog.t(TEXT_NO_STATUSES) }, empty_st)
+                })
+            } else {
+                v.list("statuses-vlist", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    pad: ui.Insets.xy(20.0 * scale, 14.0 * scale)
+                }, at, { mut v =>
+                    for k in first..end {
+                        let gi = visible[k]
+                        let group = state.groups[gi]
+                        let sender_id = group.sender_id
+                        let own = group_is_own(group)
+                        let name = if own { catalog.t(TEXT_MY_STATUS) } else { sender_label(group) }
+                        let unseen = has_unseen(state.strip, group)
+                        let newest = newest_status_ms(group)
+                        let when = status_time(newest, now_ms, tz_offset_min, catalog)
+                        let avatar_img = avatar_image_of(avatars, group)
+                        let count = group.messages.len()
+                        let name_st = v.style(wf.app.theme.semi_style(14.0 * scale, pal.fg))
+                        let time_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.fg_muted))
+                        let badge_st = v.style(ui.Style {
+                            bg: .Some(if unseen { pal.accent_soft } else { pal.bg_elevated })
+                            radius: 999.0
+                            pad: ui.Insets.xy(7.0 * scale, 2.0 * scale)
+                        })
+                        let badge_txt_st = v.style(wf.app.theme.semi_style(11.0 * scale, if unseen { pal.accent } else { pal.fg_muted }))
+                        let dot_st = v.style(ui.Style {
+                            bg: .Some(pal.accent)
+                            radius: 3.5 * scale
+                        })
+                        let header_open = StatusMsg.OpenViewer {
+                            group_index: gi
+                            sender_id: sender_id.clone()
+                            initial_message: Option<u64>.None
+                        }
+                        v.col("status-person-${gi}", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            gap: 10.0 * scale
+                            pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 18.0 * scale }
+                        }, { mut v =>
+                            v.row("person-header", ui.Box {
+                                w: .Fill
+                                h: .Hug
+                                gap: 10.0 * scale
+                                align: .Center
+                            }, { mut v =>
+                                v.on_click(header_open)
+                                let ring_st = v.style(ui.Style {
+                                    border: .Some(if unseen { pal.accent } else { pal.border })
+                                    border_w: if unseen { 2.0 * scale } else { 1.0 * scale }
+                                    radius: 999.0
+                                    pad: ui.Insets.all(2.0 * scale)
+                                })
+                                v.row("person-avatar-ring", ui.Box {
+                                    w: .Hug
+                                    h: .Hug
+                                    align: .Center
+                                    justify: .Center
+                                    style: ring_st
+                                }, { mut v =>
+                                    wf.app.helpers.avatar_element_of(
+                                        mut v,
+                                        "person-avatar",
+                                        name.clone(),
+                                        avatar_img,
+                                        34.0 * scale,
+                                        false,
+                                        pal,
+                                    )
+                                })
+                                v.col("person-text", ui.Box {
+                                    w: .Fill
+                                    h: .Hug
+                                    gap: 1.0 * scale
+                                }, { mut v =>
+                                    v.row("person-name-row", ui.Box {
+                                        w: .Fill
+                                        h: .Hug
+                                        gap: 6.0 * scale
+                                        align: .Center
+                                    }, { mut v =>
+                                        v.text("person-name", wf.app.uix.ellipsize_chars(name.clone(), 48u64), name_st)
+                                        if unseen {
+                                            v.rect("person-unseen-dot", ui.Box {
+                                                w: .Fixed { pt: 7.0 * scale }
+                                                h: .Fixed { pt: 7.0 * scale }
+                                                style: dot_st
+                                            })
+                                        }
+                                        v.row("person-count-badge", ui.Box {
+                                            w: .Hug
+                                            h: .Hug
+                                            style: badge_st
+                                        }, { mut v =>
+                                            v.text("count", "${count}", badge_txt_st)
+                                        })
+                                    })
+                                    v.text("person-time", when.clone(), time_st)
+                                })
+                            })
+                            let rows = (count + cols - 1u64) / cols
+                            for row_ix in 0..rows {
+                                let start = row_ix * cols
+                                let stop = if start + cols < count { start + cols } else { count }
+                                v.row("status-person-cards-${gi}-${row_ix}", ui.Box {
+                                    w: .Fill
+                                    h: .Hug
+                                    gap: gap
+                                    align: .Start
+                                }, { mut v =>
+                                    for mi in start..stop {
+                                        let message = group.messages[mi]
+                                        draw_gallery_card(
+                                            mut v,
+                                            "status-card-${gi}-${mi}",
+                                            state,
+                                            group,
+                                            gi,
+                                            mi,
+                                            message,
+                                            unseen,
+                                            images,
+                                            pal,
+                                            scale,
+                                            tz_offset_min,
+                                            catalog,
+                                            now_ms,
+                                        )
+                                    }
+                                })
+                            }
+                            wf.app.uix.divider_h(mut v, "person-divider", pal.border)
+                        })
+                    }
+                })
+                v.on_input(|move ev| match ev.kind {
+                    .Wheel { dy, .. } => .Send(StatusMsg.ListWheel { dy: dy * STATUS_WHEEL_MULT }),
+                    _ => .Pass,
+                })
+                v.row("statuses-bar-lane", ui.Box {
+                    w: .Fill
+                    h: .Fill
+                    justify: .End
+                }, { mut v =>
+                    v.col("statuses-scrollbar", ui.Box {
+                        w: .Fixed { pt: wf.app.scrollbar.LANE }
+                        h: .Fill
+                    }, { mut v =>
+                        let bar_id = v.scope_id()
+                        let hovered = v.is_hovered(bar_id) || dragging
+                        wf.app.scrollbar.draw_with_thumb_hover(
+                            mut v,
+                            "statuses-scrollbar-bar",
+                            view_h,
+                            total_h,
+                            clamped_scroll,
+                            ui.Color.clear(),
+                            pal.fg_subtle,
+                            pal.fg_muted,
+                            hovered,
+                        )
+                    })
+                    v.on_input(|move ev| match ev.kind {
+                        .Down { button: .Left, .. } => .Send(StatusMsg.ListBarDown { y: ev.y }),
+                        .Move { .. } => if dragging {
+                            .Send(StatusMsg.ListBarMove { y: ev.y })
+                        } else {
+                            .Pass
+                        },
+                        .Up { .. } => if dragging {
+                            .Send(StatusMsg.ListBarUp)
+                        } else {
+                            .Pass
+                        },
+                        .Wheel { dy, .. } => .Send(StatusMsg.ListWheel { dy: dy * STATUS_WHEEL_MULT }),
+                        _ => .Pass,
+                    })
+                })
+            }
+        })
     })
 }
 

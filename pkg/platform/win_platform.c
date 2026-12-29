@@ -1820,6 +1820,46 @@ int32_t wf_win_window_flash(void) {
     return g_flash_count;
 }
 
+typedef UINT (WINAPI *WfGetDpiForWindowFn)(HWND);
+
+int32_t wf_win_middle_mouse_state(uint8_t *out, uint64_t cap) {
+    if (!out || cap < 8u) return 0;
+    HWND fg = GetForegroundWindow();
+    if (!fg) return 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    if (pid != GetCurrentProcessId()) return 0;
+    POINT pt;
+    if (!GetCursorPos(&pt) || !ScreenToClient(fg, &pt)) return 0;
+    UINT dpi = 96u;
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    if (u32) {
+        WfGetDpiForWindowFn fn = (WfGetDpiForWindowFn)GetProcAddress(u32, "GetDpiForWindow");
+        if (fn) {
+            UINT d = fn(fg);
+            if (d > 0u) dpi = d;
+        }
+    }
+    int32_t x_pt = (int32_t)(((int64_t)pt.x * 96) / (int64_t)dpi);
+    int32_t y_pt = (int32_t)(((int64_t)pt.y * 96) / (int64_t)dpi);
+    uint32_t ux = (uint32_t)x_pt;
+    uint32_t uy = (uint32_t)y_pt;
+    out[0] = (uint8_t)(ux & 0xFFu);
+    out[1] = (uint8_t)((ux >> 8) & 0xFFu);
+    out[2] = (uint8_t)((ux >> 16) & 0xFFu);
+    out[3] = (uint8_t)((ux >> 24) & 0xFFu);
+    out[4] = (uint8_t)(uy & 0xFFu);
+    out[5] = (uint8_t)((uy >> 8) & 0xFFu);
+    out[6] = (uint8_t)((uy >> 16) & 0xFFu);
+    out[7] = (uint8_t)((uy >> 24) & 0xFFu);
+    int32_t flags = 1;
+    SHORT ms = GetAsyncKeyState(VK_MBUTTON);
+    if ((ms & 0x8000) != 0) flags |= 2;
+    if ((ms & 0x0001) != 0) flags |= 8;
+    if (((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0) flags |= 4;
+    return flags;
+}
+
 /* ------------------------------------------------------------------------- */
 /* WinHTTP GET                                                               */
 /* ------------------------------------------------------------------------- */
@@ -2294,6 +2334,7 @@ int32_t wf_win_reveal_file(const uint8_t *p, uint64_t l) { (void)p;(void)l; retu
 int32_t wf_win_notify_balloon(const uint8_t *t, uint64_t tl, const uint8_t *b, uint64_t bl) { (void)t;(void)tl;(void)b;(void)bl; return 0; }
 int32_t wf_win_local_utc_offset_min(int64_t ms) { (void)ms; return 0; }
 int32_t wf_win_window_flash(void) { return 0; }
+int32_t wf_win_middle_mouse_state(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
 int32_t wf_win_http_get(const uint8_t *u, uint64_t ul, uint8_t *o, uint64_t c) { (void)u;(void)ul;(void)o;(void)c; return -1; }
 int32_t wf_win_http_to_file(const uint8_t *u, uint64_t ul, const uint8_t *p, uint64_t pl, int64_t m) { (void)u;(void)ul;(void)p;(void)pl;(void)m; return -1; }
 int32_t wf_win_http_last_error(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }

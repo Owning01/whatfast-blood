@@ -54,6 +54,11 @@ pub const ANIMATED_STICKER_EDGE: u32 = 256u32
 /// The longest side of photos and still stickers.
 pub const PHOTO_EDGE: u32 = 2048u32
 
+/// Maximum edge for avatars, thumbnails and inline chat photos.
+pub const AVATAR_EDGE: u32 = 256u32
+pub const THUMB_EDGE: u32 = 512u32
+pub const CHAT_PHOTO_EDGE: u32 = 1280u32
+
 /// The longest side of the still frame of the sticker grid. The cell is 76
 /// points: 256 is enough for a double-density screen.
 pub const STILL_EDGE: u32 = 256u32
@@ -909,8 +914,8 @@ priv fn full_frame_bgra(bytes: [u8]) -> Frame fails { ImageCacheError } {
     }
 }
 
-/// Decodes a file into every frame the cache paints.
-pub fn decode_path(path: str) -> RenderImage needs { std.sys.Fs } fails { ImageCacheError } {
+/// Decodes a file into every frame the cache paints, capping still images to `max_edge`.
+pub fn decode_path_capped(path: str, max_edge: u32) -> RenderImage needs { std.sys.Fs } fails { ImageCacheError } {
     let bytes = read_path(path)?
     let format = match guess_format(bytes.view_of()) {
         .Some(value) => value,
@@ -921,7 +926,7 @@ pub fn decode_path(path: str) -> RenderImage needs { std.sys.Fs } fails { ImageC
         .Webp => decode_webp(bytes.view_of())?,
         _ => {
             let list: Vec<Frame> = Vec.new<Frame>()
-            list.push(still_frame(bytes.view_of(), PHOTO_EDGE)?)
+            list.push(still_frame(bytes.view_of(), max_edge)?)
             list
         },
     }
@@ -929,6 +934,11 @@ pub fn decode_path(path: str) -> RenderImage needs { std.sys.Fs } fails { ImageC
         fail other("the image could not be decoded: no frames")
     }
     RenderImage.new(move frames)
+}
+
+/// Decodes a file into every frame the cache paints.
+pub fn decode_path(path: str) -> RenderImage needs { std.sys.Fs } fails { ImageCacheError } {
+    decode_path_capped(path, PHOTO_EDGE)?
 }
 
 /// GPUI paints BGRA; the decoders give RGBA.

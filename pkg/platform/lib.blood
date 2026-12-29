@@ -59,6 +59,7 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     fn wf_win_notify_balloon(title: [u8], body: [u8]) -> i32 = "wf_win_notify_balloon";
     fn wf_win_local_utc_offset_min(epoch_ms: i64) -> i32 = "wf_win_local_utc_offset_min";
     fn wf_win_window_flash() -> i32 = "wf_win_window_flash";
+    fn wf_win_middle_mouse_state(mut out: [u8]) -> i32 = "wf_win_middle_mouse_state";
 
     // WinHTTP GET.
     fn wf_win_http_get(url: [u8], mut out: [u8]) -> i32 = "wf_win_http_get";
@@ -80,6 +81,21 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
 
 pub fn current_pid() -> u32 needs { WinPlatform } {
     WinPlatform.wf_win_current_pid()
+}
+
+/// Polls Windows foreground middle/other mouse buttons and client cursor (pt).
+/// Returns `(flags, x_pt, y_pt)` where bit 0=focused, bit 1=middle down, bit 2=left/right down.
+pub fn middle_mouse_state() -> (i32, f32, f32) needs { WinPlatform } {
+    let buf = std.bytes.Bytes.zeroed(8)
+    let sl = buf.slice_mut(0, 8)
+    let flags = WinPlatform.wf_win_middle_mouse_state(mut sl)
+    if flags == 0 {
+        return (0i32, 0.0, 0.0)
+    }
+    let view = buf.view_of()
+    let x = std.bytes.load_u32_le(view, 0u64).to_i32().to_f32()
+    let y = std.bytes.load_u32_le(view, 4u64).to_i32().to_f32()
+    (flags, x, y)
 }
 
 /// Decodes the first `n` bytes of a UTF-8 output buffer.

@@ -1735,6 +1735,11 @@ pub fn RpcClient.handle_incoming(mut client: RpcClient, message: wf.protocol.Bri
     }
 }
 
+/// How many requests of every class are currently in flight.
+pub fn RpcClient.pending_count(client: RpcClient) -> u64 {
+    client.pending.len()
+}
+
 /// The requests that outlived their deadline, oldest id first.
 pub fn RpcClient.expire(mut client: RpcClient) -> std.Vec<(u64, PendingRequest)> needs { std.sys.Clock } {
     let expired = client.tracker.expire(RpcClient.elapsed_ms(client))

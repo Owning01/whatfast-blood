@@ -1229,10 +1229,45 @@ pub fn draw_screen_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
     })
 }
 
-/// Dibuja la vista de estados en la columna de chats (render_states,
-/// sidebar.rs:490-557): cabecera States + boton de estado nuevo y la lista o
-/// galeria de grupos, sin barra de volver.
+/// Dibuja la vista full-width de estados: cabecera compacta con los botones
+/// "Estado de texto" y "Foto o video", sin el panel lateral vacio, y una fila
+/// horizontal por persona que baja a la siguiente linea si excede el ancho.
 pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: ScreenContext) {
+    let pal = ctx.pal
+    let scale = ctx.met.scale
+    let catalog = ctx.catalog.clone()
+    let avail_w = std.f32.max(v.width() - 48.0 * scale, wf.app.statuses.GALLERY_CARD_WIDTH * scale)
+    let statuses = state.statuses.clone()
+    let avatars = ctx.avatars.clone()
+    let images = ctx.images.clone()
+    let tz = ctx.tz_offset_min
+    let now = ctx.now_ms
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
+    v.col("inline-statuses", ui.Box { w: .Fill, h: .Fill, style: root_st }, { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, ScreenMsg.Back)
+        v.scope(
+            "statuses-full-scope",
+            { move m => ScreenMsg.Status { msg: move m } },
+            { mut child =>
+                wf.app.statuses.draw_full_rows(
+                    mut child,
+                    statuses,
+                    avatars,
+                    images,
+                    pal,
+                    scale,
+                    tz,
+                    catalog,
+                    now,
+                    avail_w,
+                )
+            },
+        )
+    })
+}
+
+/// Legacy inline statuses column kept for compatibility (unused by default).
+pub fn draw_inline_statuses_column(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: ScreenContext) {
     let pal = ctx.pal
     let scale = ctx.met.scale
     let catalog = ctx.catalog.clone()
@@ -1319,6 +1354,7 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             w: .Fill
             h: .Fill
         }, { mut v =>
+            let s_bits = v.scope_id().child("inline-statuses-list").bits
             v.scroll("inline-statuses-list", ui.Box {
                 w: .Fill
                 h: .Fill
@@ -1358,7 +1394,6 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
                     let first: u64 = 0u64
                     let end: u64 = n_vis
                     if n_vis > 25u64 {
-                        let s_bits = v.scope_id().child("inline-statuses-list").bits
                         match wf.app.scrollbar.find_sample(ctx.scrolls, s_bits) {
                             .Some(s) => {
                                 let overscan = 500.0 * scale
