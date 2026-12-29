@@ -6579,20 +6579,36 @@ pub fn ensure_layout_cache(
     let offsets: Vec<f32> = []
     let y: f32 = 0.0
     for i in 0..rows.len() {
-        let h = if i < display_sizes.len() {
+        let base_h = if i < display_sizes.len() {
             std.f32.max(display_sizes[i].height, 24.0 * scale)
         } else {
             48.0 * scale
         }
+        // Cada fila incluye su padding inferior de 3 * scale en su rect.h real.
+        let h = base_h + gap
         offsets.push(y)
         heights.push(h)
-        y = y + h + (if i + 1u64 < rows.len() { gap } else { 0.0 })
+        y = y + h
     }
     state.cached_measure_key = key
     state.cached_display_rows = rows
     state.cached_row_heights = heights
     state.cached_row_offsets = offsets
     state.cached_total_height = y + 32.0 * scale
+}
+
+/// Recalcula `cached_row_offsets` y `cached_total_height` a partir de `cached_row_heights`.
+pub fn rebuild_row_offsets(mut state: ConversationState, scale_in: f32) {
+    let scale = if scale_in > 0.0 && std.f32.is_finite(scale_in) { scale_in } else { 1.0 }
+    let n = state.cached_row_heights.len()
+    let offsets: Vec<f32> = []
+    let y: f32 = 0.0
+    for i in 0..n {
+        offsets.push(y)
+        y = y + std.f32.max(state.cached_row_heights[i], 0.0)
+    }
+    state.cached_row_offsets = offsets
+    state.cached_total_height = if n > 0u64 { y + 32.0 * scale } else { 0.0 }
 }
 
 pub const MESSAGES_OVERSCAN_ROWS: u64 = 8u64
@@ -6659,7 +6675,10 @@ pub fn messages_list_window(
     }
     let anchor = if a < n { a } else { n - 1u64 }
     let within = std.f32.max(top_off - offsets[anchor], 0.0)
-    let first = if anchor > MESSAGES_OVERSCAN_ROWS { anchor - MESSAGES_OVERSCAN_ROWS } else { 0u64 }
+    // `first = anchor`: evita el bug de `slab/layout.blood` donde `above`
+    // suma `laid.nat[j].h` (que difiere de `rect.h` en filas con wrap/cards)
+    // y empuja el fondo de la lista debajo del compositor.
+    let first = anchor
     let hi = top_off + view_h
     let j = anchor
     while j < n && offsets[j] <= hi {
@@ -7741,14 +7760,15 @@ pub fn draw_with_messages(
         let gap = 3.0 * scale
         let y: f32 = 0.0
         for i in 0..rows.len() {
-            let h = if i < display_sizes.len() {
+            let base_h = if i < display_sizes.len() {
                 std.f32.max(display_sizes[i].height, 24.0 * scale)
             } else {
                 48.0 * scale
             }
+            let h = base_h + gap
             row_offsets.push(y)
             row_heights.push(h)
-            y = y + h + (if i + 1u64 < rows.len() { gap } else { 0.0 })
+            y = y + h
         }
         total_height = y + 32.0 * scale
     }

@@ -3632,7 +3632,8 @@ pub fn statuses_list_window(
     }
     let anchor = if a < n { a } else { n - 1u64 }
     let within = std.f32.max(top_off - offsets[anchor], 0.0)
-    let first = if anchor > STATUS_OVERSCAN_ROWS { anchor - STATUS_OVERSCAN_ROWS } else { 0u64 }
+    // `first = anchor`: evita desfasajes entre `laid.nat[j].h` y `rect.h` en `v.list`.
+    let first = anchor
     let hi = top_off + view_h
     let j = anchor
     while j < n && offsets[j] <= hi {

@@ -3503,3 +3503,125 @@ test "shell: zap OpenMessageMenu opens the message menu at the pointer" {
         app.close()
     }
 }
+
+priv struct ConvBottomSnap {
+    state: wf.app.conversation.ConversationState
+    store: wf.model.Store
+    chat: wf.protocol.Chat
+    messages: Vec<wf.protocol.Message>
+    pal: wf.app.theme.Palette
+    catalog: wf.i18n.Catalog
+}
+
+priv fn conv_bottom_draw(snap: ConvBottomSnap, mut v: ui.View<wf.app.conversation.ConversationMsg>) needs { std.sys.Fs } {
+    wf.app.conversation.draw_with_messages(
+        mut v,
+        snap.state,
+        snap.store,
+        snap.chat,
+        snap.messages,
+        snap.pal,
+        1.0,
+        900.0,
+        800.0,
+        snap.catalog,
+    )
+}
+
+test "shell: messages list scrolls flush to the bottom of the last message" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let chat = app.store.selected_chat() ?? wf.protocol.Chat {}
+        let messages = app.store.messages_for(chat.id)
+        let pal = wf.app.shell.active_palette(app)
+        wf.app.conversation.ensure_layout_cache(
+            mut app.conversation,
+            chat,
+            messages,
+            1.0,
+            900.0,
+            app.catalog,
+        )
+        let scene = ui.Scene.open<wf.app.conversation.ConversationMsg>(4096u64, 900.0, 800.0)
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let list_id = ui.Id.root()
+            .child("conversation")
+            .child("messages-area")
+            .child("message-stage")
+            .child("messages-list")
+        for _ in 0..4u64 {
+            let snap = ConvBottomSnap {
+                state: app.conversation.clone()
+                store: app.store.clone()
+                chat: chat.clone()
+                messages: messages.clone()
+                pal: pal
+                catalog: app.catalog.clone()
+            }
+            let _ = scene.step_with(snap, mut sh, ui.OutlineText {}, conv_bottom_draw)
+            match scene.rect_of(list_id) {
+                .Some(lr) => {
+                    app.conversation.messages_view_h = lr.h
+                    let n = app.conversation.cached_display_rows.len()
+                    let mwin = wf.app.conversation.messages_list_window(
+                        app.conversation.cached_row_offsets,
+                        app.conversation.cached_row_heights,
+                        app.conversation.cached_total_height,
+                        lr.h,
+                        app.conversation.scroll_from_bottom,
+                    )
+                    let hc = false
+                    for di in mwin.1..std.num.min<u64>(mwin.2, n) {
+                        let key = match app.conversation.cached_display_rows[di] {
+                            .Single { .. } => "msg-row-${di}",
+                            .PhotoAlbum { .. } => "album-wrap-${di}",
+                            .ZapStack { .. } => "zap-pile-${di}",
+                        }
+                        match scene.rect_of(list_id.child(key)) {
+                            .Some(rr) => {
+                                if std.f32.abs(rr.h - app.conversation.cached_row_heights[di]) > 0.5 {
+                                    app.conversation.cached_row_heights[di] = rr.h
+                                    hc = true
+                                }
+                            },
+                            .None => (),
+                        }
+                    }
+                    if hc {
+                        wf.app.conversation.rebuild_row_offsets(mut app.conversation, 1.0)
+                        scene.invalidate()
+                    }
+                },
+                .None => (),
+            }
+        }
+        let list_rect = match scene.rect_of(list_id) {
+            .Some(r) => r,
+            .None => {
+                assert "list_rect missing" == ""
+                ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            },
+        }
+        let n = app.conversation.cached_display_rows.len()
+        assert n > 0u64
+        let last_di = n - 1u64
+        let last_key = match app.conversation.cached_display_rows[last_di] {
+            .Single { .. } => "msg-row-${last_di}",
+            .PhotoAlbum { .. } => "album-wrap-${last_di}",
+            .ZapStack { .. } => "zap-pile-${last_di}",
+        }
+        let last_rect = match scene.rect_of(list_id.child(last_key)) {
+            .Some(r) => r,
+            .None => {
+                assert "last_rect missing: ${last_key} n=${n}" == ""
+                ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            },
+        }
+        let list_bottom = list_rect.y + list_rect.h
+        let last_bottom = last_rect.y + last_rect.h
+        assert last_bottom <= list_bottom - 14.0
+        assert last_bottom >= list_bottom - 20.0
+        app.close()
+    }
+}

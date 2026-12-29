@@ -1,43 +1,36 @@
+<div align="center">
+
+<br/>
+
+<img src="assets/whatfast-logo.svg" width="132" alt="Whatfast" />
+
 # Whatfast
 
-Cliente de escritorio de WhatsApp nativo para Windows, escrito en **Blood**. Dibuja directo por GPU (**D3D12 + DirectWrite**), sin Chromium, sin WebView y sin DOM.
+**WhatsApp nativo para Windows, sin Chromium ni WebView.**
 
-## Qué trae
+<sub>Hecho en <a href="https://bloodlang.dev">Blood</a> · D3D12 + DirectWrite · SQLite local</sub>
 
-- Historial y búsqueda **100% locales** (SQLite en tu disco).
-- Chats en **pestañas**, paleta de comandos y atajos globales.
-- **Álbumes en cuadrícula** (3+ fotos con descarga individual o completa), **Zaps** de 24 h, encuestas, stickers, estados, canales y llamadas.
-- **Respuestas automáticas**, mensajes programados e integración **MCP** para agentes de IA.
-- Tema **oscuro y claro**, en español, inglés y chino (`es`, `en`, `zh`).
+<br/>
 
-## Whatfast vs. WhatsApp normal
+<a href="https://github.com/Owning01/whatfast-blood/releases/latest/download/whatfast-blood.exe">
+  <img src="assets/download-btn.svg" width="360" alt="Descargar Whatfast.exe" />
+</a>
 
-| | WhatsApp normal | Whatfast |
-|---|---|---|
-| Motor | WebView2 / Chromium | Nativo GPU (D3D12 + DirectWrite) |
-| Peso interfaz | Cientos de MB | **~10,5 MB** (release) |
-| Historial | Dependiente de sesión web | SQLite local |
-| Pestañas | No | Sí |
-| Respuestas automáticas | Solo Business | Integradas |
-| Agentes de IA (MCP) | No | Sí |
-| Modo demo sin cuenta | No | Sí (`--fake-backend`) |
+<br/><br/>
 
-## Compilar e instalar
+</div>
 
-Requisitos: Blood `0.0.23`, LLVM (`clang`) y Windows SDK.
+---
 
-```bat
-scripts\build-win.cmd --release all
-```
+- **Chats rápidos y locales** — historial y búsqueda 100 % en disco (SQLite), pestañas, paleta de comandos y scroll fluido con botón de ruedita.
+- **Estados a pantalla completa** — una fila por persona con salto automático hacia abajo, compositor de texto y subida de fotos o videos.
+- **Multimedia completa** — álbumes en cuadrícula (3+ fotos con descarga individual o grupal), **Zaps** de 24 h, stickers, GIFs, encuestas y llamadas.
+- **Respuestas automáticas** — mensajes y reglas programadas listas para usar, sin depender de WhatsApp Business.
+- **Agentes de IA (MCP)** — integración nativa para consultar y responder chats desde herramientas externas.
+- **Personalizable** — tema oscuro y claro, fondos propios y soporte en español, inglés y chino (`es`, `en`, `zh`).
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\instalar-blood.ps1
-```
+<br/>
 
-Probar sin cuenta:
-
-```bat
-build\whatfast-blood.exe --fake-backend
-```
-
-> Cliente **no oficial** de WhatsApp (beta), sin afiliación con Meta.
+<div align="center">
+<sub>Datos y ajustes en <code>%LOCALAPPDATA%\Whatfast</code> · Cliente no oficial sin afiliación con Meta</sub>
+</div>

@@ -75,6 +75,7 @@ priv fn render_step(
             .Some(h) => app.sidebar.chat_list_view_h = h,
             .None => ()
         }
+        let _ = wf.app.shell.reconcile_messages_heights(mut app, w)
         app.scroll_samples = wf.app.scrollbar.sample_scene(w)
         wf.app.shell.draw(mut app, mut w.draft)
         ui.swap_draw_target(mut w)
@@ -122,11 +123,14 @@ priv fn render_headless_png(mut app: wf.app.shell.App, out_path: str, w: f32, h:
     // Run two frames so layout and initial measurements settle cleanly.
     let kind = render_step(mut app, mut scene, mut sh)
     let _ = sh.present_offscreen(mut scene, kind, false)
-    let kind2 = render_step(mut app, mut scene, mut sh)
-    if !(kind2 is ui.engine.FrameKind.Idle) {
-        let _ = sh.present_offscreen(mut scene, kind2, false)
-    } else {
-        let _ = sh.present_offscreen(mut scene, kind, false)
+    for _ in 0..3u64 {
+        let changed = wf.app.shell.reconcile_messages_heights(mut app, scene)
+        if !changed {
+            break
+        }
+        scene.invalidate()
+        let next_kind = render_step(mut app, mut scene, mut sh)
+        let _ = sh.present_offscreen(mut scene, next_kind, false)
     }
     let sz = sh.pixel_size()
     if sz.is_empty() {

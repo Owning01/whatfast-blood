@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 72" width="360" height="72" role="img" aria-label="Descargar Whatfast.exe">
+  <defs>
+    <linearGradient id="btnBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#25d366"/>
+      <stop offset="100%" stop-color="#0f7c3c"/>
+    </linearGradient>
+    <linearGradient id="btnGloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="356" height="68" rx="18" fill="url(#btnBg)" stroke="#7ff5ab" stroke-opacity="0.45" stroke-width="1.5"/>
+  <rect x="4" y="4" width="352" height="32" rx="16" fill="url(#btnGloss)"/>
+  <!-- Icono descarga -->
+  <g transform="translate(30, 20)" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="16" y1="2" x2="16" y2="21"/>
+    <polyline points="8,14 16,22 24,14"/>
+    <path d="M4 25 V29 H28 V25"/>
+  </g>
+  <text x="196" y="34" text-anchor="middle" fill="#ffffff" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="21" font-weight="700" letter-spacing="0.2">Descargar Whatfast.exe</text>
+  <text x="196" y="53" text-anchor="middle" fill="#e2ffe9" font-family="Segoe UI, system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="500">Windows x64  ·  v0.2.32  ·  14.0 MB</text>
+</svg>

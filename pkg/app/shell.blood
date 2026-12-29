@@ -17758,8 +17758,33 @@ pub fn draw(mut app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.W
             let vw_hint = v.width()
             let scale_hint = active_scale(app)
             let rail_w = wf.app.navrail.column_width(scale_hint)
-            let sb_w = wf.app.sidebar.sidebar_width_for(app.sidebar, vw_hint)
-            let conv_w = std.f32.max(vw_hint - rail_w - sb_w, 240.0)
+            let compact_hint = !app.screens.settings.settings.split_view && vw_hint < COMPACT_VIEWPORT_WIDTH * scale_hint
+            let sb_shown = wf.app.sidebar.sidebar_shows(
+                app.sidebar.sidebar_hidden,
+                compact_hint,
+                true,
+            )
+            let left_w = if sb_shown {
+                wf.app.sidebar.sidebar_width_for(app.sidebar, vw_hint)
+                    * wf.app.navrail.normalized_scale(scale_hint)
+            } else {
+                0.0
+            }
+            let chat_is_group = match chat.kind {
+                .Group => true,
+                _ => false,
+            }
+            let info_open = app.chat_info.is_open()
+            let info_dock = info_open && wf.app.screens.chat_info_is_docked(vw_hint)
+            let mem_open = !info_open && app.members.is_open() && chat_is_group
+            let dock_w = if info_dock {
+                wf.app.chat_info.PANEL_WIDTH * scale_hint
+            } else if mem_open {
+                wf.app.members.PANEL_WIDTH * scale_hint
+            } else {
+                0.0
+            }
+            let conv_w = std.f32.max(vw_hint - rail_w - left_w - dock_w, 240.0)
             wf.app.conversation.ensure_layout_cache(
                 mut app.conversation,
                 chat,
@@ -18867,6 +18892,72 @@ pub fn messages_list_view_h(scene: ui.Scene<Msg>) -> Option<f32> {
     }
 }
 
+/// Realimenta las alturas reales presentadas por DirectWrite/D3D12 de cada fila
+/// visible de `messages-list` hacia `conversation.cached_row_heights`.
+/// Garantiza que `scroll_from_bottom == 0.0` llegue exactamente al fondo del
+/// ultimo mensaje sin recorte, sin importar fotos, videos, citas ni cards.
+pub fn reconcile_messages_heights(mut app: App, scene: ui.Scene<Msg>) -> bool {
+    let n = app.conversation.cached_display_rows.len()
+    if n == 0u64 || app.conversation.cached_row_heights.len() != n {
+        return false
+    }
+    let list_id = ui.Id.root()
+        .child("root")
+        .child("root-body")
+        .child("conversation-column")
+        .child("conversation-stack")
+        .child("conversation-scope")
+        .child("conversation")
+        .child("messages-area")
+        .child("message-stage")
+        .child("messages-list")
+    let view_h = match ui.Scene.rect_of(scene, list_id) {
+        .Some(rect) => if rect.h > 0.0 { rect.h } else { return false },
+        .None => return false,
+    }
+    let changed = false
+    if view_h != app.conversation.messages_view_h {
+        app.conversation.messages_view_h = view_h
+        changed = true
+    }
+    let mwin = wf.app.conversation.messages_list_window(
+        app.conversation.cached_row_offsets,
+        app.conversation.cached_row_heights,
+        app.conversation.cached_total_height,
+        view_h,
+        app.conversation.scroll_from_bottom,
+    )
+    let first = mwin.1
+    let end = std.num.min<u64>(mwin.2, n)
+    let heights_changed = false
+    for di in first..end {
+        let row = app.conversation.cached_display_rows[di]
+        let key = match row {
+            .Single { .. } => "msg-row-${di}",
+            .PhotoAlbum { .. } => "album-wrap-${di}",
+            .ZapStack { .. } => "zap-pile-${di}",
+        }
+        let row_id = list_id.child(key)
+        match ui.Scene.rect_of(scene, row_id) {
+            .Some(rect) => {
+                if rect.h > 0.0 {
+                    let prev_h = app.conversation.cached_row_heights[di]
+                    if std.f32.abs(rect.h - prev_h) > 0.5 {
+                        app.conversation.cached_row_heights[di] = rect.h
+                        heights_changed = true
+                    }
+                }
+            },
+            .None => (),
+        }
+    }
+    if heights_changed {
+        wf.app.conversation.rebuild_row_offsets(mut app.conversation, active_scale(app))
+        changed = true
+    }
+    changed
+}
+
 /// Alto visible de la lista full-width de estados (`statuses-vlist`).
 pub fn statuses_list_view_h(scene: ui.Scene<Msg>) -> Option<f32> {
     let id = ui.Id.root()
@@ -19165,12 +19256,8 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                                 .None => ()
                             }
                         }
-                        match messages_list_view_h(lw.session.scene) {
-                            .Some(h) => if h != app.conversation.messages_view_h {
-                                app.conversation.messages_view_h = h
-                                remeasure = true
-                            },
-                            .None => ()
+                        if wf.app.shell.reconcile_messages_heights(mut app, lw.session.scene) {
+                            remeasure = true
                         }
                         match statuses_list_view_h(lw.session.scene) {
                             .Some(h) => if h != app.screens.statuses.list_view_h {
