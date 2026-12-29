@@ -1394,7 +1394,8 @@ pub fn from_bubble_click(
             }
         }
         // El reproductor de video lo maneja el shell con app.video.
-        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoSeekEnd | .VideoVolume { .. } => OverlayAction.None,
+        .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoSeekEnd | .VideoVolume { .. }
+        | .VoicePlay | .VoiceSpeed | .VoiceSeekFraction { .. } | .VoiceTranscribe | .VoiceSave => OverlayAction.None,
     }
 }
 

@@ -79,6 +79,7 @@ priv fn hit_msg_of(hit: wf.app.message_view.BubbleHit) -> HitMsg {
         .VideoSeek { fraction } => .VideoSeek { fraction: fraction },
         .VideoSeekEnd => .VideoSeekEnd,
         .VideoVolume { volume } => .VideoVolume { volume: volume },
+        .VoicePlay | .VoiceSpeed | .VoiceSeekFraction { .. } | .VoiceTranscribe | .VoiceSave => .Click,
     }
 }
 

@@ -137,6 +137,13 @@ pub struct BubbleCtx {
     pub bot_pictures: Map<str, ui.ImageId> = Map.new()
     /// Urls de fotos de bot que ya no se pueden pedir (enlace vencido).
     pub bot_picture_failures: Set<str> = Set.new()
+    /// Nota de voz o audio descargado: se pinta el reproductor dentro de la burbuja.
+    pub voice_playable: bool = false
+    pub voice_active: bool = false
+    pub voice_state: wf.app.audio.VoiceState = wf.app.audio.VoiceState.default()
+    pub voice_now_ms: u64 = 0u64
+    pub voice_wave: Vec<f32> = []
+    pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
 }
 
 /// La escala saneada del contexto: una escala no positiva vale 1.
@@ -1375,6 +1382,12 @@ pub enum BubbleHit {
     VideoSeekEnd
     /// Arrastre en la barra de volumen del video (0..1).
     VideoVolume { volume: f32 }
+    /// Controles de nota de voz integrados dentro de la burbuja.
+    VoicePlay
+    VoiceSpeed
+    VoiceSeekFraction { fraction: f32 }
+    VoiceTranscribe
+    VoiceSave
 }
 
 /// Traduce un evento de entrada de la burbuja al mensaje del dueno.
@@ -1538,6 +1551,8 @@ priv fn bubble_surface<Msg>(
             .Some(.Attachment(attachment)) => {
                 if wf.app.attachments.is_video(attachment) {
                     video_block(mut v, "${key}-video", attachment, ctx, on_hit)
+                } else if ctx.voice_playable {
+                    voice_block(mut v, "${key}-voice", attachment, ctx, fg, meta_fg, on_hit)
                 } else {
                     attachment_block(mut v, "${key}-att", attachment, ctx, fg, meta_fg)
                 }
@@ -1961,6 +1976,41 @@ priv fn video_block<Msg>(
             .Volume { volume } => on_hit(BubbleHit.VideoVolume { volume: volume }),
         } },
         on_hit(BubbleHit.VideoMute),
+    )
+}
+
+/// Nota de voz o audio descargado: reproductor con onda, velocidad,
+/// transcripcion y descarga dentro de la propia burbuja (sin duplicar la
+/// tarjeta de adjunto generica).
+priv fn voice_block<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    attachment: wf.protocol.AttachmentContent,
+    ctx: BubbleCtx,
+    fg: ui.Color,
+    meta_fg: ui.Color,
+    on_hit: |BubbleHit| -> Option<Msg>,
+) {
+    let scale = effective_scale(ctx)
+    wf.app.audio.render_voice_controls_fraction_opt(
+        mut v,
+        key,
+        ctx.pal,
+        fg,
+        meta_fg,
+        scale,
+        ctx.catalog,
+        ctx.voice_state,
+        ctx.voice_active,
+        ctx.voice_now_ms,
+        attachment.duration_seconds.to_f32(),
+        ctx.voice_wave.view_of(),
+        ctx.voice_transcript,
+        on_hit(BubbleHit.VoicePlay),
+        on_hit(BubbleHit.VoiceSpeed),
+        { fraction => on_hit(BubbleHit.VoiceSeekFraction { fraction: fraction }) },
+        on_hit(BubbleHit.VoiceTranscribe),
+        on_hit(BubbleHit.VoiceSave),
     )
 }
 

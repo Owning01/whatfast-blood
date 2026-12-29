@@ -444,6 +444,8 @@ pub struct App {
     pub native_shell: bool = false
     /// Foco aproximado de la ventana interactiva (lo actualiza run_app).
     pub window_active: bool = true
+    /// Chats cuya marca de leido quedo pendiente por reconexion o error transitorio.
+    pub pending_mark_read: Set<str> = Set.new()
     /// La sincronizacion inicial termino (el backend lo avisa con
     /// SyncStatusChanged.Complete; el backend de demostracion arranca listo).
     pub sync_complete: bool = false
@@ -3639,11 +3641,33 @@ priv fn App.apply_real_event(mut app: App, event: wf.protocol.BackendEvent) need
                 .None => (),
             }
         },
+        .Some(.ChatUpserted(upserted)) => {
+            match upserted.chat {
+                .Some(chat) => {
+                    let in_open_chat = app.nav == .Chats
+                        && app.store.selected_chat_id == .Some(chat.id.clone())
+                    if (in_open_chat || app.pending_mark_read.contains_str(chat.id))
+                        && chat.unread_count > 0u32
+                    {
+                        let prev = app.store.mark_chat_read(chat.id.clone())
+                        app.real_mark_read(chat.id, "", if prev > 0u32 { prev } else { chat.unread_count })
+                    }
+                },
+                .None => (),
+            }
+        },
         .Some(.MessageUpserted(upserted)) => {
             match upserted.message.clone() {
                 .Some(message) => {
                     app.note_message_media_arrived(message.clone())
                     app.note_message_preview(message.clone())
+                    let in_open_chat = !message.from_me
+                        && app.nav == .Chats
+                        && app.store.selected_chat_id == .Some(message.chat_id.clone())
+                    if in_open_chat {
+                        let prev = app.store.mark_chat_read(message.chat_id.clone())
+                        app.real_mark_read(message.chat_id.clone(), "", if prev > 0u32 { prev } else { 1u32 })
+                    }
                     match incoming.clone() {
                         .Some((saved, is_new)) => {
                             let _ = saved
@@ -3773,6 +3797,7 @@ priv fn App.handle_connection_changed(
                     },
                 }
             }
+            app.flush_pending_mark_read()
             app.mark_selected_read_real()
         },
         _ => (),
@@ -4099,6 +4124,7 @@ priv fn App.apply_real_response(
                         app.store.set_messages(chat_id.clone(), page.messages)
                         if app.store.selected_chat_id == .Some(chat_id.clone()) {
                             app.loaded_chat = chat_id.clone()
+                            app.mark_selected_read_real()
                         }
                     }
                     app.conversation.has_older_messages = page.has_more
@@ -4142,13 +4168,18 @@ priv fn App.apply_real_response(
         },
         .MarkRead { chat_id, previous_unread } => {
             match response.result.clone() {
-                .Some(.Error(_)) => {
-                    if previous_unread > 0u32 {
+                .Some(.Error(error)) => {
+                    let retryable = error.retryable || error.code == "not_connected"
+                    if retryable {
+                        let _ = app.pending_mark_read.insert(chat_id.clone())
+                    } else if previous_unread > 0u32 && app.store.selected_chat_id != .Some(chat_id.clone()) {
                         app.store.restore_unread(chat_id, previous_unread)
                         app.sync_derived()
                     }
                 },
-                _ => (),
+                _ => {
+                    let _ = app.pending_mark_read.remove(chat_id)
+                },
             }
         },
         .Search { query, generation } => {
@@ -5186,17 +5217,38 @@ priv fn App.real_mark_read(
     through_message_id: str,
     previous_unread: u32,
 ) needs { std.sys.Fs, std.sys.Clock } {
-    if previous_unread == 0u32 && through_message_id.is_empty() {
+    if previous_unread == 0u32 && through_message_id.is_empty() && !app.pending_mark_read.contains_str(chat_id) {
         return
     }
+    if !app.connected {
+        let _ = app.pending_mark_read.insert(chat_id.clone())
+        return
+    }
+    let _ = app.pending_mark_read.remove(chat_id)
     match move app.backend {
         .Real(client) => {
-            let _ = client.request_mark_read(chat_id, through_message_id, previous_unread)
+            let sent = client.request_mark_read(chat_id.clone(), through_message_id, previous_unread)
+            if sent is .Err(_) {
+                let _ = app.pending_mark_read.insert(chat_id.clone())
+            }
             app.backend = .Real(client)
         },
         .Fake(fake) => {
             app.backend = .Fake(fake)
         },
+    }
+}
+
+priv fn App.flush_pending_mark_read(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    if !app.connected || app.pending_mark_read.is_empty() {
+        return
+    }
+    let ids = app.pending_mark_read.items()
+    app.pending_mark_read.clear()
+    for i in 0..ids.len() {
+        let cid = ids[i].clone()
+        let prev = app.store.mark_chat_read(cid.clone())
+        app.real_mark_read(cid, "", if prev > 0u32 { prev } else { 1u32 })
     }
 }
 
@@ -12534,6 +12586,71 @@ priv fn App.handle_bubble_click(
             video_volume = true
             video_volume_level = volume
             wf.app.message_view.BubbleHit.VideoVolume { volume: volume }
+        },
+        .VoicePlay => {
+            let conv = app.conversation.clone()
+            let conv_action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.VoicePlay { message_id: message_id.clone() },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(conv_action)
+            app.sync_derived()
+            return
+        },
+        .VoiceSpeed => {
+            let conv = app.conversation.clone()
+            let conv_action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.VoiceSpeed { message_id: message_id.clone() },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(conv_action)
+            app.sync_derived()
+            return
+        },
+        .VoiceSeekFraction { fraction } => {
+            let conv = app.conversation.clone()
+            let conv_action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.VoiceSeekFraction { message_id: message_id.clone(), fraction: fraction },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(conv_action)
+            app.sync_derived()
+            return
+        },
+        .VoiceTranscribe => {
+            let conv = app.conversation.clone()
+            let conv_action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.VoiceTranscribe { message_id: message_id.clone() },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(conv_action)
+            app.sync_derived()
+            return
+        },
+        .VoiceSave => {
+            let conv = app.conversation.clone()
+            let conv_action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.VoiceSave { message_id: message_id.clone() },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(conv_action)
+            app.sync_derived()
+            return
         },
         .Reaction { emoji, from_me } => wf.app.message_view.BubbleHit.Reaction {
             emoji: emoji

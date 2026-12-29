@@ -3514,6 +3514,49 @@ pub fn update(
                 .VideoPlay | .VideoSave | .VideoExpand | .VideoMute | .VideoSeek { .. } | .VideoSeekEnd | .VideoVolume { .. } => {
                     ConversationAction.None
                 }
+                .VoicePlay => match voice_action_target(store, message_id.clone()) {
+                    Option.Some((chat_id, path, duration)) => ConversationAction.VoicePlay {
+                        chat_id: chat_id
+                        message_id: message_id
+                        path: path
+                        duration: duration
+                    },
+                    Option.None => ConversationAction.None,
+                }
+                .VoiceSpeed => match voice_action_target(store, message_id.clone()) {
+                    Option.Some((chat_id, _path, _duration)) => ConversationAction.VoiceSpeed {
+                        chat_id: chat_id
+                        message_id: message_id
+                        speed: wf.app.audio.next_speed(state.voice.speed)
+                    },
+                    Option.None => ConversationAction.None,
+                }
+                .VoiceSeekFraction { fraction } => match voice_action_target(store, message_id.clone()) {
+                    Option.Some((chat_id, path, duration)) => ConversationAction.VoiceSeekFraction {
+                        chat_id: chat_id
+                        message_id: message_id
+                        fraction: fraction
+                        path: path
+                        duration: duration
+                    },
+                    Option.None => ConversationAction.None,
+                }
+                .VoiceTranscribe => match voice_action_target(store, message_id.clone()) {
+                    Option.Some((chat_id, path, _duration)) => ConversationAction.VoiceTranscribe {
+                        chat_id: chat_id
+                        message_id: message_id
+                        path: path
+                    },
+                    Option.None => ConversationAction.None,
+                }
+                .VoiceSave => match voice_action_target(store, message_id.clone()) {
+                    Option.Some((chat_id, path, _duration)) => ConversationAction.VoiceSave {
+                        chat_id: chat_id
+                        message_id: message_id
+                        path: path
+                    },
+                    Option.None => ConversationAction.None,
+                }
                 .Click => {
                     let selected = store.selected_chat_id.clone()
                     let selection = state.message_selection.clone()
@@ -5917,6 +5960,22 @@ pub fn message_bubble_ctx_with_cluster(
         )
         bot_pictures: state.bot_pictures.clone()
         bot_picture_failures: state.bot_picture_failures.clone()
+        voice_active: wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone()))
+        voice_state: if wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone())) {
+            state.voice.clone()
+        } else {
+            wf.app.audio.VoiceState.default()
+        }
+        voice_now_ms: if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
+        voice_wave: match wf.app.audio.VoiceState.wave_for(state.voice, (chat.id.clone(), message.id.clone())) {
+            Option.Some(values) => values,
+            Option.None => Vec<f32>.new(),
+        }
+        voice_transcript: if wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone())) {
+            state.voice_transcript.clone()
+        } else {
+            wf.app.audio.TranscriptionState.idle()
+        }
     }
 }
 
@@ -6193,6 +6252,12 @@ pub fn draw_single_message(
         catalog,
         starts_cluster,
     )
+    ctx.voice_playable = match message.content {
+        Option.Some(.Attachment(att)) =>
+            wf.app.attachments.is_playable_voice_note(store, att)
+            || wf.app.attachments.is_playable_audio_file(store, att),
+        _ => false,
+    }
     let is_target = match state.search_target_message_id {
         Option.Some(id) => id == message.id,
         Option.None => false
@@ -6283,17 +6348,6 @@ pub fn draw_single_message(
                                 ctx,
                             )
                         }
-                        draw_voice_controls_for_message(
-                            mut v,
-                            "sel-${index}",
-                            message,
-                            state,
-                            store,
-                            chat,
-                            pal,
-                            scale,
-                            catalog,
-                        )
                     })
                 })
             }
@@ -6319,17 +6373,6 @@ pub fn draw_single_message(
                         ctx,
                     )
                 }
-                draw_voice_controls_for_message(
-                    mut v,
-                    "msg-${index}",
-                    message,
-                    state,
-                    store,
-                    chat,
-                    pal,
-                    scale,
-                    catalog,
-                )
             }
         }
         })

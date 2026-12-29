@@ -1775,6 +1775,214 @@ pub fn render_voice_controls_fraction<Msg>(
     })
 }
 
+/// Variante de render_voice_controls_fraction con callbacks opcionales y
+/// colores explicitos para integrarse dentro de la burbuja de mensaje.
+pub fn render_voice_controls_fraction_opt<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    pal: wf.app.theme.Palette,
+    fg: ui.Color,
+    meta_fg: ui.Color,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    state: VoiceState,
+    active: bool,
+    now_ms: u64,
+    duration_fallback: f32,
+    wave: [f32],
+    transcript: TranscriptionState,
+    move on_play: Option<Msg>,
+    move on_speed: Option<Msg>,
+    on_wave_fraction: |f32| -> Option<Msg>,
+    move on_transcribe: Option<Msg>,
+    move on_save: Option<Msg>,
+) {
+    let position = if active { state.position_at(now_ms) } else { 0.0 }
+    let duration = if active && state.duration > 0.0 {
+        state.duration
+    } else {
+        duration_fallback
+    }
+    let progress = if duration > 0.0 { aclamp01(position / duration) } else { 0.0 }
+    let playing = active && !state.paused
+    let bars = wave_bars(wave)
+    let bar_count = bars.len()
+    let played = played_bar_count(progress, bar_count)
+    let played_color = fg
+    let rest_color = meta_fg.scale_alpha(0.75)
+    let chip_color = fg.with_alpha(0.10)
+    let hover_color = fg.with_alpha(0.16)
+    let row_st = v.style(ui.Style { border: .Some(ui.Color.clear()), border_w: 1.0 })
+    let chip_st = v.style(ui.Style {
+        bg: .Some(chip_color)
+        hover_bg: .Some(hover_color)
+        radius: 999.0
+    })
+    let chip_text = v.style(wf.app.theme.semi_style(12.0 * scale, played_color))
+    let wave_st = v.style(ui.Style { clip_children: true })
+    let played_st = v.style(ui.Style { bg: .Some(pal.accent), radius: 999.0 })
+    let rest_st = v.style(ui.Style { bg: .Some(rest_color), radius: 999.0 })
+    let clock_st = v.style(wf.app.theme.text_style(wf.app.attachments.DETAILS_SIZE * scale, meta_fg))
+    let save_st = v.style(ui.Style {
+        hover_bg: .Some(hover_color)
+        pressed_bg: .Some(hover_color)
+        radius: 6.0 * scale
+        pad: ui.Insets.all(4.0 * scale)
+    })
+    let link_st = v.style(ui.Style {
+        hover_bg: .Some(hover_color)
+        pressed_bg: .Some(hover_color)
+        radius: 6.0 * scale
+        pad: ui.Insets.xy(6.0 * scale, 2.0 * scale)
+    })
+    let link_text = v.style(wf.app.theme.semi_style(11.5 * scale, pal.accent))
+    let text_st = v.style(wf.app.theme.text_style(11.5 * scale, meta_fg))
+    let bad_st = v.style(wf.app.theme.text_style(11.5 * scale, pal.danger))
+    let clock = wf.app.attachments.format_clock(if active { position } else { duration })
+    let speed_text = wf.app.attachments.format_speed(state.speed)
+    let has_footer = on_transcribe.is_some() || match transcript {
+        .Idle => false,
+        _ => true,
+    }
+
+    v.col(key, ui.Box {
+        w: .Fixed { pt: wf.app.attachments.CARD_WIDTH * scale }
+        h: .Hug
+        gap: 4.0 * scale
+    }, { mut v =>
+        v.row("main", ui.Box {
+            w: .Fixed { pt: wf.app.attachments.CARD_WIDTH * scale }
+            h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+            align: .Center
+            gap: wf.app.attachments.CARD_GAP * scale
+            style: row_st
+        }, { mut v =>
+            v.row("speed", ui.Box {
+                w: .Fixed { pt: 46.0 * scale }
+                h: .Fixed { pt: 28.0 * scale }
+                align: .Center
+                justify: .Center
+                style: chip_st
+            }, { mut v =>
+                match on_speed {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                v.text("sp", speed_text.clone(), chip_text)
+            })
+            v.row("play", ui.Box {
+                w: .Fixed { pt: 28.0 * scale }
+                h: .Fixed { pt: 28.0 * scale }
+                align: .Center
+                justify: .Center
+                style: chip_st
+            }, { mut v =>
+                match on_play {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                let glyph: wf.app.icons.Icon = if playing { .Pause } else { .Play }
+                wf.app.uix.icon_view(mut v, "ic", 16.0 * scale, glyph, played_color, 1.8)
+            })
+            v.row("wave", ui.Box {
+                w: .Fill
+                h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+                align: .Center
+                gap: 0.0
+                style: wave_st
+            }, { mut v =>
+                v.on_drag({ ev =>
+                    let local_x = ev.x - ev.rect.x
+                    let fraction = voice_wave_fraction(local_x, ev.rect.w)
+                    match ev.kind {
+                        .Start => on_wave_fraction(fraction),
+                        .Move => on_wave_fraction(fraction),
+                        _ => Option<Msg>.None,
+                    }
+                })
+                let i = 0u64
+                while i < bar_count {
+                    let height = bars[i]
+                    let tall = (6.0 + 24.0 * height) * scale
+                    let bar_style = if i < played { played_st } else { rest_st }
+                    v.row("vb-${i}", ui.Box {
+                        w: .Fixed { pt: 5.0 * scale }
+                        h: .Fixed { pt: wf.app.attachments.ICON_SIZE * scale }
+                        align: .Center
+                        justify: .Center
+                    }, { mut v =>
+                        v.rect("bar", ui.Box {
+                            w: .Fixed { pt: 3.0 * scale }
+                            h: .Fixed { pt: tall }
+                            style: bar_style
+                        })
+                    })
+                    i += 1u64
+                }
+            })
+            v.text("clock", clock.clone(), clock_st)
+            v.row("save", ui.Box {
+                w: .Hug
+                h: .Hug
+                align: .Center
+                justify: .Center
+                style: save_st
+            }, { mut v =>
+                match on_save {
+                    .Some(msg) => v.on_click(move msg),
+                    .None => (),
+                }
+                wf.app.uix.icon_view(
+                    mut v,
+                    "ic",
+                    wf.app.attachments.DOWNLOAD_SIZE * scale,
+                    .Download,
+                    meta_fg,
+                    1.7,
+                )
+            })
+        })
+        if has_footer {
+            v.row("footer", ui.Box {
+                w: .Fill
+                h: .Hug
+                align: .Center
+                gap: 6.0 * scale
+            }, { mut v =>
+                match on_transcribe {
+                    .Some(msg) => {
+                        v.row("transcribe", ui.Box {
+                            w: .Hug
+                            h: .Hug
+                            align: .Center
+                            justify: .Center
+                            style: link_st
+                        }, { mut v =>
+                            v.on_click(move msg)
+                            v.text("t", catalog.t("Transcribe"), link_text)
+                        })
+                    }
+                    .None => (),
+                }
+                match transcript {
+                    .Idle => (),
+                    .Running { path: _p } => {
+                        v.text("tr", catalog.t("Transcribing…"), text_st)
+                    }
+                    .Ready { text } => {
+                        let shown = wf.app.uix.ellipsize_chars(text.clone(), 48u64)
+                        v.text("tr", shown.clone(), text_st)
+                    }
+                    .Failed { message } => {
+                        let shown = wf.app.uix.ellipsize_chars(message.clone(), 48u64)
+                        v.text("tr", shown.clone(), bad_st)
+                    }
+                }
+            })
+        }
+    })
+}
+
 
 // ---------------------------------------------------------------------------
 // Reproductor de audio sincronico/pull (VoicePlayer)
