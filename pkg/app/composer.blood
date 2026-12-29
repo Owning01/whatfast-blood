@@ -83,6 +83,11 @@ pub const MAX_TEXT_BYTES: u64 = 65_536u64
 pub const MAX_CAPTION_BYTES: u64 = 4_096u64
 pub const MAX_IMAGE_BYTES: u64 = 33_554_432u64
 
+/// Tamano maximo del borrador que se pasa al corrector en cada tecla.
+pub const SPELLCHECK_MAX_BYTES: u64 = 2_048u64
+/// Palabras distintas que muestra la pista del corrector.
+pub const SPELLCHECK_HINT_MAX_WORDS: u64 = 3u64
+
 /// Filas del campo del mensaje.
 pub const COMPOSER_MIN_ROWS: u64 = 1u64
 pub const COMPOSER_MAX_ROWS: u64 = 6u64
@@ -126,6 +131,7 @@ pub const TEXT_PASTED_IMAGE_UNSAVED: str = "The pasted image could not be saved"
 pub const TEXT_GROUP_MEMBERS_LOADING: str = "Loading group members…"
 pub const TEXT_SENDING_VOICE_NOTE: str = "Sending voice note…"
 pub const TEXT_CHOOSE_EMOJI_TO_REACT: str = "Choose one emoji to react"
+pub const TEXT_SPELLCHECK_HINT: str = "Check spelling"
 
 // ---------------------------------------------------------------------------
 // Tipos puros del compositor
@@ -642,6 +648,7 @@ pub fn announce(mut state: ComposerState, message: str) -> Vec<ComposerAction> {
 pub fn set_composer_value(mut state: ComposerState, text: str, cursor: u64) {
     state.text = text.clone()
     state.cursor = cursor
+    refresh_spellcheck(mut state, text)
 }
 
 priv fn clear_toast_error(mut state: ComposerState) {
@@ -702,6 +709,7 @@ pub fn clear_active_draft(mut state: ComposerState) {
     }
     state.replying_to_message_id = Option<str>.None
     state.private_reply = Option<PrivateReply>.None
+    state.spellcheck_missed.clear()
     state.drafts_dirty = true
 }
 
@@ -754,6 +762,7 @@ pub fn restore_draft(mut state: ComposerState, chat_id: str, failed_draft: ChatD
         state.replying_to_message_id = failed_draft.reply_to_message_id.clone()
         state.text = failed_draft.text.clone()
         state.cursor = state.text.len()
+        refresh_spellcheck(mut state, state.text.clone())
     }
     true
 }
@@ -1055,6 +1064,7 @@ pub fn apply_mention(mut state: ComposerState, index: u64) -> Vec<ComposerAction
     state.chat_drafts.insert(picker.chat_id, draft)
     state.text = new_text.clone()
     state.cursor = new_text.len()
+    refresh_spellcheck(mut state, new_text.clone())
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.SetText { text: new_text.clone(), cursor: new_text.len() })
     actions.push(ComposerAction.FocusComposer)
@@ -1336,6 +1346,7 @@ pub fn insert_composer_text(mut state: ComposerState, snippet: str, now_ms: i64)
     let new_cursor = cursor + snippet.len()
     state.text = new_text.clone()
     state.cursor = new_cursor
+    refresh_spellcheck(mut state, new_text.clone())
     update_active_draft_text(mut state, new_text)
     refresh_composer_link(mut state, new_text, now_ms)
     let actions: Vec<ComposerAction> = []
@@ -1746,6 +1757,7 @@ pub fn start_edit(mut state: ComposerState, message_id: str) -> bool {
     state.replying_to_message_id = Option<str>.None
     state.text = text.clone()
     state.cursor = text.len()
+    refresh_spellcheck(mut state, text)
     true
 }
 
@@ -1760,6 +1772,7 @@ pub fn cancel_edit(mut state: ComposerState) -> Vec<ComposerAction> {
     state.drafts_dirty = true
     state.text = "".clone()
     state.cursor = 0u64
+    state.spellcheck_missed.clear()
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.SetText { text: "".clone(), cursor: 0u64 })
     actions
@@ -1803,6 +1816,7 @@ pub fn switch_chat(mut state: ComposerState, chat_id: str) -> Vec<ComposerAction
     state.replying_to_message_id = draft.reply_to_message_id.clone()
     state.text = draft.text.clone()
     state.cursor = state.text.len()
+    refresh_spellcheck(mut state, draft.text.clone())
     actions.push(ComposerAction.SetText { text: draft.text.clone(), cursor: state.text.len() })
     actions.push(ComposerAction.FocusComposer)
     let mention = ensure_mention_directory(mut state, chat_id)
@@ -1810,6 +1824,96 @@ pub fn switch_chat(mut state: ComposerState, chat_id: str) -> Vec<ComposerAction
         actions.push(mention[i].clone())
     }
     actions
+}
+
+/// Si el borrador es lo bastante corto para revisarlo mientras se escribe.
+pub fn spellcheck_should_check(text: str) -> bool {
+    !text.is_empty() && text.len() <= SPELLCHECK_MAX_BYTES
+}
+
+/// Palabras marcadas por el corrector para un borrador; los borradores
+/// largos se saltean para no frenar la escritura.
+pub fn spellcheck_for_draft(text: str) -> Vec<str> {
+    if !spellcheck_should_check(text) {
+        return []
+    }
+    wf.app.spellcheck.misspelled_words(text, "es".clone())
+}
+
+priv fn refresh_spellcheck(mut state: ComposerState, text: str) {
+    state.spellcheck_missed = spellcheck_for_draft(text)
+}
+
+/// Pista breve y no intrusiva cuando el corrector marco palabras: sin
+/// repetidas, con un tope de palabras y +N si quedaron mas afuera.
+pub fn spellcheck_hint(state: ComposerState, catalog: wf.i18n.Catalog) -> Option<str> {
+    let unique: Vec<str> = []
+    for i in 0..state.spellcheck_missed.len() {
+        let trimmed = state.spellcheck_missed[i].trim().clone()
+        if trimmed.is_empty() {
+            continue
+        }
+        let seen = false
+        for j in 0..unique.len() {
+            if unique[j] == trimmed {
+                seen = true
+                break
+            }
+        }
+        if !seen {
+            unique.push(trimmed)
+        }
+    }
+    if unique.is_empty() {
+        return Option<str>.None
+    }
+    let shown = if unique.len() > SPELLCHECK_HINT_MAX_WORDS {
+        SPELLCHECK_HINT_MAX_WORDS
+    } else {
+        unique.len()
+    }
+    let hint = catalog.t(TEXT_SPELLCHECK_HINT)
+    hint.push(": ")
+    for i in 0..shown {
+        if i > 0u64 {
+            hint.push(", ")
+        }
+        hint.push(unique[i].clone())
+    }
+    if unique.len() > shown {
+        hint.push(" +")
+        hint.push("${unique.len() - shown}")
+    }
+    Option<str>.Some(hint)
+}
+
+/// Nodo de la pista del corrector debajo del campo: un icono info y texto
+/// chico en color apagado. Si no hay palabras marcadas no dibuja nada.
+pub fn draw_spellcheck_hint<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    state: ComposerState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+) {
+    let hint = match spellcheck_hint(state, catalog) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let s = if scale > 0.0 && std.f32.is_finite(scale) { scale } else { 1.0 }
+    let row_st = v.style(ui.Style { pad: ui.Insets.xy(12.0 * s, 2.0 * s) })
+    let text_st = v.style(wf.app.theme.text_style(11.0 * s, pal.fg_muted))
+    v.row(key, ui.Box {
+        w: .Fill
+        h: .Hug
+        align: .Center
+        gap: 5.0 * s
+        style: row_st
+    }, { mut v =>
+        wf.app.uix.icon_view(mut v, "${key}-ic", 12.0 * s, .Info, pal.fg_muted, 1.4)
+        v.text_box("${key}-text", hint, ui.Sizing.Hug, ui.Sizing.Hug, text_st)
+    })
 }
 
 /// Evento de cambio de texto del campo (InputEvent::Change).
@@ -1821,7 +1925,7 @@ pub fn text_changed(
 ) -> Vec<ComposerAction> {
     state.text = text.clone()
     state.cursor = cursor
-    state.spellcheck_missed = wf.app.spellcheck.misspelled_words(text, "es".clone())
+    refresh_spellcheck(mut state, text.clone())
     update_active_draft_text(mut state, text)
     refresh_composer_link(mut state, text, now_ms)
     refresh_mention_picker(mut state)
@@ -2828,6 +2932,7 @@ ${text}"
     }
     state.text = merged.clone()
     state.cursor = merged.len()
+    refresh_spellcheck(mut state, merged.clone())
     update_active_draft_text(mut state, merged)
     let actions: Vec<ComposerAction> = []
     actions.push(ComposerAction.SetText { text: merged.clone(), cursor: merged.len() })

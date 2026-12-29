@@ -850,6 +850,133 @@ pub fn RpcClient.request_list_messages(
     )
 }
 
+/// Adds or removes a reaction on one message.
+pub fn RpcClient.request_send_reaction(
+    mut client: RpcClient,
+    chat_id: str,
+    message_id: str,
+    emoji: str,
+    client_reaction_id: str,
+    attempt: u8,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.SendReaction(wf.protocol.SendReactionRequest {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+            emoji: emoji.clone(),
+            client_reaction_id: client_reaction_id.clone(),
+        }),
+        PendingRequest.SendReaction {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+            emoji: emoji.clone(),
+            client_reaction_id: client_reaction_id.clone(),
+            attempt: attempt,
+        },
+    )
+}
+
+/// Asks the sidecar to repair the recent reactions of one conversation.
+pub fn RpcClient.request_repair_recent_reactions(
+    mut client: RpcClient,
+    chat_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.RepairRecentReactions(wf.protocol.RepairRecentReactionsRequest {
+            chat_id: chat_id.clone(),
+        }),
+        PendingRequest.RepairRecentReactions { chat_id: chat_id.clone() },
+    )
+}
+
+/// Opens a contact by its JID and returns the chat that represents it.
+pub fn RpcClient.request_open_contact(
+    mut client: RpcClient,
+    contact_jid: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.OpenContact(wf.protocol.OpenContactRequest {
+            contact_jid: contact_jid.clone(),
+        }),
+        PendingRequest.OpenContact,
+    )
+}
+
+/// The window of messages around one anchor message.
+pub fn RpcClient.request_messages_around(
+    mut client: RpcClient,
+    chat_id: str,
+    message_id: str,
+    generation: u64,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.ListMessagesAround(wf.protocol.ListMessagesAroundRequest {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+        }),
+        PendingRequest.MessagesAround {
+            chat_id: chat_id.clone(),
+            message_id: message_id.clone(),
+            generation: generation,
+        },
+    )
+}
+
+/// Opens the recent window of messages of one conversation.
+pub fn RpcClient.request_open_message_window(
+    mut client: RpcClient,
+    chat_id: str,
+    generation: u64,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.OpenMessageWindow(wf.protocol.OpenMessageWindowRequest {
+            chat_id: chat_id.clone(),
+        }),
+        PendingRequest.OpenMessageWindow {
+            chat_id: chat_id.clone(),
+            generation: generation,
+        },
+    )
+}
+
+/// The messages of one conversation after a cursor, used to load newer pages.
+pub fn RpcClient.request_messages_after(
+    mut client: RpcClient,
+    chat_id: str,
+    after_timestamp_ms: i64,
+    after_message_id: str,
+    limit: u32,
+    generation: u64,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.ListMessagesAfter(wf.protocol.ListMessagesAfterRequest {
+            chat_id: chat_id.clone(),
+            after_timestamp_ms: after_timestamp_ms,
+            after_message_id: after_message_id.clone(),
+            limit: limit,
+        }),
+        PendingRequest.MessagesAfter {
+            chat_id: chat_id.clone(),
+            generation: generation,
+        },
+    )
+}
+
+/// Tells the backend whether the user is typing in one conversation.
+pub fn RpcClient.request_set_typing(
+    mut client: RpcClient,
+    chat_id: str,
+    typing: bool,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.SetTyping(wf.protocol.SetTypingRequest {
+            chat_id: chat_id.clone(),
+            typing: typing,
+        }),
+        PendingRequest.SetTyping,
+    )
+}
+
 /// Asks the backend for the avatar file of a conversation.
 pub fn RpcClient.request_get_chat_avatar(
     mut client: RpcClient,
@@ -1038,6 +1165,118 @@ pub fn RpcClient.request_reconnect(mut client: RpcClient) -> std.Result<u64, wf.
     client.send(
         wf.protocol.RpcRequest_Request.Reconnect(wf.protocol.ReconnectRequest {}),
         PendingRequest.Reconnect,
+    )
+}
+
+/// Proposes one agent draft for a conversation.
+///
+/// PendingRequest has no draft variant yet, and the shell matches its enum
+/// exhaustively: agent-scoped requests share AgentAsk as their pending marker.
+pub fn RpcClient.request_draft_propose(
+    mut client: RpcClient,
+    chat_id: str,
+    text: str,
+    reply_to_message_id: str,
+    reason: str,
+    confidence: f64,
+    agent_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.DraftPropose(wf.protocol.DraftProposeRequest {
+            chat_id: chat_id.clone(),
+            text: text.clone(),
+            reply_to_message_id: reply_to_message_id.clone(),
+            reason: reason.clone(),
+            confidence: confidence,
+            agent_id: agent_id.clone(),
+        }),
+        PendingRequest.AgentAsk { chat_id: chat_id.clone() },
+    )
+}
+
+/// Lists the drafts of the agents; an empty state lists every live draft.
+pub fn RpcClient.request_draft_list(
+    mut client: RpcClient,
+    state: str,
+    limit: u32,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.DraftList(wf.protocol.DraftListRequest {
+            state: state.clone(),
+            limit: limit,
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
+    )
+}
+
+/// Accepts or discards one agent draft.
+pub fn RpcClient.request_draft_decide(
+    mut client: RpcClient,
+    draft_id: i64,
+    send: bool,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.DraftDecide(wf.protocol.DraftDecideRequest {
+            draft_id: draft_id,
+            send: send,
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
+    )
+}
+
+/// Closes one agent draft after the desktop sent it, or says why it could not.
+pub fn RpcClient.request_draft_finish(
+    mut client: RpcClient,
+    draft_id: i64,
+    sent: bool,
+    error: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.DraftFinish(wf.protocol.DraftFinishRequest {
+            draft_id: draft_id,
+            sent: sent,
+            error: error.clone(),
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
+    )
+}
+
+/// Installs Whatfast's guide block into the rules file of one agent.
+pub fn RpcClient.request_guide_install(
+    mut client: RpcClient,
+    agent_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.GuideInstall(wf.protocol.GuideInstallRequest {
+            agent_id: agent_id.clone(),
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
+    )
+}
+
+/// Removes Whatfast's guide block from the rules file of one agent.
+pub fn RpcClient.request_guide_remove(
+    mut client: RpcClient,
+    agent_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.GuideRemove(wf.protocol.GuideRemoveRequest {
+            agent_id: agent_id.clone(),
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
+    )
+}
+
+/// Reads whether Whatfast's guide block is installed for one agent.
+pub fn RpcClient.request_guide_status(
+    mut client: RpcClient,
+    agent_id: str,
+) -> std.Result<u64, wf.protocol.TransportError> needs { std.sys.Fs, std.sys.Clock } {
+    client.send(
+        wf.protocol.RpcRequest_Request.GuideStatus(wf.protocol.GuideStatusRequest {
+            agent_id: agent_id.clone(),
+        }),
+        PendingRequest.AgentAsk { chat_id: "" },
     )
 }
 

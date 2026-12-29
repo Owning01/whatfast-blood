@@ -107,6 +107,25 @@ pub fn EmojiPanelState.load_recents(mut state: EmojiPanelState) needs { std.sys.
     state.recent = state.recent_store.recent_emojis()
 }
 
+/// Reloads the recents from an explicit profile folder and resets the cached
+/// store, so the panel matches `recent-emojis.json` right away.
+pub fn EmojiPanelState.load_recents_from(mut state: EmojiPanelState, data_dir: str) needs { std.sys.Fs } {
+    let list = wf.app.emoji_recent.load_recent(data_dir)
+    state.recent_store = wf.app.emoji_recent.RecentEmojis {
+        recent: list.clone()
+        loaded: true
+        frozen: Option<Vec<str>>.None
+    }
+    state.recent = list
+}
+
+/// Records a picked emoji in the persistent recents and refreshes the panel
+/// snapshot (frozen order while the panel is open).
+pub fn EmojiPanelState.remember_picked(mut state: EmojiPanelState, emoji: str) needs { std.sys.Env, std.sys.Fs } {
+    state.recent_store.remember_emoji(emoji)
+    state.recent = state.recent_store.recent_emojis()
+}
+
 // ---------------------------------------------------------------------------
 // Funciones puras (testeables)
 // ---------------------------------------------------------------------------
@@ -422,8 +441,7 @@ pub fn update(mut state: EmojiPanelState, move msg: EmojiMsg) -> EmojiAction nee
                 return EmojiAction.None
             }
             let picked = trimmed.clone()
-            state.recent_store.remember_emoji(picked.clone())
-            state.recent = state.recent_store.recent_emojis()
+            state.remember_picked(picked.clone())
             state.last_picked = picked.clone()
             state.hovered = Option<str>.None
             if state.reaction_mode {

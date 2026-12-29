@@ -44,6 +44,145 @@ pub const PREVIEW_CHARS: u64 = 150u64
 /// El archivo de la base de los agentes.
 pub const AGENTS_DB: str = "agents.db"
 
+/// El archivo de los borradores del compositor por conversacion.
+pub const DRAFTS_FILE: str = "drafts.json"
+
+// ---------------------------------------------------------------------------
+// Borradores del compositor en disco (composer_drafts.rs)
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+priv struct DraftMentionRecord {
+    display_name: str = ""
+    jid: str = ""
+}
+
+@derive(std.Json)
+priv struct DraftRecord {
+    text: str = ""
+    reply_to_message_id: Option<str> = Option<str>.None
+    mentions: Vec<DraftMentionRecord> = []
+    editing_message_id: Option<str> = Option<str>.None
+    pending_attachment_paths: Vec<str> = []
+}
+
+/// The drafts file inside the given profile folder.
+pub fn drafts_path(data_dir: str) -> str {
+    wf.model.join_path(data_dir, DRAFTS_FILE)
+}
+
+/// Reads `drafts.json` from the given folder.
+///
+/// A missing or corrupt file leaves an empty map: the composer does not depend
+/// on the disk to open a conversation.
+pub fn load_drafts(data_dir: str) -> Map<str, wf.app.navigation.ChatDraft> needs { std.sys.Fs } {
+    let empty: Map<str, wf.app.navigation.ChatDraft> = Map.new()
+    let path = drafts_path(data_dir)
+    let text_opt: Option<str> = try {
+        Option<str>.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+        std.Malformed { .. } => Option<str>.None,
+    }
+    let text = match text_opt {
+        .Some(value) => value,
+        .None => return empty,
+    }
+    let decoded: Option<Map<str, DraftRecord>> = try {
+        Option<Map<str, DraftRecord>>.Some(std.json.decode<Map<str, DraftRecord>>(text)?)
+    } catch {
+        _ => Option<Map<str, DraftRecord>>.None,
+    }
+    let records = match decoded {
+        .Some(value) => value,
+        .None => return empty,
+    }
+    let out: Map<str, wf.app.navigation.ChatDraft> = Map.new()
+    for key in records.keys() {
+        if records.lookup_str(key.clone()) is .Some(record) {
+            let mentions: Vec<wf.app.text.MentionEntry> = []
+            for m in record.mentions.clone() {
+                mentions.push(wf.app.text.MentionEntry {
+                    display_name: m.display_name.clone()
+                    jid: m.jid.clone()
+                })
+            }
+            out.insert(key.clone(), wf.app.navigation.ChatDraft {
+                text: record.text.clone()
+                reply_to_message_id: record.reply_to_message_id.clone()
+                mentions: mentions
+                editing_message_id: record.editing_message_id.clone()
+                pending_attachment_paths: record.pending_attachment_paths.clone()
+            })
+        }
+    }
+    out
+}
+
+/// Persists `drafts.json` into the given folder atomically.
+///
+/// Creates the folder if needed and returns whether the write succeeded.
+pub fn save_drafts(data_dir: str, drafts: Map<str, wf.app.navigation.ChatDraft>) -> bool needs { std.sys.Fs } {
+    let records: Map<str, DraftRecord> = Map.new()
+    for key in drafts.keys() {
+        if drafts.lookup_str(key.clone()) is .Some(draft) {
+            let mentions: Vec<DraftMentionRecord> = []
+            for m in draft.mentions.clone() {
+                mentions.push(DraftMentionRecord {
+                    display_name: m.display_name.clone()
+                    jid: m.jid.clone()
+                })
+            }
+            records.insert(key.clone(), DraftRecord {
+                text: draft.text.clone()
+                reply_to_message_id: draft.reply_to_message_id.clone()
+                mentions: mentions
+                editing_message_id: draft.editing_message_id.clone()
+                pending_attachment_paths: draft.pending_attachment_paths.clone()
+            })
+        }
+    }
+    let text = std.json.encode<Map<str, DraftRecord>>(records)
+    let path = drafts_path(data_dir)
+    drafts_ensure_parent(path.clone())
+    try {
+        std.sys.Fs.write_atomic(path, drafts_utf8(text))?
+        true
+    } catch {
+        _ => false
+    }
+}
+
+priv fn drafts_utf8(text: str) -> Vec<u8> {
+    let buffer = std.bytes.Bytes.with_capacity(text.len)
+    buffer.push_str(text)
+    std.bytes.Bytes.into_vec(move buffer)
+}
+
+priv fn drafts_ensure_parent(path: str) needs { std.sys.Fs } {
+    let bytes: [u8] = path
+    let last: i64 = -1
+    for i in 0..bytes.len {
+        if bytes[i] == '/' || bytes[i] == '\\' {
+            last = i.to_i64()
+        }
+    }
+    if last <= 0 {
+        return
+    }
+    let cut = last.to_u64()
+    if cut == 2u64 && bytes.len > 1 && bytes[1] == ':' {
+        return
+    }
+    let parent = path[..cut].clone()
+    let _ = try {
+        std.sys.Fs.make_dir_all(parent)?
+        true
+    } catch {
+        _ => false
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Base de datos
 // ---------------------------------------------------------------------------

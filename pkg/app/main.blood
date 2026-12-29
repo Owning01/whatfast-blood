@@ -237,6 +237,20 @@ pub fn main() -> u8 {
         } else {
             wf.app.shell.run_app(mut app, title, cli.width, cli.height)
         }
+        if app.recording_active && app.native_shell {
+            let _ = wf.platform.mic_stop_wav("")
+        }
+        app.recording_active = false
+        if app.tray_ready {
+            let _ = wf.platform.tray_remove()
+            app.tray_ready = false
+        }
+        app.flush_drafts()
+        if !app.recording_path.is_empty() {
+            let stale = app.recording_path.clone()
+            let _ = try { std.sys.Fs.remove(stale)?; true } catch { _ => false }
+            app.recording_path = ""
+        }
         app.close()
         wf.app.instance.release(profile)
         exit_code

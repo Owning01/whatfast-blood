@@ -520,7 +520,7 @@ pub fn section_expanded(state: SettingsState, section: Section) -> bool {
 /// The status shown at the right of a folded row (language, theme, autoreply).
 pub fn section_status(section: Section, state: SettingsState, catalog: wf.i18n.Catalog) -> str {
     match section {
-        .Appearance => theme_display_name(state.settings.theme_id.clone()),
+        .Appearance => theme_display_name_for(state.settings.clone()),
         .Language => language_status(state.settings.language.clone(), catalog),
         .AutomaticReplies => wf.app.autoreply_panel.AutoreplyPanel.status(state.autoreply.clone(), catalog),
         _ => "",
@@ -546,8 +546,17 @@ pub fn is_light_theme(theme_id: str) -> bool {
     wf.app.theme.theme_for_id(theme_id.clone()).appearance is .Light
 }
 
+/// The theme id after resolving custom themes and the built-in fallback.
+pub fn resolved_theme_id_for(settings: wf.model.Settings, theme_id: str) -> str {
+    wf.app.theme.theme_for_settings_id(settings.clone(), theme_id).id.clone()
+}
+
+pub fn is_light_theme_for(settings: wf.model.Settings, theme_id: str) -> bool {
+    wf.app.theme.theme_for_settings_id(settings.clone(), theme_id).appearance is .Light
+}
+
 pub fn is_light(settings: wf.model.Settings) -> bool {
-    is_light_theme(settings.theme_id.clone())
+    wf.app.theme.theme_for_settings(settings.clone()).appearance is .Light
 }
 
 /// UI scale rule of the oracle (tokens::normalized_ui_scale): NaN is 1.0,
@@ -643,6 +652,39 @@ pub fn theme_option_labels() -> Vec<str> {
     labels
 }
 
+/// The custom themes of the profile as picker options, in settings order.
+pub fn custom_theme_options(settings: wf.model.Settings) -> Vec<ThemeOption> {
+    let list: Vec<ThemeOption> = []
+    let themes = wf.app.theme.custom_themes_from_settings(settings.clone())
+    for i in 0..themes.len() {
+        let theme = themes[i].clone()
+        list.push(ThemeOption {
+            id: theme.id.clone()
+            name: theme.name.clone()
+            light: theme.appearance is .Light
+        })
+    }
+    list
+}
+
+/// The full theme catalog offered by the picker: built-ins first, then the
+/// custom themes saved in `settings.custom_themes_json`.
+pub fn theme_options_for(settings: wf.model.Settings) -> Vec<ThemeOption> {
+    let list = theme_options()
+    for option in custom_theme_options(settings.clone()) {
+        list.push(option.clone())
+    }
+    list
+}
+
+pub fn theme_option_labels_for(settings: wf.model.Settings) -> Vec<str> {
+    let labels: Vec<str> = []
+    for option in theme_options_for(settings.clone()) {
+        labels.push(option.name.clone())
+    }
+    labels
+}
+
 /// Index of the theme that the id resolves to inside the builtin catalog.
 pub fn theme_index(theme_id: str) -> Option<u64> {
     let resolved = resolved_theme_id(theme_id.clone())
@@ -655,8 +697,20 @@ pub fn theme_index(theme_id: str) -> Option<u64> {
     Option.None
 }
 
+/// Index of the id inside [[theme_options_for]] (built-ins plus custom).
+pub fn theme_index_for(settings: wf.model.Settings, theme_id: str) -> Option<u64> {
+    let resolved = resolved_theme_id_for(settings.clone(), theme_id)
+    let options = theme_options_for(settings.clone())
+    for i in 0..options.len() {
+        if options[i].id == resolved {
+            return Option.Some(i)
+        }
+    }
+    Option.None
+}
+
 pub fn active_theme_index(settings: wf.model.Settings) -> u64 {
-    theme_index(settings.theme_id.clone()) ?? 0u64
+    theme_index_for(settings.clone(), settings.theme_id.clone()) ?? 0u64
 }
 
 pub fn theme_id_at(index: u64) -> Option<str> {
@@ -667,8 +721,48 @@ pub fn theme_id_at(index: u64) -> Option<str> {
     Option.Some(themes[index].id.clone())
 }
 
+/// The id at `index` in the full catalog (built-ins plus custom themes).
+pub fn theme_id_at_for(settings: wf.model.Settings, index: u64) -> Option<str> {
+    let options = theme_options_for(settings.clone())
+    if index >= options.len() {
+        return Option.None
+    }
+    Option.Some(options[index].id.clone())
+}
+
+/// Whether the id names a built-in theme or a valid custom theme of settings.
+pub fn has_theme(settings: wf.model.Settings, id: str) -> bool {
+    if id.is_empty() {
+        return false
+    }
+    let custom = wf.app.theme.custom_themes_from_settings(settings.clone())
+    for i in 0..custom.len() {
+        if custom[i].id == id {
+            return true
+        }
+    }
+    wf.core.theme.find_builtin_theme(id).is_some()
+}
+
 pub fn theme_display_name(theme_id: str) -> str {
     wf.app.theme.theme_for_id(theme_id.clone()).name.clone()
+}
+
+/// The readable name of the active theme, including custom themes.
+pub fn theme_display_name_for(settings: wf.model.Settings) -> str {
+    wf.app.theme.theme_for_settings(settings.clone()).name.clone()
+}
+
+/// The active theme line ("Name — Dark/Light"), including custom themes.
+pub fn theme_display_line_for(settings: wf.model.Settings, catalog: wf.i18n.Catalog) -> str {
+    let theme = wf.app.theme.theme_for_settings(settings.clone())
+    let name = theme.name.clone()
+    let appearance = if theme.appearance is .Light {
+        catalog.t("Light")
+    } else {
+        catalog.t("Dark")
+    }
+    "${name} — ${appearance}"
 }
 
 pub fn appearance_label(theme_id: str, catalog: wf.i18n.Catalog) -> str {
@@ -1286,7 +1380,7 @@ pub fn update_with_catalog(
             state.open_menu = Option<MenuKind>.None
             SettingsChange { changed: true }
         }
-        .SelectThemeIndex { index } => match theme_id_at(index) {
+        .SelectThemeIndex { index } => match theme_id_at_for(state.settings.clone(), index) {
             .Some(id) => {
                 state.settings.theme_id = id
                 state.open_menu = Option<MenuKind>.None
@@ -1294,16 +1388,17 @@ pub fn update_with_catalog(
             }
             .None => SettingsChange {},
         },
-        .SelectTheme { id } => match wf.core.theme.find_builtin_theme(id.clone()) {
-            .Some(_) => {
+        .SelectTheme { id } => {
+            if has_theme(state.settings.clone(), id.clone()) {
                 state.settings.theme_id = id
                 state.open_menu = Option<MenuKind>.None
                 SettingsChange { changed: true, save: true, appearance_changed: true }
+            } else {
+                SettingsChange {}
             }
-            .None => SettingsChange {},
         },
         .ToggleTheme => {
-            state.settings.theme_id = if is_light_theme(state.settings.theme_id.clone()) {
+            state.settings.theme_id = if is_light(state.settings.clone()) {
                 DARK_FALLBACK_THEME_ID.clone()
             } else {
                 LIGHT_THEME_ID.clone()
@@ -1311,7 +1406,7 @@ pub fn update_with_catalog(
             SettingsChange { changed: true, save: true, appearance_changed: true }
         }
         .SetAppearance { light } => {
-            let current = is_light_theme(state.settings.theme_id.clone())
+            let current = is_light(state.settings.clone())
             if current == light {
                 SettingsChange {}
             } else {
@@ -2170,9 +2265,8 @@ priv fn draw_panel(
     let samples = state.scrolls.clone()
     let framed = state.clone()
     framed.width = width
-    let active_id = resolved_theme_id(framed.settings.theme_id.clone())
-    let pal = wf.app.theme.palette_for_id(active_id)
-    let theme: ui.tokens.Theme = if is_light(framed.settings) { .Light } else { .Dark }
+    let pal = wf.app.theme.palette_for_settings(framed.settings.clone())
+    let theme: ui.tokens.Theme = if is_light(framed.settings.clone()) { .Light } else { .Dark }
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
     let root_w: ui.Sizing = if fill { .Fill } else { .Fixed { pt: width } }
     v.col("settings-root", ui.Box {
@@ -2371,8 +2465,8 @@ priv fn draw_appearance(
     // Themes and dark / light.
     ui.kit.card(mut v, "appearance-themes", 10.0, 6.0, 8.0, theme, |mut v| {
         ui.kit.section_heading(mut v, "themes-heading", catalog.t("Themes"), theme)
-        let names = theme_option_labels()
-        let selected: Option<u64> = Option.Some(active_theme_index(state.settings))
+        let names = theme_option_labels_for(state.settings.clone())
+        let selected: Option<u64> = Option.Some(active_theme_index(state.settings.clone()))
         ui.kit.select(
             mut v,
             "theme-select",
@@ -2384,7 +2478,7 @@ priv fn draw_appearance(
             SettingsMsg.ToggleMenu { menu: MenuKind.Theme },
             |i| SettingsMsg.SelectThemeIndex { index: i },
         )
-        v.text("theme-current", theme_display_line(state.settings.theme_id.clone(), catalog), muted_st)
+        v.text("theme-current", theme_display_line_for(state.settings.clone(), catalog), muted_st)
         v.text("appearance-label", catalog.t(TEXT_APPEARANCE), label_st)
         let app_labels = appearance_labels(catalog)
         ui.kit.segments(
@@ -2704,7 +2798,7 @@ priv fn draw_about(
         let profile_label = catalog.t("Profile")
         let profile_name = header_profile_name(state.clone(), catalog.clone())
         v.text("about-profile", "${profile_label}: ${profile_name}", muted_st)
-        v.text("about-theme", theme_display_line(state.settings.theme_id.clone(), catalog), small_st)
+        v.text("about-theme", theme_display_line_for(state.settings.clone(), catalog), small_st)
         v.text("about-saved", catalog.t("Saved automatically for future launches."), small_st)
     })
 }

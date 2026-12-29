@@ -162,6 +162,45 @@ pub fn palette_for_id(id: str) -> Palette {
     palette_from_theme(theme_for_id(id))
 }
 
+/// The custom themes stored in `settings.custom_themes_json`.
+///
+/// Each entry is normalized with the same rules as an imported theme file;
+/// entries that are not valid theme JSON are ignored so one bad value never
+/// hides the rest of the catalog.
+pub fn custom_themes_from_settings(settings: wf.model.Settings) -> Vec<wf.core.theme.Theme> {
+    let out: Vec<wf.core.theme.Theme> = []
+    let values = settings.custom_themes_json.clone()
+    for i in 0..values.len() {
+        let raw = std.json.encode<std.json.Value>(values[i].clone())
+        match wf.core.theme.normalize_theme(raw) {
+            .Some(theme) => out.push(theme),
+            .None => (),
+        }
+    }
+    out
+}
+
+/// The theme selected by `settings.theme_id`, looking in the custom themes of
+/// the profile before the built-in catalog. Unknown or empty ids fall back to
+/// the dark WhatsApp palette (1:1 with `tokens.theme_by_id`).
+pub fn theme_for_settings_id(settings: wf.model.Settings, id: str) -> wf.core.theme.Theme {
+    let custom = custom_themes_from_settings(settings.clone())
+    wf.app.tokens.theme_by_id(id, custom)
+}
+
+/// The active theme of the profile, including its custom themes.
+pub fn theme_for_settings(settings: wf.model.Settings) -> wf.core.theme.Theme {
+    theme_for_settings_id(settings.clone(), settings.theme_id.clone())
+}
+
+/// The palette for the profile settings.
+///
+/// Custom themes from `settings.custom_themes_json` are honored; empty or
+/// invalid JSON entries quietly fall back to the built-in palette.
+pub fn palette_for_settings(settings: wf.model.Settings) -> Palette {
+    palette_from_theme(theme_for_settings(settings))
+}
+
 /// Convierte HSL (h en grados, s/l en 0..1) a un color sRGB opaco.
 pub fn hsl_color(h_deg: f32, sat: f32, light: f32) -> ui.Color {
     let h6 = h_deg / 60.0

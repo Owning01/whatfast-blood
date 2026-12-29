@@ -1379,3 +1379,119 @@ test "w3-f2: mention punctuation stays glued and uses accent color" {
         .None => assert false,
     }
 }
+
+test "message_view: call log bubbles use translated labels, phone/video icon and danger for missed" {
+    provide { std.sys.MemFs, wf.platform.WinPlatform } {
+        let base = test_ctx(true)
+        let pal = base.pal
+        let cat = base.catalog.clone()
+        let missed_msg = wf.protocol.Message {
+            id: "m-call-1"
+            chat_id: "g1"
+            sender_id: "s1"
+            content: .Some(.Text(wf.protocol.TextContent { text: "Missed call (1m5s)" }))
+        }
+        let video_msg = wf.protocol.Message {
+            id: "m-call-2"
+            chat_id: "g1"
+            sender_id: "me@s.whatsapp.net"
+            from_me: true
+            content: .Some(.Text(wf.protocol.TextContent { text: "\u{1F4F9} Video call (45s)" }))
+        }
+        let missed_video_msg = wf.protocol.Message {
+            id: "m-call-3"
+            chat_id: "g1"
+            sender_id: "s1"
+            content: .Some(.Text(wf.protocol.TextContent { text: "Missed video call" }))
+        }
+        let voice_msg = wf.protocol.Message {
+            id: "m-call-4"
+            chat_id: "g1"
+            sender_id: "me@s.whatsapp.net"
+            from_me: true
+            content: .Some(.Text(wf.protocol.TextContent { text: "\u{1F4DE} Call (2m)" }))
+        }
+        let .Some(missed) = wf.app.calllog.CallLog.of(missed_msg.clone()) else { assert false; return }
+        assert missed.missed && !missed.video && !missed.declined
+        assert missed.seconds == 65u64
+        let .Some(video) = wf.app.calllog.CallLog.of(video_msg.clone()) else { assert false; return }
+        assert video.video && !video.missed
+        assert video.seconds == 45u64
+        let .Some(missed_video) = wf.app.calllog.CallLog.of(missed_video_msg.clone()) else { assert false; return }
+        assert missed_video.missed && missed_video.video
+        let .Some(voice) = wf.app.calllog.CallLog.of(voice_msg.clone()) else { assert false; return }
+        assert !voice.video && !voice.missed
+        assert voice.seconds == 120u64
+
+        // Icono: camara para video, auricular para voz.
+        assert wf.app.message_view.call_log_icon(video) == wf.app.icons.Icon.VideoCall
+        assert wf.app.message_view.call_log_icon(missed_video) == wf.app.icons.Icon.VideoCall
+        assert wf.app.message_view.call_log_icon(missed) == wf.app.icons.Icon.Phone
+        assert wf.app.message_view.call_log_icon(voice) == wf.app.icons.Icon.Phone
+
+        // Las llamadas perdidas pintan icono y texto en pal.danger.
+        assert wf.app.message_view.call_log_icon_color(missed, pal) == pal.danger
+        assert wf.app.message_view.call_log_text_color(missed, pal, pal.bubble_in_fg) == pal.danger
+        assert wf.app.message_view.call_log_icon_color(missed_video, pal) == pal.danger
+        assert wf.app.message_view.call_log_text_color(missed_video, pal, pal.bubble_in_fg) == pal.danger
+        assert wf.app.message_view.call_log_icon_color(video, pal) == pal.accent
+        assert wf.app.message_view.call_log_text_color(video, pal, pal.bubble_out_fg) == pal.bubble_out_fg
+
+        // El cuerpo de la burbuja usa la etiqueta traducida, no el texto crudo.
+        assert wf.app.message_view.bubble_text_of(missed_msg.clone(), cat.clone()) == wf.app.calllog.CallLog.label(missed, cat.clone())
+        assert wf.app.message_view.bubble_text_of(video_msg.clone(), cat.clone()) == wf.app.calllog.CallLog.label(video, cat.clone())
+
+        // Render real de una llamada perdida: texto en danger, icono presente,
+        // y el texto crudo del sidecar no se dibuja.
+        let ctx = test_ctx(true)
+        let app = HitApp { key: "call".clone(), message: missed_msg.clone(), ctx: ctx }
+        let w = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+        let sh = ui.FakeShell {}
+        w.prefer(.Instant)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, hit_app_draw)
+        let decl = w.slab.v.decl
+        let expected = wf.app.calllog.CallLog.label(missed, cat.clone())
+        let found_label = false
+        for i in 0..decl.kind.len() {
+            if decl.kind[i] is .Text && decl.text_len[i] > 0u32 {
+                let t = decl_node_text(decl, i)
+                assert !t.contains("1m5s")
+                if t == expected {
+                    let .Some(c) = decl.styles[decl.style[i].to_u64()].color else { assert false; return }
+                    assert c == pal.danger
+                    found_label = true
+                }
+            }
+        }
+        assert found_label
+        let col_id = ui.Id.root().child("root").child("call").child("call-b-col")
+        let icon_id = col_id.child("call-b-call-row").child("call-b-call-ic")
+        match w.slab.shown.find(icon_id) {
+            .Some(_) => (),
+            .None => assert false,
+        }
+
+        // Render de una videollamada saliente: etiqueta traducida e icono.
+        let vctx = wf.app.message_view.BubbleCtx {
+            pal: pal
+            catalog: cat.clone()
+            starts_cluster: false
+        }
+        let vapp = HitApp { key: "vcall".clone(), message: video_msg.clone(), ctx: vctx }
+        let vw = ui.Scene.open<HitMsg>(64u64, 420.0, 360.0)
+        let vsh = ui.FakeShell {}
+        vw.prefer(.Instant)
+        let _ = vw.step_with(vapp, mut vsh, ui.OutlineText {}, hit_app_draw)
+        let vdecl = vw.slab.v.decl
+        let (vtext, _) = decl_all_text(vdecl)
+        assert vtext.contains("Video call")
+        assert vtext.contains("0:45")
+        assert !vtext.contains("45s")
+        let vcol_id = ui.Id.root().child("root").child("vcall").child("vcall-b-col")
+        let vicon_id = vcol_id.child("vcall-b-call-row").child("vcall-b-call-ic")
+        match vw.slab.shown.find(vicon_id) {
+            .Some(_) => (),
+            .None => assert false,
+        }
+    }
+}

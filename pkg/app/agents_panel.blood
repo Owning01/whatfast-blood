@@ -462,29 +462,12 @@ pub fn selected_is(state: AgentsState, id: str) -> bool {
 
 /// La direccion de la base de los agentes en el perfil.
 pub fn database_path() -> str needs { std.sys.Env } {
-    std.path.join(wf.model.data_dir(), AGENTS_DB)
+    wf.app.auto_host.database_path()
 }
 
 /// Abre la base de los agentes, creando la carpeta del perfil si hace falta.
 pub fn open_database(path: str) -> Result<wf.auto.Db, str> needs { std.sys.Fs } {
-    match wf.platform.path_parent(path.clone()) {
-        .Some(parent) => {
-            let made: Result<(), str> = try {
-                std.sys.Fs.make_dir_all(parent.clone())?
-                .Ok(())
-            } catch {
-                _ => .Err("${parent}: could not create the folder")
-            }
-            made?
-        },
-        .None => (),
-    }
-    let opened: Result<wf.auto.Db, str> = try {
-        .Ok(wf.auto.open(path.clone())?)
-    } catch {
-        e => .Err("${path}: ${e}")
-    }
-    opened
+    wf.app.auto_host.open_database(path.clone())
 }
 
 /// El instante actual, en milisegundos de la epoca.
@@ -499,31 +482,160 @@ pub fn now_ms() -> i64 needs { std.sys.Clock } {
 /// Los harnesses del catalogo con lo que esta maquina respondio.
 pub fn scan_clients() -> Vec<ClientRow> needs { std.sys.Env, std.sys.Fs } {
     let rows: Vec<ClientRow> = []
-    for spec in wf.agents.all() {
-        let saved = wf.agents.write.saved_path(spec.id.clone())
-        let saved_exists = match saved.clone() {
-            .Some(path) => wf.agents.detect.path_exists(path),
-            .None => false,
-        }
-        let installed = wf.agents.detect.installed(spec.clone()) || saved_exists
-        let config_path: Option<str> = match saved.clone() {
-            .Some(path) => .Some(path),
-            .None => {
-                let found = wf.agents.detect.find(spec.clone())
-                match found.file {
-                    .Some(file) => .Some(file),
-                    .None => found.bin,
-                }
-            },
-        }
+    for status in wf.app.auto_host.harnesses() {
         rows.push(ClientRow {
-            spec: spec.clone()
-            installed: installed
+            spec: status.spec.clone()
+            installed: status.installed
             connected: false
-            config_path: config_path
+            config_path: status.config_path.clone()
         })
     }
     rows
+}
+
+// ---------------------------------------------------------------------------
+// Logos de los harnesses (wf.app.harness_logos)
+// ---------------------------------------------------------------------------
+
+/// El documento SVG del logo de un harness, cuando el proyecto tiene marca.
+pub fn harness_logo_svg(id: str) -> Option<str> {
+    wf.app.harness_logos.svg(id)
+}
+
+/// Si el harness tiene una marca propia; los que no caen al robot.
+pub fn harness_has_logo(id: str) -> bool {
+    wf.app.harness_logos.svg(id.clone()).is_some()
+}
+
+/// El camino del logo en los assets (harness/none para el robot).
+pub fn harness_logo_path(id: str) -> str {
+    let logo = wf.app.harness_logos.HarnessLogo { id: id.clone() }
+    logo.path()
+}
+
+priv fn logo_stroke(ink: ui.Color, width: f32) -> ui.canvas.StrokeStyle {
+    ui.canvas.StrokeStyle {
+        width: width
+        ink: ink
+        caps: ui.CAP_ROUND
+        ..ui.canvas.StrokeStyle.plain(ink)
+    }
+}
+
+priv fn logo_line(mut c: ui.canvas.Ctx, x1: f32, y1: f32, x2: f32, y2: f32, st: ui.canvas.StrokeStyle) {
+    c.line(ui.canvas.Pt.new(x1, y1), ui.canvas.Pt.new(x2, y2), st)
+}
+
+priv fn logo_rect(mut c: ui.canvas.Ctx, x0: f32, y0: f32, x1: f32, y1: f32, st: ui.canvas.StrokeStyle) {
+    logo_line(mut c, x0, y0, x1, y0, st)
+    logo_line(mut c, x1, y0, x1, y1, st)
+    logo_line(mut c, x1, y1, x0, y1, st)
+    logo_line(mut c, x0, y1, x0, y0, st)
+}
+
+/// Pinta la marca de un harness centrada en un canvas de `size` puntos.
+pub fn paint_harness_logo(mut c: ui.canvas.Ctx, size: f32, id: str, color: ui.Color, weight: f32) {
+    let s = size * 0.5
+    let cx = s
+    let cy = s
+    let ink = logo_stroke(color, weight)
+    if wf.app.harness_logos.svg(id.clone()).is_none() {
+        wf.app.icons.paint_at(mut c, cx, cy, size, .Bot, color, weight)
+        return
+    }
+    if id == "claude-code" {
+        for i in 0..8u64 {
+            let angle = i.to_f32() * 6.2831855 / 8.0
+            let cs = std.f32.cos(angle)
+            let sn = std.f32.sin(angle)
+            let inner = if i % 2u64 == 0u64 { 0.20 } else { 0.16 }
+            let outer = if i % 2u64 == 0u64 { 0.74 } else { 0.58 }
+            logo_line(mut c, cx + cs * inner * s, cy + sn * inner * s, cx + cs * outer * s, cy + sn * outer * s, ink)
+        }
+        return
+    }
+    if id == "claude-desktop" {
+        logo_line(mut c, cx - 0.62 * s, cy + 0.64 * s, cx - 0.14 * s, cy - 0.66 * s, ink)
+        logo_line(mut c, cx - 0.14 * s, cy - 0.66 * s, cx + 0.14 * s, cy - 0.66 * s, ink)
+        logo_line(mut c, cx + 0.14 * s, cy - 0.66 * s, cx + 0.62 * s, cy + 0.64 * s, ink)
+        logo_line(mut c, cx - 0.40 * s, cy + 0.24 * s, cx + 0.40 * s, cy + 0.24 * s, ink)
+        return
+    }
+    if id == "codex" {
+        for i in 0..6u64 {
+            let a = i.to_f32() * 6.2831855 / 6.0 + 0.5235988
+            let b = a + 6.2831855 / 6.0
+            logo_line(mut c, cx + std.f32.cos(a) * 0.66 * s, cy + std.f32.sin(a) * 0.66 * s, cx + std.f32.cos(b) * 0.66 * s, cy + std.f32.sin(b) * 0.66 * s, ink)
+        }
+        for i in 0..3u64 {
+            let a = i.to_f32() * 6.2831855 / 3.0 - 0.5235988
+            let b = a + 6.2831855 / 3.0
+            logo_line(mut c, cx + std.f32.cos(a) * 0.46 * s, cy + std.f32.sin(a) * 0.46 * s, cx + std.f32.cos(b) * 0.46 * s, cy + std.f32.sin(b) * 0.46 * s, ink)
+        }
+        return
+    }
+    if id == "cursor" {
+        logo_line(mut c, cx - 0.30 * s, cy - 0.68 * s, cx + 0.58 * s, cy + 0.12 * s, ink)
+        logo_line(mut c, cx + 0.58 * s, cy + 0.12 * s, cx + 0.08 * s, cy + 0.16 * s, ink)
+        logo_line(mut c, cx + 0.08 * s, cy + 0.16 * s, cx + 0.34 * s, cy + 0.66 * s, ink)
+        logo_line(mut c, cx + 0.34 * s, cy + 0.66 * s, cx + 0.08 * s, cy + 0.72 * s, ink)
+        logo_line(mut c, cx + 0.08 * s, cy + 0.72 * s, cx - 0.16 * s, cy + 0.24 * s, ink)
+        logo_line(mut c, cx - 0.16 * s, cy + 0.24 * s, cx - 0.56 * s, cy + 0.42 * s, ink)
+        logo_line(mut c, cx - 0.56 * s, cy + 0.42 * s, cx - 0.30 * s, cy - 0.68 * s, ink)
+        return
+    }
+    if id == "opencode" {
+        logo_rect(mut c, cx - 0.67 * s, cy - 0.83 * s, cx + 0.67 * s, cy + 0.83 * s, ink)
+        logo_rect(mut c, cx - 0.33 * s, cy - 0.50 * s, cx + 0.33 * s, cy + 0.50 * s, ink)
+        return
+    }
+    if id == "pi" {
+        logo_line(mut c, cx - 0.50 * s, cy - 0.50 * s, cx + 0.56 * s, cy - 0.50 * s, ink)
+        logo_line(mut c, cx - 0.20 * s, cy - 0.50 * s, cx - 0.20 * s, cy + 0.62 * s, ink)
+        logo_line(mut c, cx + 0.36 * s, cy - 0.50 * s, cx + 0.36 * s, cy + 0.46 * s, ink)
+        logo_line(mut c, cx + 0.16 * s, cy + 0.46 * s, cx + 0.36 * s, cy + 0.46 * s, ink)
+        return
+    }
+    if id == "antigravity" {
+        c.cubic_bezier(
+            ui.canvas.Pt.new(cx - 0.62 * s, cy + 0.66 * s),
+            ui.canvas.Pt.new(cx - 0.34 * s, cy + 0.30 * s),
+            ui.canvas.Pt.new(cx - 0.20 * s, cy - 0.24 * s),
+            ui.canvas.Pt.new(cx, cy - 0.68 * s),
+            ink,
+        )
+        c.cubic_bezier(
+            ui.canvas.Pt.new(cx, cy - 0.68 * s),
+            ui.canvas.Pt.new(cx + 0.20 * s, cy - 0.24 * s),
+            ui.canvas.Pt.new(cx + 0.34 * s, cy + 0.30 * s),
+            ui.canvas.Pt.new(cx + 0.62 * s, cy + 0.66 * s),
+            ink,
+        )
+        return
+    }
+    if id == "vscode" {
+        logo_line(mut c, cx + 0.58 * s, cy - 0.66 * s, cx + 0.58 * s, cy + 0.66 * s, ink)
+        logo_line(mut c, cx + 0.58 * s, cy - 0.66 * s, cx - 0.60 * s, cy - 0.12 * s, ink)
+        logo_line(mut c, cx - 0.60 * s, cy - 0.12 * s, cx - 0.20 * s, cy, ink)
+        logo_line(mut c, cx - 0.20 * s, cy, cx - 0.60 * s, cy + 0.12 * s, ink)
+        logo_line(mut c, cx - 0.60 * s, cy + 0.12 * s, cx + 0.58 * s, cy + 0.66 * s, ink)
+        return
+    }
+    wf.app.icons.paint_at(mut c, cx, cy, size, .Bot, color, weight)
+}
+
+/// Dibuja la marca de un harness en un canvas cuadrado de `size` puntos.
+pub fn harness_logo_view<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    id: str,
+    size: f32,
+    color: ui.Color,
+    weight: f32,
+) {
+    v.canvas_static(key, ui.Size { w: size, h: size }, |mut c| {
+        paint_harness_logo(mut c, size, id.clone(), color, weight)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -981,12 +1093,7 @@ pub fn AgentsPanel.connect(
             return
         },
     }
-    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
-    let report: Result<wf.agents.Report, str> = try {
-        .Ok(wf.agents.write.register(spec.clone(), command.clone())?)
-    } catch {
-        e => .Err("${e}")
-    }
+    let report = wf.app.auto_host.register_harness(spec.id.clone(), exe.clone())
     panel.reload(catalog.clone())
     panel.select(spec.id.clone())
     match report {
@@ -1026,12 +1133,7 @@ pub fn AgentsPanel.write_server(
             return
         },
     }
-    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
-    let report: Result<wf.agents.Report, str> = try {
-        .Ok(wf.agents.write.register(spec.clone(), command.clone())?)
-    } catch {
-        e => .Err("${e}")
-    }
+    let report = wf.app.auto_host.register_harness(spec.id.clone(), exe.clone())
     panel.reload(catalog.clone())
     match report {
         .Ok(done) => panel.note(catalog.t_args(
@@ -1068,14 +1170,7 @@ pub fn AgentsPanel.apply_picked_config(
             return
         },
     }
-    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
-    let report: Result<wf.agents.Report, str> = try {
-        let done = wf.agents.write.register_at(spec.clone(), command.clone(), path.clone())?
-        let _saved = wf.agents.write.save_path(spec.id.clone(), path.clone())?
-        .Ok(done)
-    } catch {
-        e => .Err("${e}")
-    }
+    let report = wf.app.auto_host.register_harness_at(spec.id.clone(), exe.clone(), path.clone())
     panel.reload(catalog.clone())
     match report {
         .Ok(done) => panel.note(catalog.t_args(
@@ -1681,7 +1776,7 @@ priv fn draw_client_row(
             justify: .Center,
             style: avatar_st
         }, { mut v =>
-            wf.app.uix.icon_view(mut v, "glyph", 18.0 * scale, .Agents, pal.fg_muted, 1.7)
+            harness_logo_view(mut v, "glyph", id.clone(), 18.0 * scale, pal.fg_muted, 1.7)
         })
         v.col("agent-info-${index}", ui.Box {
             w: .Fill,

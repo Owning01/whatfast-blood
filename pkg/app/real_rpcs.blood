@@ -1,0 +1,176 @@
+// Pure, reusable helpers for the real-mode RPC layer.
+//
+// They have no capabilities and no UI state: shell.blood calls them to map a
+// failed pending request to an error toast, to merge paginated message
+// windows without duplicates, and to throttle typing signals.
+namespace wf.app.real_rpcs
+
+/// The minimum time between two typing signals to the same conversation.
+pub const TYPING_THROTTLE_MS: i64 = 3000i64
+
+/// The user-facing error toast for a failed or timed-out pending request.
+///
+/// Every PendingRequest variant has its own message. When the backend gave a
+/// detail (err_msg), it is appended after the action that failed.
+pub fn error_toast_for_pending(pending: wf.app.rpc.PendingRequest, err_msg: str) -> str {
+    let base: str = match pending {
+        .Hello => "The local backend did not answer",
+        .Auth => "The account state could not be loaded",
+        .Pairing => "The pairing request failed",
+        .Chats { .. } => "The chats could not be loaded",
+        .Messages { .. } => "The messages could not be loaded",
+        .Search { .. } => "The search failed",
+        .OpenContact => "The contact could not be opened",
+        .MessagesAround { .. } => "The message could not be found",
+        .OpenMessageWindow { .. } => "The messages could not be loaded",
+        .MessagesAfter { .. } => "The new messages could not be loaded",
+        .Avatar { .. } => "The chat photo could not be loaded",
+        .ParticipantAvatar { .. } => "The participant photo could not be loaded",
+        .ChatInfo { .. } => "The chat information could not be loaded",
+        .ChatMedia { .. } => "The chat media could not be loaded",
+        .MentionDirectory { .. } => "The mentions could not be loaded",
+        .SetTyping => "The typing status could not be sent",
+        .CreateGroup => "The group could not be created",
+        .SendText { .. } => "The message could not be sent",
+        .SendImage { .. } => "The photo could not be sent",
+        .SendZap { .. } => "The Zap could not be sent",
+        .SendSticker => "The sticker could not be sent",
+        .InteractiveReply { .. } => "The reply could not be sent",
+        .MessageImage { .. } => "The photo could not be downloaded",
+        .BotPicture { .. } => "The picture could not be loaded",
+        .SendReaction { .. } => "The reaction could not be sent",
+        .RepairRecentReactions { .. } => "Recent reactions could not be repaired",
+        .MarkRead { .. } => "The read receipt could not be sent",
+        .Logout => "The account could not be logged out",
+        .CallPlace => "The call could not connect",
+        .CallAccept => "The call could not be answered",
+        .CallReject => "The call could not be rejected",
+        .CallHangup => "The call could not be ended",
+        .CallMute => "The call could not be muted",
+        .CallAudio => "The call audio could not be sent",
+        .CallVideo => "The call video could not be sent",
+        .SyncStatus => "The sync status could not be loaded",
+        .OlderHistory { .. } => "The old messages could not be loaded",
+        .HistoryCoverage { .. } => "The history coverage could not be loaded",
+        .HistoryOverview => "The history summary could not be loaded",
+        .IntegrityStatus => "The cache status could not be checked",
+        .RepairLocalCache => "The local cache could not be repaired",
+        .StorageUsage => "The storage usage could not be loaded",
+        .ClearMediaCache => "The media cache could not be cleared",
+        .Reconnect => "Reconnect failed",
+        .SendAttachment { .. } => "The file could not be sent",
+        .MessageAttachment { .. } => "The file could not be downloaded",
+        .MessageSound { .. } => "The sound could not be downloaded",
+        .Stickers => "The sticker library could not be loaded",
+        .SendStickerFromLibrary { .. } => "The sticker could not be sent",
+        .SendContact { .. } => "The contact could not be sent",
+        .JoinGroup { .. } => "The group could not be joined",
+        .ForwardMessage { .. } => "The message could not be forwarded",
+        .EditMessage { .. } => "The message could not be edited",
+        .DeleteMessage { .. } => "The message could not be deleted",
+        .SetMessagePin { .. } => "The message could not be pinned",
+        .PinnedMessages { .. } => "The pinned messages could not be loaded",
+        .CreatePoll { .. } => "The poll could not be created",
+        .VotePoll { .. } => "The vote could not be sent",
+        .Statuses => "The statuses could not be loaded",
+        .SubscribeNewsletter => "The channel could not be subscribed",
+        .Newsletters => "The channels could not be loaded",
+        .NewsletterMessages { .. } => "The channel posts could not be loaded",
+        .UnsubscribeNewsletter { .. } => "The channel could not be unsubscribed",
+        .SetChatPin { .. } => "The chat could not be pinned",
+        .SetChatArchive { .. } => "The chat could not be archived",
+        .SetChatMute { .. } => "The chat could not be muted",
+        .SetChatBlock { .. } => "The chat could not be blocked",
+        .ClearChat { .. } => "The chat could not be cleared",
+        .DeleteChat { .. } => "The chat could not be deleted",
+        .Shutdown => "The local backend could not be stopped",
+        .AgentAsk { .. } => "The agent did not answer",
+        .Schedules => "The automations could not be read",
+        .SchedulePut => "The task could not be saved",
+        .SchedulePause { .. } => "The task could not be paused",
+        .ScheduleRemove { .. } => "The task could not be removed",
+        .LinkPreview { .. } => "The link preview could not be loaded",
+    }
+    if err_msg.is_empty() {
+        "${base}. Try again."
+    } else {
+        "${base}: ${err_msg}"
+    }
+}
+
+/// Merges two message lists (existing thread and an incoming page/window).
+///
+/// Duplicate ids are collapsed, with the incoming copy winning. The result is
+/// sorted ascending by timestamp_ms and then by message id, like the store.
+pub fn merge_message_window(
+    existing: Vec<wf.protocol.Message>,
+    incoming: Vec<wf.protocol.Message>,
+) -> Vec<wf.protocol.Message> {
+    let merged: Vec<wf.protocol.Message> = []
+    for i in 0..existing.len() {
+        let message = existing[i].clone()
+        merge_upsert(mut merged, message)
+    }
+    for i in 0..incoming.len() {
+        let message = incoming[i].clone()
+        merge_upsert(mut merged, message)
+    }
+    merge_sort_messages(mut merged)
+    merged
+}
+
+/// Whether a typing signal may be sent now.
+///
+/// A non-positive last_sent_ms is the "never sent" marker and always allows
+/// the first signal. After that, at least TYPING_THROTTLE_MS must elapse.
+pub fn should_send_typing(last_sent_ms: i64, now_ms: i64) -> bool {
+    if last_sent_ms <= 0i64 {
+        return true
+    }
+    now_ms - last_sent_ms >= TYPING_THROTTLE_MS
+}
+
+priv fn merge_upsert(mut merged: Vec<wf.protocol.Message>, message: wf.protocol.Message) {
+    for i in 0..merged.len() {
+        if merged[i].id == message.id {
+            merged[i] = message.clone()
+            return
+        }
+    }
+    merged.push(message.clone())
+}
+
+priv fn merge_message_before(left: wf.protocol.Message, right: wf.protocol.Message) -> bool {
+    if left.timestamp_ms != right.timestamp_ms {
+        return left.timestamp_ms < right.timestamp_ms
+    }
+    merge_str_less(left.id, right.id)
+}
+
+priv fn merge_sort_messages(mut messages: Vec<wf.protocol.Message>) {
+    let i: u64 = 1u64
+    while i < messages.len() {
+        let j: u64 = i
+        while j > 0u64 {
+            let before = merge_message_before(messages[j], messages[j - 1u64])
+            if !before {
+                break
+            }
+            messages.swap(j, j - 1u64)
+            j -= 1u64
+        }
+        i += 1u64
+    }
+}
+
+priv fn merge_str_less(a: str, b: str) -> bool {
+    let ab: [u8] = a
+    let bb: [u8] = b
+    let n = if ab.len < bb.len { ab.len } else { bb.len }
+    for i in 0..n {
+        if ab[i] != bb[i] {
+            return ab[i] < bb[i]
+        }
+    }
+    ab.len < bb.len
+}

@@ -722,6 +722,10 @@ pub fn bubble_text_of(m: wf.protocol.Message, catalog: wf.i18n.Catalog) -> str {
     if is_sticker(m) || is_view_once(m) {
         return ""
     }
+    match wf.app.calllog.bubble_label(m.clone(), catalog) {
+        .Some(label) => return label,
+        .None => (),
+    }
     match m.content {
         .Some(.Poll(_)) => return "",
         .Some(.Location(_)) => return "",
@@ -781,6 +785,25 @@ pub fn status_icon(glyph: wf.app.helpers.StatusGlyph) -> wf.app.icons.Icon {
         .Read => .DoubleCheck,
         .Failed => .Info,
     }
+}
+
+/// El icono de un aviso de llamada: camara para video, auricular para voz.
+pub fn call_log_icon(log: wf.app.calllog.CallLog) -> wf.app.icons.Icon {
+    if log.video {
+        .VideoCall
+    } else {
+        .Phone
+    }
+}
+
+/// El color del icono de una llamada: rojo si se perdio, acento si no.
+pub fn call_log_icon_color(log: wf.app.calllog.CallLog, pal: wf.app.theme.Palette) -> ui.Color {
+    if log.missed { pal.danger } else { pal.accent }
+}
+
+/// El color del texto de una llamada: rojo si se perdio, el texto normal si no.
+pub fn call_log_text_color(log: wf.app.calllog.CallLog, pal: wf.app.theme.Palette, fg: ui.Color) -> ui.Color {
+    if log.missed { pal.danger } else { fg }
 }
 
 /// La hora de la burbuja en la zona del contexto.
@@ -1572,24 +1595,37 @@ priv fn bubble_surface<Msg>(
             }
             _ => (),
         }
+        let call_log = if m.revoked {
+            Option<wf.app.calllog.CallLog>.None
+        } else {
+            wf.app.calllog.CallLog.of(m.clone())
+        }
         let text_drawn = false
-        if !m.revoked {
-            match m.content {
-                .Some(.Text(tc)) => {
-                    let raw = tc.text
-                    if plain_single_line(raw)
-                        && !(ctx.emoji.enabled && wf.app.emoji_color.has_emoji(raw))
-                        && !use_document(raw, ctx)
-                    {
-                        let body_st = v.style(ui.Style {
-                            color: .Some(fg)
-                            font: ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR)
-                        })
-                        v.text_box("${key}-text-wrap", raw, ui.Sizing.Hug, ui.Sizing.Hug, body_st)
-                        text_drawn = true
+        match call_log {
+            .Some(log) => {
+                call_log_row(mut v, "${key}-call", log, ctx, fg)
+                text_drawn = true
+            }
+            .None => {
+                if !m.revoked {
+                    match m.content {
+                        .Some(.Text(tc)) => {
+                            let raw = tc.text
+                            if plain_single_line(raw)
+                                && !(ctx.emoji.enabled && wf.app.emoji_color.has_emoji(raw))
+                                && !use_document(raw, ctx)
+                            {
+                                let body_st = v.style(ui.Style {
+                                    color: .Some(fg)
+                                    font: ui.Font.sized(BUBBLE_FONT_SIZE * scale, ui.FACE_REGULAR)
+                                })
+                                v.text_box("${key}-text-wrap", raw, ui.Sizing.Hug, ui.Sizing.Hug, body_st)
+                                text_drawn = true
+                            }
+                        }
+                        _ => ()
                     }
                 }
-                _ => ()
             }
         }
         if !text_drawn {
@@ -1680,6 +1716,31 @@ priv fn forwarded_badge<Msg>(mut v: ui.View<Msg>, key: str, ctx: BubbleCtx) {
     v.row("${key}-row", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 * scale }, { mut v =>
         wf.app.uix.icon_view(mut v, "${key}-ic", 12.0 * scale, .Forward, muted, 1.6)
         v.text_box("${key}-label", label.clone(), ui.Sizing.Hug, ui.Sizing.Hug, st)
+    })
+}
+
+priv fn call_log_row<Msg>(
+    mut v: ui.View<Msg>,
+    key: str,
+    log: wf.app.calllog.CallLog,
+    ctx: BubbleCtx,
+    fg: ui.Color,
+) {
+    let scale = effective_scale(ctx)
+    let label = wf.app.calllog.CallLog.label(log, ctx.catalog)
+    let icon = call_log_icon(log)
+    let icon_color = call_log_icon_color(log, ctx.pal)
+    let label_color = call_log_text_color(log, ctx.pal, fg)
+    let label_st = v.style(wf.app.theme.text_style(BUBBLE_FONT_SIZE * scale, label_color))
+    v.row("${key}-row", ui.Box {
+        w: .Hug
+        h: .Hug
+        max_w: text_width(ctx)
+        align: .Center
+        gap: 6.0 * scale
+    }, { mut v =>
+        wf.app.uix.icon_view(mut v, "${key}-ic", 15.0 * scale, icon, icon_color, 1.6)
+        v.text_box("${key}-label", label, ui.Sizing.Hug, ui.Sizing.Hug, label_st)
     })
 }
 

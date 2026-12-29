@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <math.h>
 #else
 #include <string.h>
 #endif
@@ -2740,6 +2741,577 @@ int32_t wf_win_vposter_poll(uint8_t *out, uint64_t cap) {
     return (int32_t)need;
 }
 
+/* ------------------------------------------------------------------------- */
+/* window subclass registry (shared by tray and drag & drop)                 */
+/* ------------------------------------------------------------------------- */
+
+#define WF_SUBCLASS_MAX 8
+#define WF_SUBCLASS_TRAY 1
+#define WF_SUBCLASS_DROP 2
+
+typedef struct {
+    HWND hwnd;
+    WNDPROC old_proc;
+    int kind;
+} WfSubclassEntry;
+
+static WfSubclassEntry g_subclasses[WF_SUBCLASS_MAX];
+
+static WNDPROC wf_subclass_old_proc(HWND hwnd, int kind) {
+    for (int i = 0; i < WF_SUBCLASS_MAX; i++) {
+        if (g_subclasses[i].hwnd == hwnd && g_subclasses[i].kind == kind) {
+            return g_subclasses[i].old_proc;
+        }
+    }
+    return NULL;
+}
+
+static int wf_subclass_install(HWND hwnd, int kind, WNDPROC proc) {
+    for (int i = 0; i < WF_SUBCLASS_MAX; i++) {
+        if (g_subclasses[i].hwnd == hwnd && g_subclasses[i].kind == kind) return 1;
+    }
+    int slot = -1;
+    for (int i = 0; i < WF_SUBCLASS_MAX; i++) {
+        if (g_subclasses[i].hwnd == NULL) { slot = i; break; }
+    }
+    if (slot < 0) return 0;
+    SetLastError(0);
+    LONG_PTR old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)proc);
+    if (old == 0 && GetLastError() != 0) return 0;
+    g_subclasses[slot].hwnd = hwnd;
+    g_subclasses[slot].old_proc = (WNDPROC)old;
+    g_subclasses[slot].kind = kind;
+    return 1;
+}
+
+static void wf_subclass_remove(HWND hwnd, int kind, WNDPROC proc) {
+    for (int i = 0; i < WF_SUBCLASS_MAX; i++) {
+        if (g_subclasses[i].hwnd == hwnd && g_subclasses[i].kind == kind) {
+            if ((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == proc) {
+                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)g_subclasses[i].old_proc);
+                g_subclasses[i].hwnd = NULL;
+                g_subclasses[i].old_proc = NULL;
+                g_subclasses[i].kind = 0;
+            }
+            return;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* microphone capture via winmm waveIn (16 kHz mono 16-bit PCM)              */
+/* ------------------------------------------------------------------------- */
+
+#define WF_MIC_RATE 16000u
+#define WF_MIC_CHANNELS 1u
+#define WF_MIC_BITS 16u
+#define WF_MIC_SLOTS 8
+#define WF_MIC_SLOT_BYTES 3200u /* 100 ms per buffer at 32 KB/s */
+#define WF_MIC_MAX_BYTES (16u * 1024u * 1024u)
+
+static SRWLOCK g_mic_lock = SRWLOCK_INIT;
+static HWAVEIN g_mic_wavein = NULL;
+static HANDLE g_mic_event = NULL;
+static HANDLE g_mic_thread = NULL;
+static WAVEHDR g_mic_hdr[WF_MIC_SLOTS];
+static uint8_t *g_mic_slot_data[WF_MIC_SLOTS];
+static volatile LONG g_mic_active = 0;
+static volatile LONG g_mic_stop = 0;
+static volatile LONG g_mic_level = 0;
+static uint8_t *g_mic_pcm = NULL;
+static size_t g_mic_len = 0;
+static size_t g_mic_cap = 0;
+
+static void wf_mic_append(const uint8_t *data, size_t bytes) {
+    if (!data || bytes == 0) return;
+    if (g_mic_len >= WF_MIC_MAX_BYTES) return;
+    if (bytes > WF_MIC_MAX_BYTES - g_mic_len) bytes = WF_MIC_MAX_BYTES - g_mic_len;
+    if (g_mic_len + bytes > g_mic_cap) {
+        size_t nc = g_mic_cap ? g_mic_cap : 65536u;
+        while (nc < g_mic_len + bytes) nc *= 2u;
+        if (nc > WF_MIC_MAX_BYTES) nc = WF_MIC_MAX_BYTES;
+        uint8_t *nb = (uint8_t *)realloc(g_mic_pcm, nc);
+        if (!nb) return;
+        g_mic_pcm = nb;
+        g_mic_cap = nc;
+    }
+    memcpy(g_mic_pcm + g_mic_len, data, bytes);
+    g_mic_len += bytes;
+}
+
+/* RMS of the latest PCM chunk mapped to 0..100. */
+static int32_t wf_mic_rms_level(const uint8_t *data, size_t bytes) {
+    size_t samples = bytes / 2u;
+    if (!data || samples == 0) return 0;
+    double sum = 0.0;
+    for (size_t i = 0; i < samples; i++) {
+        int16_t s = (int16_t)((uint16_t)data[i * 2u] | ((uint16_t)data[i * 2u + 1u] << 8));
+        double v = (double)s / 32768.0;
+        sum += v * v;
+    }
+    double rms = sqrt(sum / (double)samples);
+    if (rms < 0.0) rms = 0.0;
+    if (rms > 1.0) rms = 1.0;
+    int32_t lvl = (int32_t)(rms * 100.0 + 0.5);
+    if (lvl < 0) lvl = 0;
+    if (lvl > 100) lvl = 100;
+    return lvl;
+}
+
+static DWORD WINAPI wf_mic_worker(LPVOID unused) {
+    (void)unused;
+    while (InterlockedCompareExchange(&g_mic_stop, 0, 0) == 0) {
+        if (g_mic_event) WaitForSingleObject(g_mic_event, 10);
+        AcquireSRWLockExclusive(&g_mic_lock);
+        if (g_mic_wavein) {
+            for (int i = 0; i < WF_MIC_SLOTS; i++) {
+                WAVEHDR *h = &g_mic_hdr[i];
+                if (g_mic_slot_data[i] == NULL) continue;
+                if ((h->dwFlags & WHDR_DONE) == 0) continue;
+                DWORD got = h->dwBytesRecorded;
+                if (got > WF_MIC_SLOT_BYTES) got = WF_MIC_SLOT_BYTES;
+                if (got > 0) {
+                    wf_mic_append(h->lpData, (size_t)got);
+                    int32_t lvl = wf_mic_rms_level(h->lpData, (size_t)got);
+                    InterlockedExchange(&g_mic_level, lvl);
+                }
+                if (InterlockedCompareExchange(&g_mic_stop, 0, 0) == 0) {
+                    waveInUnprepareHeader(g_mic_wavein, h, sizeof(WAVEHDR));
+                    memset(h, 0, sizeof(WAVEHDR));
+                    h->lpData = (LPSTR)g_mic_slot_data[i];
+                    h->dwBufferLength = WF_MIC_SLOT_BYTES;
+                    if (waveInPrepareHeader(g_mic_wavein, h, sizeof(WAVEHDR)) != MMSYSERR_NOERROR ||
+                        waveInAddBuffer(g_mic_wavein, h, sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
+                        memset(h, 0, sizeof(WAVEHDR));
+                    }
+                }
+            }
+        }
+        ReleaseSRWLockExclusive(&g_mic_lock);
+    }
+    return 0;
+}
+
+static void wf_mic_teardown(void) {
+    InterlockedExchange(&g_mic_stop, 1);
+    if (g_mic_thread) {
+        WaitForSingleObject(g_mic_thread, 5000);
+        CloseHandle(g_mic_thread);
+        g_mic_thread = NULL;
+    }
+    if (g_mic_wavein) {
+        waveInReset(g_mic_wavein);
+        for (int i = 0; i < WF_MIC_SLOTS; i++) {
+            if (g_mic_hdr[i].dwFlags & WHDR_PREPARED) {
+                waveInUnprepareHeader(g_mic_wavein, &g_mic_hdr[i], sizeof(WAVEHDR));
+            }
+            memset(&g_mic_hdr[i], 0, sizeof(WAVEHDR));
+        }
+        waveInClose(g_mic_wavein);
+        g_mic_wavein = NULL;
+    }
+    for (int i = 0; i < WF_MIC_SLOTS; i++) {
+        if (g_mic_slot_data[i]) {
+            free(g_mic_slot_data[i]);
+            g_mic_slot_data[i] = NULL;
+        }
+    }
+    if (g_mic_event) {
+        CloseHandle(g_mic_event);
+        g_mic_event = NULL;
+    }
+    InterlockedExchange(&g_mic_active, 0);
+    InterlockedExchange(&g_mic_level, 0);
+}
+
+/* Stops and closes any running capture, then frees the slot buffers. */
+int32_t wf_win_mic_start(void) {
+    if (InterlockedCompareExchange(&g_mic_active, 0, 0) != 0) return 0;
+    if (g_mic_wavein || g_mic_thread || g_mic_event) wf_mic_teardown();
+    AcquireSRWLockExclusive(&g_mic_lock);
+    if (g_mic_pcm) {
+        free(g_mic_pcm);
+        g_mic_pcm = NULL;
+    }
+    g_mic_len = 0;
+    g_mic_cap = 0;
+    ReleaseSRWLockExclusive(&g_mic_lock);
+    InterlockedExchange(&g_mic_level, 0);
+
+    WAVEFORMATEX fmt;
+    memset(&fmt, 0, sizeof(fmt));
+    fmt.wFormatTag = WAVE_FORMAT_PCM;
+    fmt.nChannels = (WORD)WF_MIC_CHANNELS;
+    fmt.nSamplesPerSec = WF_MIC_RATE;
+    fmt.wBitsPerSample = (WORD)WF_MIC_BITS;
+    fmt.nBlockAlign = (WORD)(WF_MIC_CHANNELS * (WF_MIC_BITS / 8u));
+    fmt.nAvgBytesPerSec = WF_MIC_RATE * (DWORD)fmt.nBlockAlign;
+    fmt.cbSize = 0;
+
+    g_mic_event = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!g_mic_event) return 0;
+    MMRESULT mr = waveInOpen(&g_mic_wavein, WAVE_MAPPER, &fmt, (DWORD_PTR)g_mic_event, 0, CALLBACK_EVENT);
+    if (mr != MMSYSERR_NOERROR) {
+        g_mic_wavein = NULL;
+        CloseHandle(g_mic_event);
+        g_mic_event = NULL;
+        return 0;
+    }
+    memset(g_mic_hdr, 0, sizeof(g_mic_hdr));
+    int ok = 1;
+    for (int i = 0; i < WF_MIC_SLOTS; i++) {
+        g_mic_slot_data[i] = (uint8_t *)malloc(WF_MIC_SLOT_BYTES);
+        if (!g_mic_slot_data[i]) { ok = 0; break; }
+        g_mic_hdr[i].lpData = (LPSTR)g_mic_slot_data[i];
+        g_mic_hdr[i].dwBufferLength = WF_MIC_SLOT_BYTES;
+        if (waveInPrepareHeader(g_mic_wavein, &g_mic_hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) { ok = 0; break; }
+        if (waveInAddBuffer(g_mic_wavein, &g_mic_hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) { ok = 0; break; }
+    }
+    if (!ok) {
+        wf_mic_teardown();
+        return 0;
+    }
+    InterlockedExchange(&g_mic_stop, 0);
+    g_mic_thread = CreateThread(NULL, 0, wf_mic_worker, NULL, 0, NULL);
+    if (!g_mic_thread) {
+        wf_mic_teardown();
+        return 0;
+    }
+    mr = waveInStart(g_mic_wavein);
+    if (mr != MMSYSERR_NOERROR) {
+        wf_mic_teardown();
+        return 0;
+    }
+    InterlockedExchange(&g_mic_active, 1);
+    return 1;
+}
+
+int32_t wf_win_mic_level(void) {
+    if (InterlockedCompareExchange(&g_mic_active, 0, 0) == 0) return 0;
+    LONG lvl = InterlockedCompareExchange(&g_mic_level, 0, 0);
+    if (lvl < 0) lvl = 0;
+    if (lvl > 100) lvl = 100;
+    return (int32_t)lvl;
+}
+
+static void wf_put_u16_le(uint8_t *out, uint16_t v) {
+    out[0] = (uint8_t)(v & 0xffu);
+    out[1] = (uint8_t)((v >> 8) & 0xffu);
+}
+
+static void wf_make_wav_header(uint8_t *h, uint32_t rate, uint16_t channels, uint16_t bits, uint32_t data_bytes) {
+    uint16_t block_align = (uint16_t)(channels * (uint16_t)(bits / 8u));
+    uint32_t byte_rate = rate * (uint32_t)block_align;
+    memcpy(h, "RIFF", 4);
+    wf_put_u32_le(h + 4, 36u + data_bytes);
+    memcpy(h + 8, "WAVE", 4);
+    memcpy(h + 12, "fmt ", 4);
+    wf_put_u32_le(h + 16, 16u);
+    wf_put_u16_le(h + 20, 1u); /* WAVE_FORMAT_PCM */
+    wf_put_u16_le(h + 22, channels);
+    wf_put_u32_le(h + 24, rate);
+    wf_put_u32_le(h + 28, byte_rate);
+    wf_put_u16_le(h + 32, block_align);
+    wf_put_u16_le(h + 34, bits);
+    memcpy(h + 36, "data", 4);
+    wf_put_u32_le(h + 40, data_bytes);
+}
+
+static int wf_mic_write_wav(const wchar_t *path, const uint8_t *pcm, size_t pcm_len) {
+    if (pcm_len > 0xFFFFFFF0u) pcm_len = 0xFFFFFFF0u;
+    if (pcm_len & 1u) pcm_len -= 1u;
+    uint8_t header[44];
+    wf_make_wav_header(header, WF_MIC_RATE, WF_MIC_CHANNELS, WF_MIC_BITS, (uint32_t)pcm_len);
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int ok = 1;
+    const uint8_t *parts[2];
+    size_t lens[2];
+    parts[0] = header;
+    lens[0] = 44u;
+    parts[1] = pcm;
+    lens[1] = pcm_len;
+    for (int p = 0; p < 2 && ok; p++) {
+        size_t off = 0;
+        while (off < lens[p]) {
+            DWORD chunk = (DWORD)((lens[p] - off) > 0x100000u ? 0x100000u : (lens[p] - off));
+            DWORD wrote = 0;
+            if (!WriteFile(h, parts[p] + off, chunk, &wrote, NULL) || wrote == 0) { ok = 0; break; }
+            off += (size_t)wrote;
+        }
+    }
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path);
+    return ok;
+}
+
+/* Stops the capture and writes a 44-byte RIFF/WAVE header plus PCM.
+   An empty path cancels and discards the recording. */
+int32_t wf_win_mic_stop_wav(const uint8_t *path, uint64_t len) {
+    wf_mic_teardown();
+    uint8_t *pcm = NULL;
+    size_t pcm_len = 0;
+    AcquireSRWLockExclusive(&g_mic_lock);
+    pcm = g_mic_pcm;
+    pcm_len = g_mic_len;
+    g_mic_pcm = NULL;
+    g_mic_len = 0;
+    g_mic_cap = 0;
+    ReleaseSRWLockExclusive(&g_mic_lock);
+    if (!path || len == 0) {
+        free(pcm);
+        return 1;
+    }
+    wchar_t *wpath = wf_w_from_utf8(path, len);
+    if (!wpath) {
+        free(pcm);
+        return 0;
+    }
+    int ok = wf_mic_write_wav(wpath, pcm, pcm_len);
+    free(wpath);
+    free(pcm);
+    return ok ? 1 : 0;
+}
+
+/* ------------------------------------------------------------------------- */
+/* system tray icon via Shell_NotifyIconW                                    */
+/* ------------------------------------------------------------------------- */
+
+#define WF_SYSTRAY_ICON_ID 1u
+#define WF_SYSTRAY_CALLBACK (WM_APP + 1)
+#define WF_SYSTRAY_QUEUE_CAP 32
+
+static HWND g_systray_hwnd = NULL;
+static int g_systray_icon_added = 0;
+static SRWLOCK g_systray_lock = SRWLOCK_INIT;
+static int32_t g_systray_queue[WF_SYSTRAY_QUEUE_CAP];
+static int g_systray_q_head = 0;
+static int g_systray_q_count = 0;
+
+static void wf_systray_enqueue(int32_t action) {
+    AcquireSRWLockExclusive(&g_systray_lock);
+    if (g_systray_q_count < WF_SYSTRAY_QUEUE_CAP) {
+        int idx = (g_systray_q_head + g_systray_q_count) % WF_SYSTRAY_QUEUE_CAP;
+        g_systray_queue[idx] = action;
+        g_systray_q_count++;
+    }
+    ReleaseSRWLockExclusive(&g_systray_lock);
+}
+
+static LRESULT CALLBACK wf_systray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WF_SYSTRAY_CALLBACK && hwnd == g_systray_hwnd && (UINT)wp == WF_SYSTRAY_ICON_ID) {
+        UINT ev = (UINT)lp;
+        if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
+            wf_systray_enqueue(1);
+        } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
+            HMENU menu = CreatePopupMenu();
+            if (menu) {
+                AppendMenuW(menu, MF_STRING, 1u, L"Open Whatfast");
+                AppendMenuW(menu, MF_STRING, 2u, L"Quit");
+                POINT pt;
+                GetCursorPos(&pt);
+                SetForegroundWindow(hwnd);
+                int cmd = (int)TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                              pt.x, pt.y, 0, hwnd, NULL);
+                PostMessageW(hwnd, WM_NULL, 0, 0);
+                DestroyMenu(menu);
+                if (cmd == 1) wf_systray_enqueue(1);
+                else if (cmd == 2) wf_systray_enqueue(2);
+            }
+        }
+        return 0;
+    }
+    WNDPROC old = wf_subclass_old_proc(hwnd, WF_SUBCLASS_TRAY);
+    if (old) return CallWindowProcW(old, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int32_t wf_win_tray_init(int64_t hwnd_val, const uint8_t *tooltip, uint64_t len) {
+    HWND hwnd = (HWND)(intptr_t)hwnd_val;
+    if (!hwnd || !IsWindow(hwnd)) return 0;
+    if (g_systray_icon_added && g_systray_hwnd != hwnd) return 0;
+    wchar_t *wt = (tooltip && len) ? wf_w_from_utf8(tooltip, len) : NULL;
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = hwnd;
+    nid.uID = WF_SYSTRAY_ICON_ID;
+    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid.uCallbackMessage = WF_SYSTRAY_CALLBACK;
+    nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+    lstrcpynW(nid.szTip, (wt && wt[0]) ? wt : L"Whatfast", (int)(sizeof(nid.szTip) / sizeof(wchar_t)));
+    free(wt);
+    if (g_systray_icon_added) {
+        return Shell_NotifyIconW(NIM_MODIFY, &nid) ? 1 : 0;
+    }
+    if (!wf_subclass_install(hwnd, WF_SUBCLASS_TRAY, wf_systray_wndproc)) return 0;
+    if (!Shell_NotifyIconW(NIM_ADD, &nid)) {
+        wf_subclass_remove(hwnd, WF_SUBCLASS_TRAY, wf_systray_wndproc);
+        return 0;
+    }
+    g_systray_hwnd = hwnd;
+    g_systray_icon_added = 1;
+    return 1;
+}
+
+/* Updates the tooltip. A positive unread count is appended as " (N)". */
+int32_t wf_win_tray_update(const uint8_t *tooltip, uint64_t len, int32_t unread) {
+    if (!g_systray_icon_added || !g_systray_hwnd) return 0;
+    wchar_t *wt = (tooltip && len) ? wf_w_from_utf8(tooltip, len) : NULL;
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_systray_hwnd;
+    nid.uID = WF_SYSTRAY_ICON_ID;
+    nid.uFlags = NIF_TIP;
+    wchar_t suffix[24];
+    suffix[0] = 0;
+    if (unread > 0) wsprintfW(suffix, L" (%d)", (int)unread);
+    size_t suf_len = wcslen(suffix);
+    size_t base_cap = (sizeof(nid.szTip) / sizeof(wchar_t)) - suf_len;
+    lstrcpynW(nid.szTip, (wt && wt[0]) ? wt : L"Whatfast", (int)base_cap);
+    free(wt);
+    if (suf_len > 0) lstrcatW(nid.szTip, suffix);
+    return Shell_NotifyIconW(NIM_MODIFY, &nid) ? 1 : 0;
+}
+
+/* Pops one queued tray action: 0 none, 1 show/focus, 2 quit. */
+int32_t wf_win_tray_poll(void) {
+    int32_t action = 0;
+    AcquireSRWLockExclusive(&g_systray_lock);
+    if (g_systray_q_count > 0) {
+        action = g_systray_queue[g_systray_q_head];
+        g_systray_q_head = (g_systray_q_head + 1) % WF_SYSTRAY_QUEUE_CAP;
+        g_systray_q_count--;
+    }
+    ReleaseSRWLockExclusive(&g_systray_lock);
+    return action;
+}
+
+int32_t wf_win_tray_remove(void) {
+    int ok = 0;
+    if (g_systray_icon_added && g_systray_hwnd) {
+        NOTIFYICONDATAW nid;
+        memset(&nid, 0, sizeof(nid));
+        nid.cbSize = sizeof(nid);
+        nid.hWnd = g_systray_hwnd;
+        nid.uID = WF_SYSTRAY_ICON_ID;
+        ok = Shell_NotifyIconW(NIM_DELETE, &nid) ? 1 : 0;
+        wf_subclass_remove(g_systray_hwnd, WF_SUBCLASS_TRAY, wf_systray_wndproc);
+    }
+    g_systray_icon_added = 0;
+    g_systray_hwnd = NULL;
+    AcquireSRWLockExclusive(&g_systray_lock);
+    g_systray_q_head = 0;
+    g_systray_q_count = 0;
+    ReleaseSRWLockExclusive(&g_systray_lock);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------- */
+/* file drag & drop via DragAcceptFiles + subclassed WM_DROPFILES            */
+/* ------------------------------------------------------------------------- */
+
+#define WF_DROP_QUEUE_CAP 128
+
+static HWND g_drop_hwnd = NULL;
+static SRWLOCK g_drop_lock = SRWLOCK_INIT;
+static char *g_drop_paths[WF_DROP_QUEUE_CAP];
+static int g_drop_head = 0;
+static int g_drop_count = 0;
+
+static void wf_drop_enqueue(const char *path) {
+    size_t n = strlen(path);
+    if (n == 0) return;
+    char *copy = (char *)malloc(n + 1u);
+    if (!copy) return;
+    memcpy(copy, path, n + 1u);
+    AcquireSRWLockExclusive(&g_drop_lock);
+    if (g_drop_count >= WF_DROP_QUEUE_CAP) {
+        char *old = g_drop_paths[g_drop_head];
+        g_drop_paths[g_drop_head] = NULL;
+        g_drop_head = (g_drop_head + 1) % WF_DROP_QUEUE_CAP;
+        g_drop_count--;
+        free(old);
+    }
+    int idx = (g_drop_head + g_drop_count) % WF_DROP_QUEUE_CAP;
+    g_drop_paths[idx] = copy;
+    g_drop_count++;
+    ReleaseSRWLockExclusive(&g_drop_lock);
+}
+
+static void wf_drop_handle_hdrop(HDROP drop) {
+    UINT count = DragQueryFileW(drop, 0xFFFFFFFFu, NULL, 0);
+    for (UINT i = 0; i < count; i++) {
+        UINT len = DragQueryFileW(drop, i, NULL, 0);
+        if (len == 0) continue;
+        wchar_t *wbuf = (wchar_t *)malloc(((size_t)len + 1u) * sizeof(wchar_t));
+        if (!wbuf) continue;
+        UINT got = DragQueryFileW(drop, i, wbuf, len + 1u);
+        if (got > 0) {
+            wbuf[got] = 0;
+            int need = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, NULL, 0, NULL, NULL);
+            if (need > 0) {
+                char *ubuf = (char *)malloc((size_t)need + 1u);
+                if (ubuf) {
+                    WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)got, ubuf, need, NULL, NULL);
+                    ubuf[need] = 0;
+                    wf_drop_enqueue(ubuf);
+                    free(ubuf);
+                }
+            }
+        }
+        free(wbuf);
+    }
+    DragFinish(drop);
+}
+
+static LRESULT CALLBACK wf_drop_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DROPFILES && hwnd == g_drop_hwnd) {
+        wf_drop_handle_hdrop((HDROP)wp);
+        return 0;
+    }
+    WNDPROC old = wf_subclass_old_proc(hwnd, WF_SUBCLASS_DROP);
+    if (old) return CallWindowProcW(old, hwnd, msg, wp, lp);
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int32_t wf_win_drop_enable(int64_t hwnd_val) {
+    HWND hwnd = (HWND)(intptr_t)hwnd_val;
+    if (!hwnd || !IsWindow(hwnd)) return 0;
+    if (g_drop_hwnd && g_drop_hwnd != hwnd) return 0;
+    if (!wf_subclass_install(hwnd, WF_SUBCLASS_DROP, wf_drop_wndproc)) return 0;
+    DragAcceptFiles(hwnd, TRUE);
+    g_drop_hwnd = hwnd;
+    return 1;
+}
+
+/* Pops one dropped path as UTF-8: 0 empty, >0 length, -2 buffer too small. */
+int32_t wf_win_drop_poll(uint8_t *out, uint64_t cap) {
+    char *item = NULL;
+    int32_t rc = 0;
+    AcquireSRWLockExclusive(&g_drop_lock);
+    if (g_drop_count > 0) {
+        char *front = g_drop_paths[g_drop_head];
+        if (front) {
+            size_t n = strlen(front);
+            if ((uint64_t)n > cap) {
+                rc = -2;
+            } else {
+                if (out && n > 0) memcpy(out, front, n);
+                rc = (int32_t)n;
+                g_drop_paths[g_drop_head] = NULL;
+                g_drop_head = (g_drop_head + 1) % WF_DROP_QUEUE_CAP;
+                g_drop_count--;
+                item = front;
+            }
+        }
+    }
+    ReleaseSRWLockExclusive(&g_drop_lock);
+    free(item);
+    return rc;
+}
+
 #else /* !_WIN32 */
 
 /* Safe stubs so non-Windows hosts type-check and link the package. */
@@ -2794,5 +3366,15 @@ int32_t wf_win_decode_image_file_rgba(const uint8_t *p, uint64_t pl, uint32_t m,
 int32_t wf_win_decode_image_mem_rgba(const uint8_t *b, uint64_t bl, uint32_t m, uint8_t *o, uint64_t c) { (void)b;(void)bl;(void)m;(void)o;(void)c; return -1; }
 int32_t wf_win_vposter_request(const uint8_t *p, uint64_t pl, uint32_t m) { (void)p;(void)pl;(void)m; return 0; }
 int32_t wf_win_vposter_poll(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
+
+int32_t wf_win_mic_start(void) { return 0; }
+int32_t wf_win_mic_level(void) { return 0; }
+int32_t wf_win_mic_stop_wav(const uint8_t *p, uint64_t l) { (void)p;(void)l; return 0; }
+int32_t wf_win_tray_init(int64_t h, const uint8_t *t, uint64_t l) { (void)h;(void)t;(void)l; return 0; }
+int32_t wf_win_tray_update(const uint8_t *t, uint64_t l, int32_t u) { (void)t;(void)l;(void)u; return 0; }
+int32_t wf_win_tray_poll(void) { return 0; }
+int32_t wf_win_tray_remove(void) { return 0; }
+int32_t wf_win_drop_enable(int64_t h) { (void)h; return 0; }
+int32_t wf_win_drop_poll(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
 
 #endif

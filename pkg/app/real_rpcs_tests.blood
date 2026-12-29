@@ -1,0 +1,228 @@
+// Pure tests for wf.app.real_rpcs: error toasts for every pending request,
+// windowed message merging and the typing throttle.
+namespace wf.app.real_rpcs_tests
+
+priv fn msg(id: str, ts: i64, body: str) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone(),
+        chat_id: "c1",
+        sender_id: "s1",
+        sender_name: "Sender",
+        timestamp_ms: ts,
+        content: .Some(.Text(wf.protocol.TextContent { text: body.clone() })),
+    }
+}
+
+priv fn pending_request(message: wf.protocol.Message) -> str {
+    match message.content.clone() {
+        .Some(.Text(text)) => text.text.clone(),
+        _ => "",
+    }
+}
+
+priv fn all_pending() -> Vec<wf.app.rpc.PendingRequest> {
+    let out: Vec<wf.app.rpc.PendingRequest> = []
+    out.push(wf.app.rpc.PendingRequest.Hello)
+    out.push(wf.app.rpc.PendingRequest.Auth)
+    out.push(wf.app.rpc.PendingRequest.Pairing)
+    out.push(wf.app.rpc.PendingRequest.Chats { cursor: "" })
+    out.push(wf.app.rpc.PendingRequest.Messages { chat_id: "c1", prepend: false, generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.Search { query: "hola", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.OpenContact)
+    out.push(wf.app.rpc.PendingRequest.MessagesAround { chat_id: "c1", message_id: "m1", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.OpenMessageWindow { chat_id: "c1", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.MessagesAfter { chat_id: "c1", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.Avatar { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.ParticipantAvatar { participant_id: "p1" })
+    out.push(wf.app.rpc.PendingRequest.ChatInfo { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.ChatMedia { chat_id: "c1", category: "photo" })
+    out.push(wf.app.rpc.PendingRequest.MentionDirectory { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.SetTyping)
+    out.push(wf.app.rpc.PendingRequest.CreateGroup)
+    out.push(wf.app.rpc.PendingRequest.SendText {
+        chat_id: "c1",
+        draft_text: "hola",
+        reply_to_message_id: .None,
+        mentions: [],
+        draft_id: .None,
+    })
+    out.push(wf.app.rpc.PendingRequest.SendImage {
+        chat_id: "c1",
+        draft_text: "",
+        reply_to_message_id: .None,
+        image_path: "/tmp/a.png",
+    })
+    out.push(wf.app.rpc.PendingRequest.SendZap { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.SendSticker)
+    out.push(wf.app.rpc.PendingRequest.InteractiveReply { chat_id: "c1", message_id: "m1", label: "ok" })
+    out.push(wf.app.rpc.PendingRequest.MessageImage { chat_id: "c1", message_id: "m1" })
+    out.push(wf.app.rpc.PendingRequest.BotPicture { message_id: "m1", url: "https://img/1.png" })
+    out.push(wf.app.rpc.PendingRequest.SendReaction {
+        chat_id: "c1",
+        message_id: "m1",
+        emoji: "ok",
+        client_reaction_id: "r1",
+        attempt: 0u8,
+    })
+    out.push(wf.app.rpc.PendingRequest.RepairRecentReactions { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.MarkRead { chat_id: "c1", previous_unread: 1u32 })
+    out.push(wf.app.rpc.PendingRequest.Logout)
+    out.push(wf.app.rpc.PendingRequest.CallPlace)
+    out.push(wf.app.rpc.PendingRequest.CallAccept)
+    out.push(wf.app.rpc.PendingRequest.CallReject)
+    out.push(wf.app.rpc.PendingRequest.CallHangup)
+    out.push(wf.app.rpc.PendingRequest.CallMute)
+    out.push(wf.app.rpc.PendingRequest.CallAudio)
+    out.push(wf.app.rpc.PendingRequest.CallVideo)
+    out.push(wf.app.rpc.PendingRequest.SyncStatus)
+    out.push(wf.app.rpc.PendingRequest.OlderHistory { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.HistoryCoverage { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.HistoryOverview)
+    out.push(wf.app.rpc.PendingRequest.IntegrityStatus)
+    out.push(wf.app.rpc.PendingRequest.RepairLocalCache)
+    out.push(wf.app.rpc.PendingRequest.StorageUsage)
+    out.push(wf.app.rpc.PendingRequest.ClearMediaCache)
+    out.push(wf.app.rpc.PendingRequest.Reconnect)
+    out.push(wf.app.rpc.PendingRequest.SendAttachment {
+        chat_id: "c1",
+        draft_text: "",
+        reply_to_message_id: .None,
+        tray_file: .None,
+    })
+    out.push(wf.app.rpc.PendingRequest.MessageAttachment { chat_id: "c1", message_id: "m1" })
+    out.push(wf.app.rpc.PendingRequest.MessageSound { chat_id: "c1", message_id: "m1" })
+    out.push(wf.app.rpc.PendingRequest.Stickers)
+    out.push(wf.app.rpc.PendingRequest.SendStickerFromLibrary { chat_id: "c1", sticker_id: "s1" })
+    out.push(wf.app.rpc.PendingRequest.SendContact { chat_id: "c1", display_name: "Ana" })
+    out.push(wf.app.rpc.PendingRequest.JoinGroup { invite_code: "abc" })
+    out.push(wf.app.rpc.PendingRequest.ForwardMessage { source_chat_id: "c1", message_id: "m1", target_chat_id: "c2" })
+    out.push(wf.app.rpc.PendingRequest.EditMessage { chat_id: "c1", message_id: "m1", draft_text: "nuevo" })
+    out.push(wf.app.rpc.PendingRequest.DeleteMessage { chat_id: "c1", message_id: "m1" })
+    out.push(wf.app.rpc.PendingRequest.SetMessagePin { chat_id: "c1", message_id: "m1", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.PinnedMessages { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.CreatePoll { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.VotePoll { chat_id: "c1", poll_message_id: "m1", generation: 1u64 })
+    out.push(wf.app.rpc.PendingRequest.Statuses)
+    out.push(wf.app.rpc.PendingRequest.SubscribeNewsletter)
+    out.push(wf.app.rpc.PendingRequest.Newsletters)
+    out.push(wf.app.rpc.PendingRequest.NewsletterMessages { jid: "news@newsletter" })
+    out.push(wf.app.rpc.PendingRequest.UnsubscribeNewsletter { jid: "news@newsletter" })
+    out.push(wf.app.rpc.PendingRequest.SetChatPin { chat_id: "c1", previous_pinned: false })
+    out.push(wf.app.rpc.PendingRequest.SetChatArchive { chat_id: "c1", previous_archived: false })
+    out.push(wf.app.rpc.PendingRequest.SetChatMute { chat_id: "c1", previous_muted: false, previous_mute_until_ms: 0i64 })
+    out.push(wf.app.rpc.PendingRequest.SetChatBlock { chat_id: "c1", previous_blocked: false })
+    out.push(wf.app.rpc.PendingRequest.ClearChat { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.DeleteChat { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.Shutdown)
+    out.push(wf.app.rpc.PendingRequest.AgentAsk { chat_id: "c1" })
+    out.push(wf.app.rpc.PendingRequest.Schedules)
+    out.push(wf.app.rpc.PendingRequest.SchedulePut)
+    out.push(wf.app.rpc.PendingRequest.SchedulePause { id: 7i64 })
+    out.push(wf.app.rpc.PendingRequest.ScheduleRemove { id: 7i64 })
+    out.push(wf.app.rpc.PendingRequest.LinkPreview { url: "https://example.com" })
+    out
+}
+
+test "error_toast_for_pending covers every pending variant" {
+    let all = all_pending()
+    assert all.len() == 76u64
+    for i in 0..all.len() {
+        let empty = wf.app.real_rpcs.error_toast_for_pending(all[i].clone(), "")
+        assert !empty.is_empty()
+        let detail = wf.app.real_rpcs.error_toast_for_pending(all[i].clone(), "detail")
+        assert !detail.is_empty()
+    }
+}
+
+test "error_toast_for_pending formats the detail and previously unhandled variants" {
+    let search = wf.app.real_rpcs.error_toast_for_pending(
+        wf.app.rpc.PendingRequest.Search { query: "x", generation: 1u64 },
+        "timeout",
+    )
+    assert search == "The search failed: timeout"
+    let typing = wf.app.real_rpcs.error_toast_for_pending(wf.app.rpc.PendingRequest.SetTyping, "")
+    assert typing == "The typing status could not be sent. Try again."
+    let pin = wf.app.real_rpcs.error_toast_for_pending(
+        wf.app.rpc.PendingRequest.SetChatPin { chat_id: "c1", previous_pinned: false },
+        "boom",
+    )
+    assert pin == "The chat could not be pinned: boom"
+    let reaction = wf.app.real_rpcs.error_toast_for_pending(
+        wf.app.rpc.PendingRequest.SendReaction {
+            chat_id: "c1",
+            message_id: "m1",
+            emoji: "ok",
+            client_reaction_id: "r1",
+            attempt: 0u8,
+        },
+        "",
+    )
+    assert reaction == "The reaction could not be sent. Try again."
+    let agent = wf.app.real_rpcs.error_toast_for_pending(wf.app.rpc.PendingRequest.AgentAsk { chat_id: "c1" }, "no")
+    assert agent == "The agent did not answer: no"
+    let schedule = wf.app.real_rpcs.error_toast_for_pending(wf.app.rpc.PendingRequest.ScheduleRemove { id: 1i64 }, "")
+    assert schedule == "The task could not be removed. Try again."
+}
+
+test "merge_message_window sorts and dedupes overlapping pages" {
+    let existing: Vec<wf.protocol.Message> = []
+    existing.push(msg("m4", 400i64, "d"))
+    existing.push(msg("m1", 100i64, "a"))
+    existing.push(msg("m2", 200i64, "b"))
+    let incoming: Vec<wf.protocol.Message> = []
+    incoming.push(msg("m3", 300i64, "c"))
+    incoming.push(msg("m2", 250i64, "b2"))
+    let merged = wf.app.real_rpcs.merge_message_window(existing, incoming)
+    assert merged.len() == 4u64
+    assert merged[0u64].id == "m1"
+    assert merged[1u64].id == "m2"
+    assert merged[2u64].id == "m3"
+    assert merged[3u64].id == "m4"
+    assert merged[1u64].timestamp_ms == 250i64
+    assert pending_request(merged[1u64]) == "b2"
+}
+
+test "merge_message_window breaks timestamp ties by message id" {
+    let existing: Vec<wf.protocol.Message> = []
+    existing.push(msg("m_b", 100i64, "b"))
+    existing.push(msg("m_c", 50i64, "c"))
+    let incoming: Vec<wf.protocol.Message> = []
+    incoming.push(msg("m_a", 100i64, "a"))
+    let merged = wf.app.real_rpcs.merge_message_window(existing, incoming)
+    assert merged.len() == 3u64
+    assert merged[0u64].id == "m_c"
+    assert merged[1u64].id == "m_a"
+    assert merged[2u64].id == "m_b"
+}
+
+test "merge_message_window collapses duplicates inside one list and empty inputs" {
+    let duplicate: Vec<wf.protocol.Message> = []
+    duplicate.push(msg("m1", 100i64, "old"))
+    duplicate.push(msg("m1", 120i64, "new"))
+    let merged = wf.app.real_rpcs.merge_message_window([], duplicate)
+    assert merged.len() == 1u64
+    assert merged[0u64].timestamp_ms == 120i64
+    assert pending_request(merged[0u64]) == "new"
+    let none = wf.app.real_rpcs.merge_message_window([], [])
+    assert none.len() == 0u64
+    let single: Vec<wf.protocol.Message> = []
+    single.push(msg("m1", 1i64, "x"))
+    let kept = wf.app.real_rpcs.merge_message_window(single, [])
+    assert kept.len() == 1u64
+    assert kept[0u64].id == "m1"
+}
+
+test "should_send_typing allows the first signal" {
+    assert wf.app.real_rpcs.TYPING_THROTTLE_MS == 3000i64
+    assert wf.app.real_rpcs.should_send_typing(0i64, 0i64)
+    assert wf.app.real_rpcs.should_send_typing(0i64, 1_000i64)
+    assert wf.app.real_rpcs.should_send_typing(-1i64, 1_000i64)
+}
+
+test "should_send_typing enforces a three second throttle" {
+    assert !wf.app.real_rpcs.should_send_typing(1_000i64, 1_000i64)
+    assert !wf.app.real_rpcs.should_send_typing(1_000i64, 3_999i64)
+    assert wf.app.real_rpcs.should_send_typing(1_000i64, 4_000i64)
+    assert wf.app.real_rpcs.should_send_typing(1_000i64, 5_000i64)
+    assert !wf.app.real_rpcs.should_send_typing(5_000i64, 4_000i64)
+}

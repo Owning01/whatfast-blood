@@ -535,6 +535,8 @@ pub enum ConversationAction {
     OpenImageViewer { chat_id: str, message_id: str }
     SendReaction { chat_id: str, message_id: str, emoji: str, client_reaction_id: str }
     OpenReactionPicker { chat_id: str, message_id: str }
+    /// Un mensaje del album de fotos que el shell rutea al host de overlays.
+    Album { msg: wf.app.album.AlbumMsg }
     OpenPollComposer
     CreatePoll { chat_id: str, question: str, options: Vec<str>, selectable_options_count: u32 }
     VotePoll { chat_id: str, poll_message_id: str, selected_options: Vec<str>, generation: u64 }
@@ -3161,13 +3163,15 @@ pub fn update(
                     for i in 0..ids.len() {
                         toggle_message_selection(mut state, ids[i].clone())
                     }
+                    return ConversationAction.None
                 }
                 .ScrollToReply { message_id } => {
                     return ConversationAction.ScrollTo { message_id: message_id }
                 }
+                .Noop => return ConversationAction.None,
                 _ => ()
             }
-            ConversationAction.None
+            ConversationAction.Album { msg: msg }
         }
         .ScrollToMessage { message_id } => ConversationAction.ScrollTo { message_id: message_id },
         .OpenSearch => {

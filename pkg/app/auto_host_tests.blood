@@ -1,0 +1,815 @@
+namespace wf.app.auto_host_tests
+
+// Tests de wf.app.auto_host: agents.db real en TempDir, CRUD de reglas y
+// configuracion, evaluacion de respuestas con enfriamiento, helpers en vivo de
+// wf.agents (deteccion, guia, servidor MCP y permisos) y logos de harness
+// conectados en agents_panel.
+
+priv fn seed_env(dir: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+    std.sys.Env.Test.set("LOCALAPPDATA", dir.clone())
+    std.sys.Env.Test.set("APPDATA", dir.clone())
+    std.sys.Env.Test.set("HOME", dir.clone())
+    std.sys.Env.Test.set("USERPROFILE", dir.clone())
+    std.sys.Env.Test.set("XDG_DATA_HOME", dir.clone())
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", dir.clone())
+    std.sys.Env.Test.set("PATH", dir.clone())
+    std.sys.Env.Test.set("PATHEXT", ".EXE;.CMD;.BAT")
+}
+
+priv fn rule_of(
+    id: i64,
+    enabled: bool,
+    priority: i64,
+    name: str,
+    triggers: str,
+    mode: wf.auto.MatchMode,
+    reply: str,
+    cooldown: i64,
+) -> wf.auto.AutoReplyRule {
+    wf.auto.AutoReplyRule {
+        id: id
+        enabled: enabled
+        priority: priority
+        name: name.clone()
+        triggers: triggers.clone()
+        match_mode: mode
+        reply_text: reply.clone()
+        cooldown_secs: cooldown
+        created_ms: 0i64
+    }
+}
+
+priv fn config_of(enabled: bool, away: bool) -> wf.auto.AutoReplyConfig {
+    wf.auto.AutoReplyConfig {
+        enabled: enabled
+        scope: wf.auto.AutoReplyScope.Direct
+        chosen_chats: []
+        skip_archived: false
+        skip_muted: false
+        away_enabled: away
+        away_message: "Estoy ausente, {nombre}.".clone()
+        away_schedule: wf.auto.AwaySchedule.Always
+        away_window: "09:00-18:00".clone()
+        away_cooldown_secs: 3600i64
+        delay_secs: 2u8
+        quote_reply: true
+    }
+}
+
+priv fn list_or_empty() -> Vec<wf.auto.AutoReplyRule> needs { std.sys.Env, std.sys.Fs } {
+    match wf.app.auto_host.list_rules() {
+        Result.Ok(rows) => rows,
+        Result.Err(_) => [],
+    }
+}
+
+priv fn find_rule(rows: Vec<wf.auto.AutoReplyRule>, id: i64) -> Option<wf.auto.AutoReplyRule> {
+    for i in 0..rows.len() {
+        if rows[i].id == id {
+            return .Some(rows[i].clone())
+        }
+    }
+    Option<wf.auto.AutoReplyRule>.None
+}
+
+priv fn grant_of(id: str) -> Option<wf.auto.Grant> needs { std.sys.Env, std.sys.Fs } {
+    match wf.app.auto_host.harness_grant(id) {
+        Result.Ok(found) => found,
+        Result.Err(_) => Option<wf.auto.Grant>.None,
+    }
+}
+
+test "auto_host: opens agents.db at data_dir and persists config and rule CRUD" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-auto-host-crud")?;
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        let path = wf.app.auto_host.database_path()
+        assert path == std.path.join(dir.clone(), "agents.db")
+        match wf.app.auto_host.open_db() {
+            Result.Ok(db) => wf.auto.close(move db),
+            Result.Err(_) => assert false,
+        }
+        let stat = std.sys.Fs.stat(path.clone())?
+        assert stat.kind is .File
+
+        match wf.app.auto_host.list_rules() {
+            Result.Ok(rows) => assert rows.is_empty(),
+            Result.Err(_) => assert false,
+        }
+        let fresh = match wf.app.auto_host.load_config() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert !fresh.enabled
+        assert fresh.delay_secs == 2u8
+
+        let cfg = config_of(true, false)
+        match wf.app.auto_host.save_config(cfg.clone()) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let loaded = match wf.app.auto_host.load_config() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert loaded.enabled
+        assert loaded.away_schedule == wf.auto.AwaySchedule.Always
+
+        let first = rule_of(0, true, 5, "Price", "precio", .Contains, "Cuesta 10 {nombre}", 60)
+        let id1 = match wf.app.auto_host.save_rule(first, 1_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert id1 > 0i64
+        let second = rule_of(0, true, 1, "Hours", "horario", .Exact, "Abrimos 9 a 18", 300)
+        let id2 = match wf.app.auto_host.upsert_rule(second, 2_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert id2 > id1
+
+        let listed = list_or_empty()
+        assert listed.len() == 2u64
+        assert listed[0].id == id2
+        assert listed[1].id == id1
+        assert listed[1].reply_text == "Cuesta 10 {nombre}"
+
+        // Update keeps the row and changes the fields.
+        let edited = listed[1].clone()
+        edited.priority = 0i64
+        edited.reply_text = "Cuesta 20".clone()
+        let same_id = match wf.app.auto_host.save_rule(edited, 2_500i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert same_id == id1
+        let after_edit = list_or_empty()
+        assert after_edit.len() == 2u64
+        assert after_edit[0].id == id1
+        assert after_edit[0].priority == 0i64
+        assert after_edit[0].reply_text == "Cuesta 20"
+
+        // Toggle explicit and flip.
+        match wf.app.auto_host.toggle_rule(id1, false) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let off = match find_rule(list_or_empty(), id1) {
+            .Some(found) => found,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert !off.enabled
+        let flipped = match wf.app.auto_host.flip_rule(id1) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert flipped
+        let on = match find_rule(list_or_empty(), id1) {
+            .Some(found) => found,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert on.enabled
+        match wf.app.auto_host.set_rule_enabled(id1, false) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.flip_rule(9_999i64) {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+
+        // Swap priorities of two rules in one call.
+        let third = rule_of(0, true, 9, "Third", "tercero", .Contains, "Tercero", 120)
+        let id3 = match wf.app.auto_host.save_rule(third, 3_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        let rows = list_or_empty()
+        let a = match find_rule(rows.clone(), id2) {
+            .Some(found) => found,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let b = match find_rule(rows.clone(), id3) {
+            .Some(found) => found,
+            .None => {
+                assert false
+                return
+            },
+        }
+        a.priority = 9i64
+        b.priority = 1i64
+        match wf.app.auto_host.swap_rule_priority(a, b, 3_500i64) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let swapped = list_or_empty()
+        assert swapped.len() == 3u64
+        assert swapped[0].id == id1
+        assert swapped[1].id == id3
+        assert swapped[2].id == id2
+
+        // Delete removes one rule and leaves the others.
+        match wf.app.auto_host.delete_rule(id2) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let remaining = list_or_empty()
+        assert remaining.len() == 2u64
+        assert find_rule(remaining, id2) is Option.None
+    }
+}
+
+test "auto_host: decide matches rules, applies scope and ignores own messages" {
+    let cfg = config_of(true, false)
+    let rules: Vec<wf.auto.AutoReplyRule> = []
+    rules.push(rule_of(1, true, 1, "Price", "precio,cuanto cuesta", .Contains, "Hola {nombre}, cuesta 10", 60))
+    rules.push(rule_of(2, true, 0, "Exact", "hola", .Exact, "Buenas", 300))
+    rules.push(rule_of(3, false, 0, "Off", "precio", .Contains, "no sale", 60))
+
+    // A message from this device is ignored.
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Ana",
+        "precio",
+        600u16,
+        true,
+        false,
+    ) is Option.None
+
+    let hit = match wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Ana",
+        "¿Cuál es el PRECIO?",
+        600u16,
+        false,
+        false,
+    ) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert hit.text == "Hola Ana, cuesta 10"
+    assert hit.rule_id == 1i64
+    assert hit.rule_key == "rule:1"
+    assert !hit.is_away
+    assert hit.quote_reply
+    assert hit.delay_secs == 2u8
+
+    let exact = match wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Ana",
+        "hola",
+        600u16,
+        false,
+        false,
+    ) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert exact.text == "Buenas"
+    assert exact.rule_id == 2i64
+    assert exact.rule_key == "rule:2"
+
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Ana",
+        "hola mundo",
+        600u16,
+        false,
+        false,
+    ) is Option.None
+
+    // Direct scope refuses groups; All scope accepts them.
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "g1@g.us",
+        "Ana",
+        "precio",
+        600u16,
+        false,
+        true,
+    ) is Option.None
+    let all_cfg = cfg.clone()
+    all_cfg.scope = wf.auto.AutoReplyScope.All
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        all_cfg,
+        rules.clone(),
+        "g1@g.us",
+        "Ana",
+        "precio",
+        600u16,
+        false,
+        true,
+    ) is .Some(_)
+
+    // Broadcast and newsletter chats never get an answer.
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "status@broadcast",
+        "Ana",
+        "precio",
+        600u16,
+        false,
+        false,
+    ) is Option.None
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        "news@newsletter",
+        "Ana",
+        "precio",
+        600u16,
+        false,
+        false,
+    ) is Option.None
+
+    // Disabled service skips everything.
+    let off_cfg = config_of(false, false)
+    assert wf.app.auto_host.decide_incoming_autoreply(
+        off_cfg,
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Ana",
+        "precio",
+        600u16,
+        false,
+        false,
+    ) is Option.None
+
+    // Away message is the fallback when no rule matches.
+    let away_cfg = config_of(true, true)
+    let away = match wf.app.auto_host.decide_incoming_autoreply(
+        away_cfg,
+        rules.clone(),
+        "c1@s.whatsapp.net",
+        "Luis",
+        "cualquier cosa",
+        600u16,
+        false,
+        false,
+    ) {
+        .Some(value) => value,
+        .None => {
+            assert false
+            return
+        },
+    }
+    assert away.is_away
+    assert away.rule_id == 0i64
+    assert away.rule_key == "away"
+    assert away.text == "Estoy ausente, Luis."
+}
+
+test "auto_host: evaluate_incoming_autoreply reads agents.db, enforces cooldown and ignores own" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-auto-host-eval")?;
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        match wf.app.auto_host.save_config(config_of(true, true)) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let id = match wf.app.auto_host.save_rule(
+            rule_of(0, true, 0, "Price", "precio", .Contains, "Hola {nombre}", 60),
+            1_000i64,
+        ) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert id > 0i64
+
+        let db = match wf.app.auto_host.open_db() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+
+        // Own message is ignored and does not claim the cooldown.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "precio",
+            10_000i64,
+            true,
+            false,
+        ) is Option.None
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "precio",
+            10_000i64,
+            false,
+            false,
+        ) == Option.Some("Hola Ana")
+
+        // Same rule and chat inside the cooldown is skipped.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "precio",
+            10_000i64 + 59_999i64,
+            false,
+            false,
+        ) is Option.None
+
+        // Another chat has its own cooldown.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c2@s.whatsapp.net",
+            "Beto",
+            "precio",
+            10_000i64,
+            false,
+            false,
+        ) == Option.Some("Hola Beto")
+
+        // Groups are outside the Direct scope.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "g1@g.us",
+            "Ana",
+            "precio",
+            10_000i64,
+            false,
+            true,
+        ) is Option.None
+
+        // Exactly at the cooldown boundary the rule can answer again.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "precio",
+            10_000i64 + 60_000i64,
+            false,
+            false,
+        ) == Option.Some("Hola Ana")
+
+        // Away fallback has its own key and cooldown (3600 s).
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "otra cosa",
+            10_000i64,
+            false,
+            false,
+        ) == Option.Some("Estoy ausente, Ana.")
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "otra cosa",
+            10_000i64 + 3_599_999i64,
+            false,
+            false,
+        ) is Option.None
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut db,
+            "c1@s.whatsapp.net",
+            "Ana",
+            "otra cosa",
+            10_000i64 + 3_600_000i64,
+            false,
+            false,
+        ) == Option.Some("Estoy ausente, Ana.")
+
+        let log = match {
+            let read: Result<Vec<wf.auto.AutoReplyLogEntry>, str> = try {
+                .Ok(wf.auto.list_autoreply_log(mut db)?)
+            } catch {
+                e => .Err("${e}"),
+            }
+            read
+        } {
+            Result.Ok(rows) => rows,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        // (c1, rule:id), (c2, rule:id), (c1, away)
+        assert log.len() == 3u64
+        wf.auto.close(move db)
+    }
+}
+
+test "auto_host: detects harnesses, installs guide, writes server and manages grants" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.SystemProcess,
+        std.sys.Random.Live,
+        std.sys.Clock.Test
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-auto-host-harness")?;
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        let specs = wf.agents.all()
+        let all = wf.app.auto_host.harnesses()
+        assert all.len() == specs.len()
+        assert all[0].spec.id == specs[0].id
+
+        match wf.app.auto_host.harness_status("codex") {
+            Result.Ok(status) => assert !status.installed,
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.harness_status("no-such-agent") {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+        match wf.app.auto_host.harness_installed("no-such-agent") {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+
+        // Codex is detected by its config file.
+        let codex_dir = std.path.join(dir.clone(), ".codex")
+        std.sys.Fs.make_dir_all(codex_dir.clone())?
+        let codex_file = std.path.join(codex_dir.clone(), "config.toml")
+        std.sys.write_text(codex_file.clone(), "")?
+        match wf.app.auto_host.harness_installed("codex") {
+            Result.Ok(value) => assert value,
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.harness_config_path("codex") {
+            Result.Ok(found) => {
+                assert found.is_some()
+            },
+            Result.Err(_) => assert false,
+        }
+
+        // Guide status, install and remove for codex.
+        let before_guide = match wf.app.auto_host.guide_status("codex") {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert !before_guide.installed
+        let guide_target = match before_guide.target.clone() {
+            Some(path) => path,
+            None => {
+                assert false
+                return
+            },
+        }
+        assert guide_target.contains("AGENTS.md")
+        let guide_report = match wf.app.auto_host.install_harness_guide("codex", "whatfast.exe") {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert !guide_report.target.is_empty()
+        match wf.app.auto_host.guide_status("codex") {
+            Result.Ok(value) => assert value.installed,
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.remove_harness_guide("codex") {
+            Result.Ok(removed) => assert removed,
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.guide_status("codex") {
+            Result.Ok(value) => assert !value.installed,
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.guide_status("ghost") {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+
+        // Register the MCP server in a picked config file and remember it.
+        let picked = std.path.join(dir.clone(), "picked.json")
+        let report = match wf.app.auto_host.register_harness_at("codex", "C:/whatfast.exe", picked.clone()) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert report.target == picked
+        assert std.sys.Fs.read_text(picked.clone())?.contains("whatfast")
+        assert wf.agents.write.saved_path("codex".clone()) == Option.Some(picked.clone())
+        match wf.app.auto_host.harness_status("codex") {
+            Result.Ok(status) => assert status.config_path == Option.Some(picked.clone()),
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.register_harness_at("ghost", "x", picked.clone()) {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+
+        // Install cursor: token + agent row with grant + MCP config.
+        std.sys.Fs.make_dir_all(std.path.join(dir.clone(), ".cursor"))?
+        let grant = wf.auto.Grant {
+            scope: .Draft
+            chats: wf.auto.ChatFilter.All
+            per_hour: 12u16
+            window: Option.Some(wf.auto.Window { start_min: 540u16, end_min: 1020u16 })
+            humanize: false
+        }
+        match wf.app.auto_host.install_harness("cursor", grant.clone(), 5_000i64) {
+            Result.Ok(value) => assert value.target.contains(".cursor") || value.target.contains("mcp.json"),
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        match wf.app.auto_host.harness_connected("cursor") {
+            Result.Ok(value) => assert value,
+            Result.Err(_) => assert false,
+        }
+        let stored = match grant_of("cursor") {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            },
+        }
+        assert stored.scope == .Draft
+        assert stored.per_hour == 12u16
+        assert stored.humanize == false
+        assert stored.window == Option.Some(wf.auto.Window { start_min: 540u16, end_min: 1020u16 })
+        assert stored.chats.to_json() == wf.auto.ChatFilter.All.to_json()
+        let token_path = std.path.join(
+            std.path.join(std.path.join(dir.clone(), "Whatfast"), "agents"),
+            "cursor.token",
+        )
+        assert wf.agents.detect.path_exists(token_path.clone())
+        let agents = match wf.app.auto_host.list_agents() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert agents.len() == 1u64
+        assert agents[0].id == "cursor"
+
+        // Save a new grant in agents.db.
+        let grant2 = wf.auto.Grant {
+            scope: .Send
+            chats: wf.auto.ChatFilter.List { chats: ["c1"] }
+            per_hour: 30u16
+            window: Option.None
+            humanize: true
+        }
+        match wf.app.auto_host.save_harness_grant("cursor", grant2.clone()) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let stored2 = match grant_of("cursor") {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            },
+        }
+        assert stored2.scope == .Send
+        assert stored2.per_hour == 30u16
+        assert stored2.humanize
+        assert stored2.chats.allows("c1", false)
+        assert !stored2.chats.allows("c2", false)
+
+        // Rewrite the MCP server with this executable.
+        match wf.app.auto_host.write_harness_server("cursor") {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.install_harness("ghost", grant.clone(), 5_000i64) {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+
+        // Disconnect revokes the row, removes token and MCP config.
+        match wf.app.auto_host.disconnect_harness("cursor", 6_000i64) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.harness_connected("cursor") {
+            Result.Ok(value) => assert !value,
+            Result.Err(_) => assert false,
+        }
+        assert !wf.agents.detect.path_exists(token_path.clone())
+        assert grant_of("cursor") is Option.None
+        let agents2 = match wf.app.auto_host.list_agents() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert agents2.len() == 1u64
+        assert agents2[0].revoked_ms.is_some()
+        let cursor_config = std.path.join(std.path.join(dir.clone(), ".cursor"), "mcp.json")
+        if wf.agents.detect.path_exists(cursor_config.clone()) {
+            assert !std.sys.Fs.read_text(cursor_config.clone())?.contains("whatfast")
+        }
+
+        // Logos: agents_panel uses wf.app.harness_logos for every harness.
+        assert wf.app.agents_panel.harness_has_logo("codex")
+        assert wf.app.agents_panel.harness_has_logo("antigravity")
+        assert !wf.app.agents_panel.harness_has_logo("hermes")
+        assert wf.app.agents_panel.harness_logo_path("codex") == "harness/codex"
+        assert wf.app.agents_panel.harness_logo_path("hermes") == "harness/none"
+        match wf.app.agents_panel.harness_logo_svg("codex") {
+            Option.Some(doc) => assert doc.starts_with("<svg"),
+            Option.None => assert false,
+        }
+        assert wf.app.agents_panel.harness_logo_svg("hermes") is Option.None
+    }
+}
+
+test "auto_host: harness logo canvas draws a mark for every catalog harness" {
+    provide { wf.platform.WinPlatform } {
+        let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+        for spec in wf.agents.all() {
+            let v = ui.View.new<wf.app.agents_panel.AgentsMsg>(256u64, 400.0, 80.0)
+            wf.app.agents_panel.harness_logo_view(
+                mut v,
+                "logo",
+                spec.id.clone(),
+                18.0,
+                pal.fg_muted,
+                1.7,
+            )
+            assert v.node_count() > 0u64
+        }
+        // Hermes has no official mark: the robot fallback still paints.
+        let fallback = ui.View.new<wf.app.agents_panel.AgentsMsg>(256u64, 400.0, 80.0)
+        wf.app.agents_panel.harness_logo_view(
+            mut fallback,
+            "logo",
+            "hermes",
+            18.0,
+            pal.fg_muted,
+            1.7,
+        )
+        assert fallback.node_count() > 0u64
+    }
+}

@@ -4075,3 +4075,69 @@ test "composer: text changes refresh the spellcheck buffer" {
         assert state.spellcheck_missed.len() == 0u64
     }
 }
+
+test "composer: spellcheck hint dedupes, caps and renders nothing when clean" {
+    let cat = wf.i18n.Catalog.fallback()
+    let state = base_state()
+    assert wf.app.composer.spellcheck_hint(state.clone(), cat.clone()) is .None
+    let pal = wf.app.theme.palette_for_id("whatsapp-dark")
+    let v_empty = ui.View.new<u64>(64u64, 420.0, 200.0)
+    wf.app.composer.draw_spellcheck_hint(mut v_empty, "hint", state.clone(), pal, 1.0, cat.clone())
+    assert v_empty.node_count() == 0u64
+
+    let dirty = base_state()
+    dirty.spellcheck_missed = [" hola ".clone(), "mundo".clone(), "hola".clone(), "".clone()]
+    let .Some(hint) = wf.app.composer.spellcheck_hint(dirty.clone(), cat.clone()) else { assert false; return }
+    assert hint == "Check spelling: hola, mundo"
+
+    let many = base_state()
+    many.spellcheck_missed = ["uno".clone(), "dos".clone(), "tres".clone(), "cuatro".clone(), "cinco".clone()]
+    let .Some(capped) = wf.app.composer.spellcheck_hint(many.clone(), cat.clone()) else { assert false; return }
+    assert capped == "Check spelling: uno, dos, tres +2"
+
+    let v_hint = ui.View.new<u64>(64u64, 420.0, 200.0)
+    wf.app.composer.draw_spellcheck_hint(mut v_hint, "hint", dirty.clone(), pal, 1.0, cat.clone())
+    assert v_hint.node_count() >= 3u64
+    let v_scaled = ui.View.new<u64>(64u64, 420.0, 200.0)
+    wf.app.composer.draw_spellcheck_hint(mut v_scaled, "hint", dirty, pal, 0.0, cat)
+    assert v_scaled.node_count() >= 3u64
+}
+
+test "composer: long drafts skip spellcheck and clear stale misses" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let cat = wf.i18n.Catalog.fallback()
+        let long = ""
+        let i: u64 = 0u64
+        while i < 300u64 {
+            long.push("0123456789")
+            i += 1u64
+        }
+        assert long.len() == 3_000u64
+        assert long.len() > wf.app.composer.SPELLCHECK_MAX_BYTES
+        assert !wf.app.composer.spellcheck_should_check(long.clone())
+        assert wf.app.composer.spellcheck_for_draft(long.clone()).len() == 0u64
+        assert wf.app.composer.spellcheck_should_check("hola mundo".clone())
+        assert wf.app.composer.spellcheck_for_draft("hola mundo".clone()).len() == 0u64
+
+        let state = base_state()
+        state.spellcheck_missed = ["viejo".clone()]
+        let _ = wf.app.composer.text_changed(mut state, long.clone(), 0u64, 1_000i64)
+        assert state.spellcheck_missed.len() == 0u64
+        assert state.text.len() == 3_000u64
+        assert wf.app.composer.spellcheck_hint(state.clone(), cat.clone()) is .None
+
+        state.spellcheck_missed = ["viejo".clone()]
+        wf.app.composer.set_composer_value(mut state, "hola mundo".clone(), 10u64)
+        assert state.spellcheck_missed.len() == 0u64
+
+        state.spellcheck_missed = ["viejo".clone()]
+        wf.app.composer.clear_active_draft(mut state)
+        assert state.spellcheck_missed.len() == 0u64
+
+        let switched = base_state()
+        use_chat(mut switched, "c1", .Direct)
+        switched.spellcheck_missed = ["viejo".clone()]
+        let _ = wf.app.composer.switch_chat(mut switched, "c1".clone())
+        assert switched.spellcheck_missed.len() == 0u64
+    }
+}

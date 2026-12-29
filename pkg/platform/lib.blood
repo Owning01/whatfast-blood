@@ -83,6 +83,21 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     fn wf_win_decode_image_mem_rgba(bytes: [u8], max_edge: u32, mut out: [u8]) -> i32 = "wf_win_decode_image_mem_rgba";
     fn wf_win_vposter_request(path: [u8], max_edge: u32) -> i32 = "wf_win_vposter_request";
     fn wf_win_vposter_poll(mut out: [u8]) -> i32 = "wf_win_vposter_poll";
+
+    // Microphone capture (winmm waveIn, 16 kHz mono 16-bit PCM).
+    fn wf_win_mic_start() -> i32 = "wf_win_mic_start";
+    fn wf_win_mic_level() -> i32 = "wf_win_mic_level";
+    fn wf_win_mic_stop_wav(path: [u8]) -> i32 = "wf_win_mic_stop_wav";
+
+    // System tray icon (Shell_NotifyIconW).
+    fn wf_win_tray_init(hwnd: i64, tooltip: [u8]) -> i32 = "wf_win_tray_init";
+    fn wf_win_tray_update(tooltip: [u8], unread: i32) -> i32 = "wf_win_tray_update";
+    fn wf_win_tray_poll() -> i32 = "wf_win_tray_poll";
+    fn wf_win_tray_remove() -> i32 = "wf_win_tray_remove";
+
+    // File drag & drop (DragAcceptFiles + WM_DROPFILES subclass).
+    fn wf_win_drop_enable(hwnd: i64) -> i32 = "wf_win_drop_enable";
+    fn wf_win_drop_poll(mut out: [u8]) -> i32 = "wf_win_drop_poll";
 }
 
 pub fn current_pid() -> u32 needs { WinPlatform } {
@@ -456,3 +471,123 @@ pub fn vposter_poll() -> Option<(str, u32, u32, Vec<u8>, bool)> needs { WinPlatf
     Option.Some((path_str, w, h, move px, ok))
 }
 
+// ---------------------------------------------------------------------------
+// Native microphone, tray and drag & drop (Windows; safe stubs elsewhere)
+// ---------------------------------------------------------------------------
+
+/// Sample rate of native microphone captures (16 kHz).
+pub const MIC_RATE: u32 = 16_000u32
+/// Channel count of native microphone captures (mono).
+pub const MIC_CHANNELS: u16 = 1u16
+/// Bit depth of native microphone captures (16-bit PCM).
+pub const MIC_BITS: u16 = 16u16
+
+/// Queued tray action: nothing pending.
+pub const TRAY_ACTION_NONE: i32 = 0i32
+/// Queued tray action: show or focus the main window.
+pub const TRAY_ACTION_SHOW: i32 = 1i32
+/// Queued tray action: quit the application.
+pub const TRAY_ACTION_QUIT: i32 = 2i32
+
+/// Canonical 44-byte RIFF/WAVE header for PCM data of `data_bytes` bytes.
+pub fn wav_header(sample_rate: u32, channels: u16, bits_per_sample: u16, data_bytes: u32) -> Vec<u8> {
+    let bytes_per_sample: u16 = bits_per_sample / 8u16
+    let block_align: u16 = channels * bytes_per_sample
+    let byte_rate: u32 = sample_rate * block_align.to_u32()
+    let out = std.bytes.Bytes.with_capacity(44u64)
+    let riff = std.bytes.of_str("RIFF")
+    out.push_bytes(riff.view_of())
+    out.push_u32_le(36u32 + data_bytes)
+    let wave = std.bytes.of_str("WAVE")
+    out.push_bytes(wave.view_of())
+    let fmt = std.bytes.of_str("fmt ")
+    out.push_bytes(fmt.view_of())
+    out.push_u32_le(16u32)
+    out.push_u16_le(1u16)
+    out.push_u16_le(channels)
+    out.push_u32_le(sample_rate)
+    out.push_u32_le(byte_rate)
+    out.push_u16_le(block_align)
+    out.push_u16_le(bits_per_sample)
+    let data = std.bytes.of_str("data")
+    out.push_bytes(data.view_of())
+    out.push_u32_le(data_bytes)
+    out.into_vec()
+}
+
+/// Starts recording the default microphone as 16 kHz mono 16-bit PCM.
+/// Returns 1 on success, 0 on failure (or when already recording).
+pub fn mic_start() -> i32 needs { WinPlatform } {
+    WinPlatform.wf_win_mic_start()
+}
+
+/// Latest microphone input level from 0 to 100 (RMS of the last chunk);
+/// 0 when idle or not recording.
+pub fn mic_level() -> i32 needs { WinPlatform } {
+    WinPlatform.wf_win_mic_level()
+}
+
+/// Stops recording and writes a valid RIFF/WAVE PCM file to `out_path`.
+/// With no captured audio it still writes the 44-byte header; an empty
+/// `out_path` cancels and discards the recording. Returns true on success.
+pub fn mic_stop_wav(out_path: str) -> bool needs { WinPlatform } {
+    let b = std.bytes.of_str(out_path)
+    WinPlatform.wf_win_mic_stop_wav(b.view_of()) != 0
+}
+
+/// Adds the tray icon to `hwnd` (a Win32 HWND as i64) with `tooltip`.
+/// The subclassed window queues left/double clicks as show and right-click
+/// menu choices as show/quit for `tray_poll`. Returns false on failure.
+pub fn tray_init(hwnd: i64, tooltip: str) -> bool needs { WinPlatform } {
+    let b = std.bytes.of_str(tooltip)
+    WinPlatform.wf_win_tray_init(hwnd, b.view_of()) != 0
+}
+
+/// Updates the tray tooltip; a positive `unread` count is appended as " (N)".
+pub fn tray_update(tooltip: str, unread: i32) -> bool needs { WinPlatform } {
+    let b = std.bytes.of_str(tooltip)
+    WinPlatform.wf_win_tray_update(b.view_of(), unread) != 0
+}
+
+/// Pops the next queued tray action: `TRAY_ACTION_NONE` (0),
+/// `TRAY_ACTION_SHOW` (1) or `TRAY_ACTION_QUIT` (2).
+pub fn tray_poll() -> i32 needs { WinPlatform } {
+    WinPlatform.wf_win_tray_poll()
+}
+
+/// Removes the tray icon and clears its pending actions.
+pub fn tray_remove() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_tray_remove() != 0
+}
+
+/// Enables file drag & drop on `hwnd` (a Win32 HWND as i64): calls
+/// DragAcceptFiles and subclasses the window to queue `WM_DROPFILES` paths.
+pub fn drop_enable(hwnd: i64) -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_drop_enable(hwnd) != 0
+}
+
+/// Pops one dropped file path as UTF-8, or None when the queue is empty.
+pub fn drop_poll() -> Option<str> needs { WinPlatform } {
+    let cap: u64 = 1024
+    let buf = std.bytes.Bytes.zeroed(cap)
+    let got = {
+        let sl = buf.slice_mut(0, cap)
+        WinPlatform.wf_win_drop_poll(mut sl)
+    }
+    if got == -2i32 {
+        let big_cap: u64 = 262144
+        let big = std.bytes.Bytes.zeroed(big_cap)
+        let got2 = {
+            let sl2 = big.slice_mut(0, big_cap)
+            WinPlatform.wf_win_drop_poll(mut sl2)
+        }
+        if got2 <= 0 {
+            return Option.None
+        }
+        return Option.Some(std.text.from_utf8_lossy(big.view_range(0, got2.to_u64())))
+    }
+    if got <= 0 {
+        return Option.None
+    }
+    Option.Some(std.text.from_utf8_lossy(buf.view_range(0, got.to_u64())))
+}

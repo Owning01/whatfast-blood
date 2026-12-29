@@ -5,6 +5,48 @@ namespace wf.app.shell_tests
 
 priv const TEST_NOW_MS: i64 = 1_770_000_000_000i64
 
+priv fn seed_profile_env(dir: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+    std.sys.Env.Test.set("LOCALAPPDATA", dir.clone())
+    std.sys.Env.Test.set("APPDATA", dir.clone())
+    std.sys.Env.Test.set("HOME", dir.clone())
+    std.sys.Env.Test.set("USERPROFILE", dir.clone())
+    std.sys.Env.Test.set("XDG_DATA_HOME", dir.clone())
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", dir.clone())
+    std.sys.Env.Test.set("PATH", dir.clone())
+    std.sys.Env.Test.set("PATHEXT", ".EXE;.CMD;.BAT".clone())
+}
+
+priv fn test_text_message(
+    chat_id: str,
+    id: str,
+    sender: str,
+    ts: i64,
+    text: str,
+    from_me: bool,
+) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: chat_id.clone()
+        sender_id: sender.clone()
+        sender_name: sender.clone()
+        from_me: from_me
+        timestamp_ms: ts
+        content: Option.Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+            text: text.clone()
+        }))
+    }
+}
+
+priv fn test_error_response(message: str) -> wf.protocol.RpcResponse {
+    wf.protocol.RpcResponse {
+        result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+            code: "fail".clone()
+            message: message.clone()
+            retryable: false
+        }))
+    }
+}
 priv fn make_app() -> wf.app.shell.App {
     let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
         profile_dir: ""
@@ -3622,6 +3664,1401 @@ test "shell: messages list scrolls flush to the bottom of the last message" {
         let last_bottom = last_rect.y + last_rect.h
         assert last_bottom <= list_bottom - 14.0
         assert last_bottom >= list_bottom - 20.0
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wave 2 parity shell wiring
+// ---------------------------------------------------------------------------
+
+test "shell: real responses merge windows, open contacts and toast RPC errors" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let chat_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => {
+                assert false
+                return
+            },
+        }
+        let gen = app.message_generation
+
+        // OpenMessageWindow merges the incoming window with the loaded thread.
+        let win_msg = test_text_message(
+            chat_id.clone(),
+            "win-new".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 10_000i64,
+            "ventana".clone(),
+            false,
+        )
+        let before = app.store.messages_for(chat_id.clone()).len()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.OpenMessageWindow { chat_id: chat_id.clone(), generation: gen },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.OpenMessageWindow(
+                    wf.protocol.OpenMessageWindowResponse {
+                        messages: [win_msg.clone()]
+                        has_older: true
+                        has_newer: true
+                    },
+                ))
+            },
+        )
+        assert app.store.messages_for(chat_id.clone()).len() == before + 1u64
+        assert app.store.message_by_id(chat_id.clone(), "win-new".clone()).is_some()
+        assert app.last_effect == "message-window:${chat_id}"
+        assert app.conversation.has_older_messages
+        assert app.conversation.has_newer_messages
+
+        // A stale generation never overwrites the thread.
+        let stale_msg = test_text_message(
+            chat_id.clone(),
+            "win-stale".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 11_000i64,
+            "viejo".clone(),
+            false,
+        )
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.OpenMessageWindow { chat_id: chat_id.clone(), generation: gen + 1u64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.OpenMessageWindow(
+                    wf.protocol.OpenMessageWindowResponse { messages: [stale_msg.clone()] },
+                ))
+            },
+        )
+        assert app.store.message_by_id(chat_id.clone(), "win-stale".clone()).is_none()
+
+        // MessagesAround merges around an anchor and updates navigation flags.
+        let around_msg = test_text_message(
+            chat_id.clone(),
+            "around-1".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 4_000i64,
+            "alrededor".clone(),
+            false,
+        )
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MessagesAround {
+                chat_id: chat_id.clone()
+                message_id: "anchor-1".clone()
+                generation: gen
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ListMessagesAround(
+                    wf.protocol.ListMessagesAroundResponse {
+                        messages: [around_msg.clone()]
+                        has_older: false
+                        has_newer: true
+                        anchor_message_id: "anchor-1".clone()
+                    },
+                ))
+            },
+        )
+        assert app.store.message_by_id(chat_id.clone(), "around-1".clone()).is_some()
+        assert app.last_effect == "messages-around:anchor-1"
+        assert !app.conversation.has_older_messages
+        assert app.conversation.has_newer_messages
+
+        // Stale MessagesAround is ignored too.
+        let around_stale = test_text_message(
+            chat_id.clone(),
+            "around-stale".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 4_500i64,
+            "tarde".clone(),
+            false,
+        )
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MessagesAround {
+                chat_id: chat_id.clone()
+                message_id: "anchor-2".clone()
+                generation: gen + 1u64
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ListMessagesAround(
+                    wf.protocol.ListMessagesAroundResponse { messages: [around_stale.clone()] },
+                ))
+            },
+        )
+        assert app.store.message_by_id(chat_id.clone(), "around-stale".clone()).is_none()
+        assert app.last_effect == "messages-around:anchor-1"
+
+        // MessagesAfter merges newer messages and clears has_newer when done.
+        let after_msg = test_text_message(
+            chat_id.clone(),
+            "after-1".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 12_000i64,
+            "despues".clone(),
+            false,
+        )
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MessagesAfter { chat_id: chat_id.clone(), generation: gen },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ListMessagesAfter(
+                    wf.protocol.ListMessagesAfterResponse {
+                        messages: [after_msg.clone()]
+                        has_more: false
+                    },
+                ))
+            },
+        )
+        assert app.store.message_by_id(chat_id.clone(), "after-1".clone()).is_some()
+        assert app.last_effect == "messages-after:1"
+        assert !app.conversation.has_newer_messages
+
+        // Errors keep the user informed with their pending-specific toast.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MessagesAround {
+                chat_id: chat_id.clone()
+                message_id: "anchor-3".clone()
+                generation: gen
+            },
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "messages-around-failed:anchor-3"
+        assert app.toast_error == "The message could not be found: boom"
+
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.OpenMessageWindow { chat_id: chat_id.clone(), generation: gen },
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "message-window-failed"
+        assert app.toast_error == "The messages could not be loaded: boom"
+
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MessagesAfter { chat_id: chat_id.clone(), generation: gen },
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "messages-after-failed"
+        assert app.toast_error == "The new messages could not be loaded: boom"
+
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.MentionDirectory { chat_id: chat_id.clone() },
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "mention-directory-failed"
+        assert !app.conversation.mention_directory_pending
+        assert app.toast_error == "The mentions could not be loaded: boom"
+
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetTyping,
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "typing-failed"
+        assert app.toast_error == "The typing status could not be sent: boom"
+
+        // OpenContact success selects the chat; error rolls back with a toast.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.OpenContact,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.OpenContact(
+                    wf.protocol.OpenContactResponse {
+                        chat: Option.Some(wf.protocol.Chat {
+                            id: "contact-opened".clone()
+                            title: "Contacto".clone()
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "contact-opened"
+        assert app.store.selected_chat_id == Option.Some("contact-opened".clone())
+
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.OpenContact,
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "contact-open-failed"
+        assert app.toast_error == "The contact could not be opened: boom"
+        app.close()
+    }
+}
+
+test "shell: real responses rollback pins and chat flags and apply mutations" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "pin-chat".clone()
+            title: "Pins".clone()
+        })
+        app.store.upsert_message(test_text_message(
+            "pin-chat".clone(),
+            "pm1".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS,
+            "hola".clone(),
+            false,
+        ))
+
+        // A failed pin rolls the optimistic local pin back and clears the map key.
+        let _ = app.pinned_messages.insert("pin-chat".clone(), [
+            wf.protocol.PinnedMessage { message_id: "pm1".clone() }
+        ])
+        let _ = app.pending_pin_targets.insert("pin-chat:pm1".clone(), true)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetMessagePin {
+                chat_id: "pin-chat".clone()
+                message_id: "pm1".clone()
+                generation: app.last_pin_generation
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "message-pin-failed"
+        assert app.toast_error == "The message could not be pinned: no"
+        assert app.pinned_messages.lookup_str("pin-chat".clone()).is_none()
+        assert app.pending_pin_targets.lookup_str("pin-chat:pm1".clone()).is_none()
+
+        // Success syncs and removes the pending target.
+        let _ = app.pending_pin_targets.insert("pin-chat:pm1".clone(), true)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetMessagePin {
+                chat_id: "pin-chat".clone()
+                message_id: "pm1".clone()
+                generation: app.last_pin_generation
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SetMessagePin(
+                    wf.protocol.SetMessagePinResponse {},
+                ))
+            },
+        )
+        assert app.last_effect == "message-pin-synced"
+        assert app.pending_pin_targets.lookup_str("pin-chat:pm1".clone()).is_none()
+
+        // ListPinnedMessages fills and clears the cache.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.PinnedMessages { chat_id: "pin-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ListPinnedMessages(
+                    wf.protocol.ListPinnedMessagesResponse {
+                        pins: [
+                            wf.protocol.PinnedMessage {
+                                message_id: "pm1".clone()
+                                available: true
+                            }
+                        ]
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "pinned-loaded:1"
+        assert app.pinned_messages.lookup_str("pin-chat".clone()).is_some()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.PinnedMessages { chat_id: "pin-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ListPinnedMessages(
+                    wf.protocol.ListPinnedMessagesResponse {},
+                ))
+            },
+        )
+        assert app.last_effect == "pinned-loaded:0"
+        assert app.pinned_messages.lookup_str("pin-chat".clone()).is_none()
+
+        // Chat flags roll back on failure and update on success.
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "roll-chat".clone()
+            title: "Roll".clone()
+        })
+        let _ = app.store.set_chat_pinned("roll-chat".clone(), true)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetChatPin {
+                chat_id: "roll-chat".clone()
+                previous_pinned: false
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "chat-pin-failed"
+        assert app.toast_error == "The chat could not be pinned: no"
+        match app.store.chat_by_id("roll-chat".clone()) {
+            .Some(chat) => assert !chat.pinned,
+            .None => assert false,
+        }
+        let _ = app.store.set_chat_archived("roll-chat".clone(), true)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetChatArchive {
+                chat_id: "roll-chat".clone()
+                previous_archived: false
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "chat-archive-failed"
+        assert app.toast_error == "The chat could not be archived: no"
+        match app.store.chat_by_id("roll-chat".clone()) {
+            .Some(chat) => assert !chat.archived,
+            .None => assert false,
+        }
+        let _ = app.store.set_chat_muted("roll-chat".clone(), true, 123i64)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetChatMute {
+                chat_id: "roll-chat".clone()
+                previous_muted: false
+                previous_mute_until_ms: 0i64
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "chat-mute-failed"
+        assert app.toast_error == "The chat could not be muted: no"
+        match app.store.chat_by_id("roll-chat".clone()) {
+            .Some(chat) => {
+                assert !chat.muted
+                assert chat.mute_until_ms == 0i64
+            },
+            .None => assert false,
+        }
+        let _ = app.store.set_chat_blocked("roll-chat".clone(), true)
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetChatBlock {
+                chat_id: "roll-chat".clone()
+                previous_blocked: false
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "chat-block-failed"
+        assert app.toast_error == "The chat could not be blocked: no"
+        match app.store.chat_by_id("roll-chat".clone()) {
+            .Some(chat) => assert !chat.blocked,
+            .None => assert false,
+        }
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SetChatPin {
+                chat_id: "roll-chat".clone()
+                previous_pinned: false
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SetChatPin(
+                    wf.protocol.SetChatPinResponse {
+                        chat: Option.Some(wf.protocol.Chat {
+                            id: "roll-chat".clone()
+                            pinned: true
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "chat-pin-updated"
+        match app.store.chat_by_id("roll-chat".clone()) {
+            .Some(chat) => assert chat.pinned,
+            .None => assert false,
+        }
+
+        // Reactions: success applies locally, retryable failure retries once.
+        app.store.upsert_message(test_text_message(
+            "roll-chat".clone(),
+            "rm1".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS + 1_000i64,
+            "reaccion".clone(),
+            false,
+        ))
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SendReaction {
+                chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                emoji: "👍".clone()
+                client_reaction_id: "r1".clone()
+                attempt: 0u8
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+                    code: "retry".clone()
+                    message: "retry".clone()
+                    retryable: true
+                }))
+            },
+        )
+        assert app.last_effect == "reaction-retry"
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SendReaction {
+                chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                emoji: "👍".clone()
+                client_reaction_id: "r1".clone()
+                attempt: 1u8
+            },
+            test_error_response("retry".clone()),
+        )
+        assert app.last_effect == "reaction-failed"
+        assert app.toast_error == "The reaction could not be sent: retry"
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SendReaction {
+                chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                emoji: "👍".clone()
+                client_reaction_id: "r1".clone()
+                attempt: 0u8
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SendReaction(
+                    wf.protocol.SendReactionResponse {
+                        reaction: Option.Some(wf.protocol.Reaction {
+                            chat_id: "roll-chat".clone()
+                            message_id: "rm1".clone()
+                            sender_id: "me".clone()
+                            emoji: "👍".clone()
+                            timestamp_ms: TEST_NOW_MS + 2_000i64
+                            from_me: true
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "reaction-sent"
+        let found_reaction = false
+        match app.store.message_by_id("roll-chat".clone(), "rm1".clone()) {
+            .Some(message) => {
+                for i in 0..message.reactions.len() {
+                    if message.reactions[i].emoji == "👍" {
+                        found_reaction = true
+                    }
+                }
+            },
+            .None => (),
+        }
+        assert found_reaction
+
+        // RepairRecentReactions reports its outcome.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.RepairRecentReactions { chat_id: "roll-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.RepairRecentReactions(
+                    wf.protocol.RepairRecentReactionsResponse {
+                        chat_id: "roll-chat".clone()
+                        requested: true
+                        attempts: 2u32
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "reactions-repaired:2"
+        assert app.last_reaction_repair == "chat=roll-chat requested=true attempts=2"
+        assert app.toast_info == app.catalog.t("Recent reactions repaired")
+
+        // History responses populate the coverage map and overview.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.HistoryCoverage { chat_id: "roll-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.GetChatHistoryCoverage(
+                    wf.protocol.GetChatHistoryCoverageResponse {
+                        coverage: Option.Some(wf.protocol.HistoryCoverage {
+                            chat_id: "roll-chat".clone()
+                            revision: 3u64
+                            local_message_count: 4u64
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "history-coverage:roll-chat"
+        assert app.history_coverage.lookup_str("roll-chat".clone()).is_some()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.HistoryOverview,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.GetHistoryOverview(
+                    wf.protocol.GetHistoryOverviewResponse {
+                        overview: Option.Some(wf.protocol.HistoryOverview {
+                            local_message_count: 7u64
+                            chats_with_messages: 2u64
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "history-overview:7"
+        match app.history_overview.clone() {
+            .Some(overview) => assert overview.local_message_count == 7u64,
+            .None => assert false,
+        }
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.HistoryOverview,
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "history-overview-failed"
+        assert app.toast_error == "The history summary could not be loaded: boom"
+
+        // Message mutations update the store and failed edits restore the draft.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.EditMessage {
+                chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                draft_text: "nuevo".clone()
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.EditMessage(
+                    wf.protocol.EditMessageResponse {
+                        message: Option.Some(test_text_message(
+                            "roll-chat".clone(),
+                            "rm1".clone(),
+                            "ana@s.whatsapp.net".clone(),
+                            TEST_NOW_MS + 1_000i64,
+                            "nuevo".clone(),
+                            false,
+                        ))
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "message-edited"
+        match app.store.message_by_id("roll-chat".clone(), "rm1".clone()) {
+            .Some(message) => assert wf.model.message_text(message) == "nuevo",
+            .None => assert false,
+        }
+        let _ = app.store.select_chat("roll-chat".clone())
+        app.conversation.text = "".clone()
+        app.draft = "".clone()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.EditMessage {
+                chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                draft_text: "editado".clone()
+            },
+            test_error_response("no".clone()),
+        )
+        assert app.last_effect == "message-edit-failed"
+        assert app.draft == "editado"
+        assert app.toast_error == "The message could not be edited: no"
+
+        let forwarded = test_text_message(
+            "roll-chat".clone(),
+            "fwd-1".clone(),
+            "me".clone(),
+            TEST_NOW_MS + 3_000i64,
+            "reenviado".clone(),
+            true,
+        )
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ForwardMessage {
+                source_chat_id: "roll-chat".clone()
+                message_id: "rm1".clone()
+                target_chat_id: "roll-chat".clone()
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ForwardMessage(
+                    wf.protocol.ForwardMessageResponse { message: Option.Some(forwarded.clone()) },
+                ))
+            },
+        )
+        assert app.last_effect == "message-forwarded"
+        assert app.store.message_by_id("roll-chat".clone(), "fwd-1".clone()).is_some()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.DeleteMessage {
+                chat_id: "roll-chat".clone()
+                message_id: "fwd-1".clone()
+            },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.DeleteMessage(
+                    wf.protocol.DeleteMessageResponse {},
+                ))
+            },
+        )
+        assert app.last_effect == "message-deleted"
+        assert app.store.message_by_id("roll-chat".clone(), "fwd-1".clone()).is_none()
+
+        // ClearChat and DeleteChat remove local data on success.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ClearChat { chat_id: "roll-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ClearChat(
+                    wf.protocol.ClearChatResponse {
+                        chat: Option.Some(wf.protocol.Chat { id: "roll-chat".clone() })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "chat-cleared"
+        assert app.store.messages_for("roll-chat".clone()).is_empty()
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.DeleteChat { chat_id: "roll-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.DeleteChat(
+                    wf.protocol.DeleteChatResponse { chat_id: "roll-chat".clone() },
+                ))
+            },
+        )
+        assert app.last_effect == "chat-deleted"
+        assert app.store.chat_by_id("roll-chat".clone()).is_none()
+
+        // JoinGroup selects the joined chat and reports pending approvals.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.JoinGroup { invite_code: "code".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.JoinGroup(
+                    wf.protocol.JoinGroupResponse {
+                        chat: Option.Some(wf.protocol.Chat {
+                            id: "joined-chat".clone()
+                            title: "Grupo".clone()
+                            kind: .Group
+                        })
+                        pending_approval: false
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "group-joined"
+        assert app.store.chat_by_id("joined-chat".clone()).is_some()
+        assert app.store.selected_chat_id == Option.Some("joined-chat".clone())
+        assert app.toast_info == app.catalog.t("Joined group")
+
+        // Schedules responses update the automations screen directly.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Schedules,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleList(
+                    wf.protocol.ScheduleListResponse {
+                        schedules: [wf.protocol.Schedule {
+                            id: 5i64
+                            prompt: "tarea".clone()
+                        }]
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "schedules-loaded:1"
+        assert app.screens.automations.schedules.len() == 1u64
+        assert app.screens.automations.schedules[0u64].id == 5i64
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Schedules,
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "schedules-load-failed"
+        assert app.toast_error == "The automations could not be read: boom"
+        match app.screens.automations.error.clone() {
+            .Some(message) => assert message == "The automations could not be read: boom",
+            .None => assert false,
+        }
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePut,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePut(
+                    wf.protocol.SchedulePutResponse {
+                        schedule: Option.Some(wf.protocol.Schedule { id: 6i64 })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "schedule-put"
+        match app.screens.automations.notice.clone() {
+            .Some(notice) => assert notice == app.catalog.t("The task is saved."),
+            .None => assert false,
+        }
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePause { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePause(
+                    wf.protocol.SchedulePauseResponse {
+                        schedule: Option.Some(wf.protocol.Schedule {
+                            id: 6i64
+                            paused: true
+                        })
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "schedule-pause"
+        match app.screens.automations.notice.clone() {
+            .Some(notice) => assert notice == app.catalog.t("The task is paused."),
+            .None => assert false,
+        }
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ScheduleRemove { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleRemove(
+                    wf.protocol.ScheduleRemoveResponse { removed: true },
+                ))
+            },
+        )
+        assert app.last_effect == "schedule-remove"
+        match app.screens.automations.notice.clone() {
+            .Some(notice) => assert notice == app.catalog.t("The task is removed."),
+            .None => assert false,
+        }
+
+        // AgentAsk response effects.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.AgentAsk { chat_id: "pin-chat".clone() },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.DraftPropose(
+                    wf.protocol.DraftProposeResponse {
+                        draft_id: 9i64
+                        state: "proposed".clone()
+                    },
+                ))
+            },
+        )
+        assert app.last_effect == "draft-proposed:9"
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.AgentAsk { chat_id: "pin-chat".clone() },
+            test_error_response("boom".clone()),
+        )
+        assert app.last_effect == "agent-ask-failed"
+        assert app.toast_error == "The agent did not answer: boom"
+
+        // Logout clears the account state.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Logout,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Logout(
+                    wf.protocol.LogoutResponse {},
+                ))
+            },
+        )
+        assert app.last_effect == "logged-out"
+        assert app.store.chats.is_empty()
+        assert app.store.selected_chat_id.is_none()
+        assert app.toast_info == app.catalog.t("Logged out")
+        app.close()
+    }
+}
+test "shell: real events refresh pins, repairs, merged chats and incoming messages" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 1u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.PinnedMessagesChanged(
+                wf.protocol.PinnedMessagesChanged { chat_id: "ev-chat".clone() },
+            ))
+        })
+        assert app.last_effect == "pinned-changed:ev-chat"
+
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 2u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.HistoryCoverageChanged(
+                wf.protocol.HistoryCoverageChanged {
+                    coverage: Option.Some(wf.protocol.HistoryCoverage {
+                        chat_id: "ev-chat".clone()
+                        revision: 2u64
+                        local_message_count: 5u64
+                    })
+                },
+            ))
+        })
+        assert app.last_effect == "history-coverage-changed"
+        assert app.history_coverage.lookup_str("ev-chat".clone()).is_some()
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 3u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.HistoryCoverageChanged(
+                wf.protocol.HistoryCoverageChanged {},
+            ))
+        })
+        assert app.last_effect == "history-coverage-cleared"
+
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 4u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.RecentReactionsRepaired(
+                wf.protocol.RecentReactionsRepaired {
+                    chat_id: "ev-chat".clone()
+                    recovered_reactions: 2u32
+                    complete: true
+                },
+            ))
+        })
+        assert app.last_effect == "reactions-repaired-event:2"
+        assert app.last_reaction_repair == "chat=ev-chat recovered=2 complete=true"
+        assert app.toast_info == app.catalog.t("Recent reactions repaired")
+
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 5u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.StickersChanged(
+                wf.protocol.StickersChanged {},
+            ))
+        })
+        assert app.last_effect == "stickers-changed"
+
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 6u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.TypingChanged(
+                wf.protocol.TypingChanged {
+                    chat_id: "ev-chat".clone()
+                    typing: true
+                },
+            ))
+        })
+        assert app.last_effect == "typing-on:ev-chat"
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 7u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.TypingChanged(
+                wf.protocol.TypingChanged { chat_id: "ev-chat".clone() },
+            ))
+        })
+        assert app.last_effect == "typing-off:ev-chat"
+
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 8u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.ReactionUpdated(
+                wf.protocol.ReactionUpdated { removed: true },
+            ))
+        })
+        assert app.last_effect == "reaction-removed"
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 9u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.ReceiptUpdated(
+                wf.protocol.ReceiptUpdated { message_id: "rm9".clone() },
+            ))
+        })
+        assert app.last_effect == "receipt-updated:rm9"
+
+        // ChatDeleted clears loaded_chat when it points at the deleted chat.
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "del-chat".clone()
+            title: "Del".clone()
+        })
+        app.loaded_chat = "del-chat".clone()
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 10u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.ChatDeleted(
+                wf.protocol.ChatDeleted { chat_id: "del-chat".clone() },
+            ))
+        })
+        assert app.loaded_chat.is_empty()
+        assert app.store.chat_by_id("del-chat".clone()).is_none()
+
+        // ChatMerged moves drafts, pins, recents and the loaded chat id.
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "old-chat".clone()
+            title: "Viejo".clone()
+        })
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "new-chat".clone()
+            title: "Nuevo".clone()
+        })
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "otro".clone()
+            title: "Otro".clone()
+        })
+        app.store.upsert_message(test_text_message(
+            "old-chat".clone(),
+            "old-msg".clone(),
+            "ana@s.whatsapp.net".clone(),
+            TEST_NOW_MS,
+            "viejo".clone(),
+            false,
+        ))
+        let _ = app.store.select_chat("new-chat".clone())
+        app.loaded_chat = "old-chat".clone()
+        let _ = app.chat_drafts.insert("old-chat".clone(), wf.app.navigation.ChatDraft {
+            text: "migrado".clone()
+        })
+        let _ = app.pinned_messages.insert("old-chat".clone(), [
+            wf.protocol.PinnedMessage { message_id: "p9".clone() }
+        ])
+        app.recent_chat_ids = ["old-chat".clone(), "otro".clone()]
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 11u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.ChatMerged(
+                wf.protocol.ChatMerged {
+                    old_chat_id: "old-chat".clone()
+                    new_chat_id: "new-chat".clone()
+                },
+            ))
+        })
+        assert app.last_effect == "chat-merged:old-chat:new-chat"
+        assert app.loaded_chat == "new-chat"
+        assert app.store.chat_by_id("old-chat".clone()).is_none()
+        assert app.store.chat_by_id("new-chat".clone()).is_some()
+        assert app.store.message_by_id("new-chat".clone(), "old-msg".clone()).is_some()
+        match app.chat_drafts.lookup_str("new-chat".clone()) {
+            .Some(draft) => assert draft.text == "migrado",
+            .None => assert false,
+        }
+        assert app.chat_drafts.lookup_str("old-chat".clone()).is_none()
+        assert app.pinned_messages.lookup_str("new-chat".clone()).is_some()
+        assert app.pinned_messages.lookup_str("old-chat".clone()).is_none()
+        assert app.recent_chat_ids.len() == 2u64
+        assert app.recent_chat_ids[0u64] == "new-chat"
+        assert app.recent_chat_ids[1u64] == "otro"
+
+        // Incoming message persists with the live auto-reply gate disabled.
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "ev-incoming@s.whatsapp.net".clone()
+            title: "Incoming".clone()
+        })
+        app.real_mode = true
+        app.connected = true
+        app.autoreply_live_enabled = false
+        let incoming = test_text_message(
+            "ev-incoming@s.whatsapp.net".clone(),
+            "in-1".clone(),
+            "Ana".clone(),
+            TEST_NOW_MS + 5_000i64,
+            "precio".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 12u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(incoming.clone()) },
+            ))
+        })
+        assert app.store.message_by_id("ev-incoming@s.whatsapp.net".clone(), "in-1".clone()).is_some()
+        assert app.last_autoreply_reply.is_empty()
+        app.close()
+    }
+}
+
+test "shell: autoreply host actions persist to agents.db and reply live" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-shell-autoreply")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_profile_env(dir.clone())
+
+        let app = make_app()
+        app.profile_dir = dir.clone()
+        app.load_profile_state()
+        assert !app.autoreply_live_enabled
+
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Autoreply {
+                msg: wf.app.autoreply_panel.AutoreplyMsg.SetEnabled { enabled: true }
+            }
+        })
+        assert app.last_effect == "autoreply-saved"
+        assert app.toast_info == app.catalog.t("Automatic replies saved")
+        match wf.app.auto_host.load_config() {
+            .Ok(cfg) => assert cfg.enabled,
+            .Err(_) => assert false,
+        }
+
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Autoreply {
+                msg: wf.app.autoreply_panel.AutoreplyMsg.StartForm
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Autoreply {
+                msg: wf.app.autoreply_panel.AutoreplyMsg.SetTrigger { text: "precio".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Autoreply {
+                msg: wf.app.autoreply_panel.AutoreplyMsg.SetReply { text: "Hola {nombre}".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Autoreply {
+                msg: wf.app.autoreply_panel.AutoreplyMsg.SubmitForm
+            }
+        })
+        assert app.last_effect == "autoreply-rule-saved:0"
+        assert app.autoreply_live_enabled
+        assert app.autoreply_rules_count == 1u64
+        assert app.screens.autoreply.rules.len() == 1u64
+
+        // A new incoming message in real mode triggers the live reply.
+        app.real_mode = true
+        app.connected = true
+        let incoming = test_text_message(
+            "auto-chat@s.whatsapp.net".clone(),
+            "auto-1".clone(),
+            "Ana".clone(),
+            app.now_ms,
+            "precio".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 1u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(incoming.clone()) },
+            ))
+        })
+        assert app.last_autoreply_reply == "Hola Ana"
+        assert app.last_effect == "autoreply-sent:auto-chat@s.whatsapp.net"
+
+        // Cooldown blocks the second reply in the same chat.
+        app.last_autoreply_reply = ""
+        app.last_effect = "sentinel".clone()
+        let repeat = test_text_message(
+            "auto-chat@s.whatsapp.net".clone(),
+            "auto-2".clone(),
+            "Ana".clone(),
+            app.now_ms + 1_000i64,
+            "precio".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 2u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(repeat.clone()) },
+            ))
+        })
+        assert app.last_autoreply_reply.is_empty()
+        assert app.last_effect == "sentinel"
+
+        // Disabled live gate is O(1): another chat with a matching message is ignored.
+        app.autoreply_live_enabled = false
+        let other = test_text_message(
+            "auto-chat-2@s.whatsapp.net".clone(),
+            "auto-3".clone(),
+            "Beto".clone(),
+            app.now_ms + 2_000i64,
+            "precio".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 3u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(other.clone()) },
+            ))
+        })
+        assert app.last_autoreply_reply.is_empty()
+        assert app.last_effect == "sentinel"
+
+        // Agents host actions keep their effects in headless mode and gate host writes.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Agents {
+                msg: wf.app.agents_panel.AgentsMsg.Connect { id: "cursor".clone() }
+            }
+        })
+        assert app.last_effect == "agent-connect:cursor"
+        assert app.toast_info == app.catalog.t("Agent connected")
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Agents {
+                msg: wf.app.agents_panel.AgentsMsg.Disconnect { id: "cursor".clone() }
+            }
+        })
+        assert app.last_effect == "agent-disconnect:cursor"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Agents {
+                msg: wf.app.agents_panel.AgentsMsg.WriteServer { id: "cursor".clone() }
+            }
+        })
+        assert app.last_effect == "agent-write-server:cursor"
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Agents {
+                msg: wf.app.agents_panel.AgentsMsg.PickConfig { id: "cursor".clone() }
+            }
+        })
+        assert app.last_effect == "agent-pick-config:cursor"
+        app.close()
+    }
+}
+
+test "shell: album actions route to downloads and save photos" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-shell-album")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let downloads = std.path.join(dir.clone(), "downloads")
+        std.sys.Fs.make_dir_all(downloads.clone())?
+
+        let source1 = std.path.join(dir.clone(), "album-source-1.png")
+        let source2 = std.path.join(dir.clone(), "album-source-2.png")
+        write_test_png(source1.clone(), 200u8, 10u8, 10u8)
+        write_test_png(source2.clone(), 10u8, 200u8, 10u8)
+
+        let app = make_app()
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c-album".clone()
+            title: "Album".clone()
+            kind: .Direct
+        })
+        let _ = app.select_chat("c-album".clone())
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-a1".clone()
+            chat_id: "c-album".clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                local_path: source1.clone()
+                thumbnail_path: source1.clone()
+                mime_type: "image/png".clone()
+                width: 2u32
+                height: 2u32
+            }))
+        })
+        app.store.upsert_message(wf.protocol.Message {
+            id: "m-a2".clone()
+            chat_id: "c-album".clone()
+            sender_id: "ana@s.whatsapp.net".clone()
+            sender_name: "Ana".clone()
+            timestamp_ms: TEST_NOW_MS
+            content: Option.Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                local_path: source2.clone()
+                thumbnail_path: source2.clone()
+                mime_type: "image/png".clone()
+                width: 2u32
+                height: 2u32
+            }))
+        })
+        let settings = app.screens.settings.settings.clone()
+        settings.download_dir = downloads.clone()
+        app.screens.settings.settings = settings
+        app.sync_derived()
+
+        // SaveImage (album cell) saves the single photo.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Album {
+                msg: wf.app.album.AlbumMsg.SaveImage {
+                    chat_id: "c-album".clone()
+                    message_id: "m-a1".clone()
+                }
+            }
+        })
+        assert app.last_effect == "message-downloaded"
+        assert app.toast_info == app.catalog.t("Saved")
+        assert std.text.contains(app.last_export_path.clone(), "album-source-1.png")
+        assert wf.app.media_downloads.is_file(app.last_export_path.clone())
+
+        // DownloadAll saves every id in the album batch.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Album {
+                msg: wf.app.album.AlbumMsg.DownloadAll {
+                    chat_id: "c-album".clone()
+                    ids: ["m-a1".clone(), "m-a2".clone()]
+                }
+            }
+        })
+        assert app.last_effect == "album-downloaded:2"
+        assert app.toast_info == app.catalog.t("Saved")
+
+        // Missing ids report the failure toast instead of crashing.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Album {
+                msg: wf.app.album.AlbumMsg.DownloadAll {
+                    chat_id: "c-album".clone()
+                    ids: ["missing".clone()]
+                }
+            }
+        })
+        assert app.last_effect == "album-download-failed"
+        assert app.toast_info == app.catalog.t("The file could not be saved")
+
+        // ScrollToReply routes to the conversation scroll action.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Album {
+                msg: wf.app.album.AlbumMsg.ScrollToReply { message_id: "m-a1".clone() }
+            }
+        })
+        assert app.last_effect == "scroll-to:m-a1"
+
+        // Noop keeps the previous effect.
+        app.last_effect = "probe".clone()
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.Album {
+                msg: wf.app.album.AlbumMsg.Noop
+            }
+        })
+        assert app.last_effect == "probe"
+        app.close()
+    }
+}
+
+test "shell: drafts, emoji recents and custom themes persist per profile" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-shell-profile")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_profile_env(dir.clone())
+
+        let app = make_app()
+        app.profile_dir = dir.clone()
+        app.store.upsert_chat(wf.protocol.Chat { id: "chat-a".clone(), title: "A".clone() })
+        app.store.upsert_chat(wf.protocol.Chat { id: "chat-b".clone(), title: "B".clone() })
+        let _ = app.select_chat("chat-a".clone())
+        app.load_profile_state()
+
+        // Drafts are isolated per chat and survive switching.
+        app.apply(wf.app.shell.Msg.DraftChanged { text: "borrador uno".clone() })
+        let _ = app.select_chat("chat-b".clone())
+        assert app.draft.is_empty()
+        assert app.conversation.text.is_empty()
+        app.apply(wf.app.shell.Msg.DraftChanged { text: "borrador dos".clone() })
+        let _ = app.select_chat("chat-a".clone())
+        assert app.draft == "borrador uno"
+        assert app.conversation.text == "borrador uno"
+        assert app.chat_drafts.lookup_str("chat-a".clone()).is_some()
+        assert app.chat_drafts.lookup_str("chat-b".clone()).is_some()
+
+        // Flush writes drafts.json; a fresh app reloads both drafts.
+        app.flush_drafts()
+        assert app.drafts_disk_writes == 1u64
+        let stored = wf.app.chat_drafts.load_drafts(dir.clone())
+        assert stored.lookup_str("chat-a".clone()).is_some()
+        assert stored.lookup_str("chat-b".clone()).is_some()
+        app.close()
+
+        let restarted = make_app()
+        restarted.profile_dir = dir.clone()
+        restarted.store.upsert_chat(wf.protocol.Chat { id: "chat-a".clone(), title: "A".clone() })
+        restarted.store.upsert_chat(wf.protocol.Chat { id: "chat-b".clone(), title: "B".clone() })
+        restarted.load_profile_state()
+        let _ = restarted.select_chat("chat-b".clone())
+        assert restarted.draft == "borrador dos"
+        let _ = restarted.select_chat("chat-a".clone())
+        assert restarted.draft == "borrador uno"
+
+        // Emoji picks update both panels, the composer and recent-emojis.json.
+        restarted.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.PickEmoji { emoji: "🔥".clone() }
+        })
+        assert restarted.draft == "borrador uno🔥"
+        let panel_has = false
+        for i in 0..restarted.conversation.emoji_panel.recent.len() {
+            if restarted.conversation.emoji_panel.recent[i] == "🔥" {
+                panel_has = true
+            }
+        }
+        assert panel_has
+        let screen_has = false
+        for i in 0..restarted.screens.emoji.recent.len() {
+            if restarted.screens.emoji.recent[i] == "🔥" {
+                screen_has = true
+            }
+        }
+        assert screen_has
+        let after_first = wf.app.emoji_recent.load_recent(dir.clone())
+        assert after_first.len() == 1u64
+        assert after_first[0u64] == "🔥"
+
+        restarted.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.PickEmoji { emoji: "😂".clone() }
+        })
+        restarted.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.OpenEmoji {
+                msg: wf.app.emoji_panel.EmojiMsg.PickEmoji { emoji: "🔥".clone() }
+            }
+        })
+        let after_picks = wf.app.emoji_recent.load_recent(dir.clone())
+        assert after_picks.len() == 2u64
+        assert after_picks[0u64] == "🔥"
+        assert after_picks[1u64] == "😂"
+        assert restarted.draft == "borrador uno🔥😂🔥"
+
+        // A custom theme from settings drives the active palette.
+        let base = wf.core.theme.default_theme()
+        let custom = base.clone()
+        custom.id = "custom-ocean".clone()
+        custom.name = "Custom Ocean".clone()
+        custom.builtin = Option.Some(false)
+        custom.tokens.accent = "#112233".clone()
+        let theme_json = wf.core.theme.export_theme(custom)
+        let settings = restarted.screens.settings.settings.clone()
+        settings.theme_id = "custom-ocean".clone()
+        settings.custom_themes_json = []
+        let parsed_theme: Option<std.json.Value> = try {
+            Option.Some(std.json.Value.parse(theme_json)?)
+        } catch { _ => Option.None }
+        match parsed_theme {
+            .Some(value) => settings.custom_themes_json.push(value),
+            .None => (),
+        }
+        restarted.screens.settings.settings = settings.clone()
+        restarted.light = wf.app.settings_panel.is_light(settings.clone())
+        assert !restarted.light
+        let pal = wf.app.shell.active_palette(restarted)
+        assert pal.is_dark
+        assert pal.accent == ui.Color.srgb(0x11u8, 0x22u8, 0x33u8, 1.0)
+        restarted.close()
+    }
+}
+
+test "shell: voice recording progresses headless and tray/drop tick is gated" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_app()
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c-voice".clone()
+            title: "Voz".clone()
+            kind: .Direct
+        })
+        let _ = app.select_chat("c-voice".clone())
+        app.store.set_connection_state(wf.protocol.ConnectionState.Connected)
+        app.connected = true
+        app.profile_dir = "profile".clone()
+        let future = 4_000_000_000_000i64
+        app.now_ms = future
+        app.sync_derived()
+
+        // Start recording headless: simulated mic level and no disk/mic access.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.StartRecording
+        })
+        assert app.recording_active
+        assert app.last_effect == "recording-start:c-voice"
+        assert app.recording_chat_id == "c-voice"
+        assert std.text.contains(app.recording_path.clone(), "voice-")
+        assert app.conversation.recording.is_some()
+
+        app.now_ms = future + 1_500i64
+        app.apply(wf.app.shell.Msg.Pump)
+        let first = match app.conversation.recording.clone() {
+            .Some(rec) => rec,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert first.elapsed_seconds > 1.0f32 && first.elapsed_seconds < 2.0f32
+        assert first.levels.len() >= 1u64
+        let level_count = first.levels.len()
+
+        // Paused ticks advance elapsed but do not append levels.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.PauseRecording
+        })
+        app.now_ms = future + 3_000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        let paused = match app.conversation.recording.clone() {
+            .Some(rec) => rec,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert paused.paused
+        assert paused.levels.len() == level_count
+
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.ResumeRecording
+        })
+        app.now_ms = future + 4_000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        let resumed = match app.conversation.recording.clone() {
+            .Some(rec) => rec,
+            .None => {
+                assert false
+                return
+            },
+        }
+        assert !resumed.paused
+        assert resumed.levels.len() == level_count + 1u64
+
+        // Cancel discards the recording and clears the transient state.
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.CancelRecording
+        })
+        assert !app.recording_active
+        assert app.conversation.recording.is_none()
+        assert app.last_effect == "recording-cancel:c-voice"
+        assert app.recording_path.is_empty()
+
+        // Start + finish in headless records the stop effect.
+        app.now_ms = future + 5_000i64
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.StartRecording
+        })
+        assert app.recording_active
+        app.now_ms = future + 6_000i64
+        app.apply(wf.app.shell.Msg.Conversation {
+            msg: wf.app.conversation.ConversationMsg.FinishRecording
+        })
+        assert !app.recording_active
+        assert app.conversation.recording.is_none()
+        assert app.last_effect == "recording-stop:c-voice"
+        assert app.recording_path.is_empty()
+
+        // Tray/drop polling is a no-op when the native shell is disabled.
+        app.tray_ready = true
+        app.drop_ready = true
+        app.tray_last_unread = -1i32
+        app.last_drop_path = ""
+        app.now_ms = future + 7_000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.tray_last_unread == -1i32
+        assert app.last_drop_path.is_empty()
         app.close()
     }
 }

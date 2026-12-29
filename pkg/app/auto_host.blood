@@ -1,0 +1,766 @@
+namespace wf.app.auto_host
+
+// Puente vivo entre la interfaz de Blood y los paquetes wf.auto / wf.agents:
+// agents.db en el perfil, reglas de respuesta automatica con su
+// enfriamiento, y los harnesses instalados en esta maquina.
+//
+// Adaptaciones para ui 0.0.23 / Blood:
+// - wf.auto.Db es linear: las funciones que abren la base la cierran antes de
+//   devolver el resultado; evaluate_incoming_autoreply recibe una base ya
+//   abierta (db_or_rules) y reclama el enfriamiento en disco.
+// - Las acciones de la pantalla de respuestas automaticas siguen devolviendo
+//   AutoreplyAction; execute_action / AutoreplyAction.persist las aplican con
+//   los helpers de este modulo.
+
+/// El nombre de la base de los agentes dentro de la carpeta del perfil.
+pub const AGENTS_DB: str = "agents.db"
+
+// ---------------------------------------------------------------------------
+// Base de datos
+// ---------------------------------------------------------------------------
+
+/// La direccion de agents.db en el perfil activo.
+pub fn database_path() -> str needs { std.sys.Env } {
+    std.path.join(wf.model.data_dir(), AGENTS_DB)
+}
+
+/// Abre agents.db creando la carpeta del perfil si hace falta.
+pub fn open_database(path: str) -> Result<wf.auto.Db, str> needs { std.sys.Fs } {
+    match wf.platform.path_parent(path.clone()) {
+        .Some(parent) => {
+            let made: Result<(), str> = try {
+                std.sys.Fs.make_dir_all(parent.clone())?
+                .Ok(())
+            } catch {
+                _ => .Err("${parent}: could not create the folder")
+            }
+            made?
+        },
+        .None => (),
+    }
+    let opened: Result<wf.auto.Db, str> = try {
+        .Ok(wf.auto.open(path.clone())?)
+    } catch {
+        e => .Err("${path}: ${e}")
+    }
+    opened
+}
+
+/// Abre agents.db del perfil activo.
+pub fn open_db() -> Result<wf.auto.Db, str> needs { std.sys.Env, std.sys.Fs } {
+    open_database(database_path())
+}
+
+/// Cierra la base y libera sus candados.
+pub fn close_database(move db: wf.auto.Db) needs { std.sys.Fs } {
+    wf.auto.close(move db)
+}
+
+// ---------------------------------------------------------------------------
+// Configuracion y reglas de respuesta automatica (CRUD)
+// ---------------------------------------------------------------------------
+
+/// Lee la configuracion del servicio de respuestas automaticas.
+pub fn load_config() -> Result<wf.auto.AutoReplyConfig, str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let read: Result<wf.auto.AutoReplyConfig, str> = try {
+        .Ok(wf.auto.get_autoreply_config(mut db)?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    read
+}
+
+/// Guarda la configuracion del servicio.
+pub fn save_config(cfg: wf.auto.AutoReplyConfig) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let saved: Result<(), str> = try {
+        wf.auto.save_autoreply_config(mut db, cfg.clone())?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    saved
+}
+
+/// Las reglas de preguntas frecuentes, en el orden en que se evaluan.
+pub fn list_rules() -> Result<Vec<wf.auto.AutoReplyRule>, str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let rules: Result<Vec<wf.auto.AutoReplyRule>, str> = try {
+        .Ok(wf.auto.list_autoreply_rules(mut db)?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    rules
+}
+
+/// Guarda una regla nueva (id 0) o reescribe la existente; devuelve su fila.
+pub fn save_rule(rule: wf.auto.AutoReplyRule, now_ms: i64) -> Result<i64, str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let saved: Result<i64, str> = try {
+        .Ok(wf.auto.upsert_autoreply_rule(mut db, rule.clone(), now_ms)?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    saved
+}
+
+/// Alias de save_rule con el nombre del oraculo.
+pub fn upsert_rule(rule: wf.auto.AutoReplyRule, now_ms: i64) -> Result<i64, str> needs { std.sys.Env, std.sys.Fs } {
+    save_rule(rule, now_ms)
+}
+
+/// Enciende o apaga una regla sin tocar su texto.
+pub fn set_rule_enabled(id: i64, enabled: bool) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let saved: Result<(), str> = try {
+        wf.auto.set_autoreply_rule_enabled(mut db, id, enabled)?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    saved
+}
+
+/// Alias explicito de set_rule_enabled para las acciones del shell.
+pub fn toggle_rule(id: i64, enabled: bool) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    set_rule_enabled(id, enabled)
+}
+
+/// Invierte el estado de una regla y devuelve el estado nuevo.
+pub fn flip_rule(id: i64) -> Result<bool, str> needs { std.sys.Env, std.sys.Fs } {
+    let rules = list_rules()?
+    let current = false
+    let found = false
+    for i in 0..rules.len() {
+        if rules[i].id == id {
+            current = rules[i].enabled
+            found = true
+            break
+        }
+    }
+    if !found {
+        return Result.Err("rule ${id} not found")
+    }
+    let next = !current
+    set_rule_enabled(id, next)?
+    Result.Ok(next)
+}
+
+/// Borra una regla y su enfriamiento.
+pub fn delete_rule(id: i64) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let deleted: Result<(), str> = try {
+        wf.auto.delete_autoreply_rule(mut db, id)?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    deleted
+}
+
+/// Intercambia la prioridad de dos reglas existentes en una sola transaccion.
+pub fn swap_rule_priority(
+    first: wf.auto.AutoReplyRule,
+    second: wf.auto.AutoReplyRule,
+    now_ms: i64,
+) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let outcome: Result<(), str> = try {
+        let _ = wf.auto.upsert_autoreply_rule(mut db, first.clone(), now_ms)?
+        let _ = wf.auto.upsert_autoreply_rule(mut db, second.clone(), now_ms)?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    outcome
+}
+
+// ---------------------------------------------------------------------------
+// Respuestas entrantes: coincidencia, alcance y enfriamiento
+// ---------------------------------------------------------------------------
+
+/// Una respuesta automatica que gano el turno de un mensaje entrante.
+pub struct IncomingAutoreply {
+    /// El texto que sale, con el nombre ya reemplazado.
+    pub text: str
+    /// La fila de la regla; 0 cuando es el mensaje general.
+    pub rule_id: i64
+    /// El nombre de la regla; vacio en el mensaje general.
+    pub rule_name: str
+    /// La clave del enfriamiento: away o rule:<id>.
+    pub rule_key: str
+    /// Si es el mensaje general de ausencia.
+    pub is_away: bool
+    /// Si la respuesta cita el mensaje que la disparo.
+    pub quote_reply: bool
+    /// La pausa natural antes del envio, en segundos (1..10).
+    pub delay_secs: u8
+}
+
+/// El minuto del dia local de un instante.
+pub fn minute_of_day(now_ms: i64, offset_minutes: i32) -> u16 {
+    let local = now_ms + offset_minutes.to_i64() * 60_000i64
+    let day_ms = 86_400_000i64
+    (std.i64.rem_floor(local, day_ms) / 60_000i64).to_u16()
+}
+
+/// Los chats que nunca reciben una respuesta automatica.
+priv fn ignored_chat(chat_id: str) -> bool {
+    chat_id.is_empty()
+        || chat_id == "status@broadcast"
+        || chat_id.ends_with("@newsletter")
+        || chat_id.ends_with("@broadcast")
+}
+
+/// El enfriamiento que le corresponde a una respuesta por su regla o ausencia.
+pub fn cooldown_for_reply(
+    rule_id: i64,
+    is_away: bool,
+    cfg: wf.auto.AutoReplyConfig,
+    rules: [wf.auto.AutoReplyRule],
+) -> i64 {
+    if is_away {
+        return cfg.away_cooldown_secs
+    }
+    for i in 0..rules.len() {
+        if rules[i].id == rule_id {
+            return rules[i].cooldown_secs
+        }
+    }
+    300i64
+}
+
+/// El enfriamiento de una decision de wf.auto.
+pub fn cooldown_for(
+    decision: wf.auto.AutoReplyDecision,
+    cfg: wf.auto.AutoReplyConfig,
+    rules: [wf.auto.AutoReplyRule],
+) -> i64 {
+    match decision {
+        .Reply { rule_id, is_away, .. } => cooldown_for_reply(rule_id, is_away, cfg, rules),
+        .Skip { .. } => 300i64,
+    }
+}
+
+/// Decide sin tocar la base ni reclamar el enfriamiento.
+///
+/// El mensaje propio (is_from_me) se ignora siempre: el servicio no contesta
+/// sus propios mensajes. El nombre que se reemplaza en {nombre} es el
+/// sender_id que llega.
+pub fn decide_incoming_autoreply(
+    cfg: wf.auto.AutoReplyConfig,
+    rules: [wf.auto.AutoReplyRule],
+    chat_id: str,
+    sender_id: str,
+    text: str,
+    minute_of_day: u16,
+    is_from_me: bool,
+    is_group: bool,
+) -> Option<IncomingAutoreply> {
+    if is_from_me {
+        return .None
+    }
+    if ignored_chat(chat_id.clone()) {
+        return .None
+    }
+    let decision = wf.auto.evaluate_message(
+        cfg.clone(),
+        rules,
+        chat_id,
+        is_group,
+        false,
+        false,
+        sender_id,
+        text,
+        minute_of_day,
+    )
+    match decision {
+        .Reply { rule_id, rule_name, text, delay_secs, quote_reply, is_away } => {
+            let rule_key = if is_away { "away" } else { "rule:${rule_id}" }
+            .Some(IncomingAutoreply {
+                text: text
+                rule_id: rule_id
+                rule_name: rule_name
+                rule_key: rule_key
+                is_away: is_away
+                quote_reply: quote_reply
+                delay_secs: delay_secs
+            })
+        },
+        .Skip { .. } => .None,
+    }
+}
+
+/// Lee configuracion y reglas de la base, decide y reclama el enfriamiento.
+///
+/// Un error de la base, un mensaje propio o una regla en enfriamiento cierran
+/// la puerta y devuelven None: el servicio nunca contesta de mas.
+pub fn plan_incoming_autoreply(
+    mut db: wf.auto.Db,
+    chat_id: str,
+    sender_id: str,
+    text: str,
+    now_ms: i64,
+    is_from_me: bool,
+    is_group: bool,
+) -> Option<IncomingAutoreply> needs { std.sys.Fs, std.sys.Clock } {
+    if is_from_me {
+        return .None
+    }
+    if ignored_chat(chat_id.clone()) {
+        return .None
+    }
+    let cfg = try {
+        wf.auto.get_autoreply_config(mut db)?
+    } catch {
+        _ => return .None,
+    }
+    if !cfg.enabled {
+        return .None
+    }
+    let rules = try {
+        wf.auto.list_autoreply_rules(mut db)?
+    } catch {
+        _ => return .None,
+    }
+    let offset = wf.auto.offset_minutes(now_ms)
+    let minute = minute_of_day(now_ms, offset)
+    let picked = match decide_incoming_autoreply(
+        cfg.clone(),
+        rules.clone(),
+        chat_id.clone(),
+        sender_id,
+        text,
+        minute,
+        false,
+        is_group,
+    ) {
+        .Some(hit) => hit,
+        .None => return .None,
+    }
+    let cooldown = cooldown_for_reply(
+        picked.rule_id,
+        picked.is_away,
+        cfg.clone(),
+        rules.clone(),
+    )
+    let claimed = try {
+        wf.auto.claim_autoreply_cooldown(
+            mut db,
+            chat_id,
+            picked.rule_key.clone(),
+            cooldown,
+            now_ms,
+        )?
+    } catch {
+        _ => return .None,
+    }
+    if !claimed {
+        return .None
+    }
+    .Some(picked)
+}
+
+/// Evalua un mensaje entrante sobre agents.db y devuelve el texto a enviar.
+pub fn evaluate_incoming_autoreply(
+    mut db: wf.auto.Db,
+    chat_id: str,
+    sender_id: str,
+    text: str,
+    now_ms: i64,
+    is_from_me: bool,
+    is_group: bool,
+) -> Option<str> needs { std.sys.Fs, std.sys.Clock } {
+    match plan_incoming_autoreply(
+        mut db,
+        chat_id,
+        sender_id,
+        text,
+        now_ms,
+        is_from_me,
+        is_group,
+    ) {
+        .Some(hit) => .Some(hit.text),
+        .None => .None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Harnesses: deteccion, guia, servidor MCP y permisos (grant)
+// ---------------------------------------------------------------------------
+
+/// Un harness del catalogo con lo que esta maquina respondio.
+pub struct HarnessStatus {
+    /// El spec del harness.
+    pub spec: wf.agents.spec.ClientSpec
+    /// Si el programa o su configuracion existen en esta maquina.
+    pub installed: bool
+    /// El archivo de configuracion detectado o el elegido por el usuario.
+    pub config_path: Option<str>
+}
+
+/// El estado de la guia de un harness en su archivo de reglas.
+pub struct GuideStatus {
+    /// Si la guia ya esta escrita en el archivo.
+    pub installed: bool
+    /// El archivo de reglas del harness, cuando el harness lee uno.
+    pub target: Option<str>
+}
+
+/// Todos los harnesses del catalogo con su deteccion en esta maquina.
+pub fn harnesses() -> Vec<HarnessStatus> needs { std.sys.Env, std.sys.Fs } {
+    let rows: Vec<HarnessStatus> = []
+    for spec in wf.agents.all() {
+        let saved = wf.agents.write.saved_path(spec.id.clone())
+        let saved_exists = match saved.clone() {
+            .Some(path) => wf.agents.detect.path_exists(path),
+            .None => false,
+        }
+        let installed = wf.agents.detect.installed(spec.clone()) || saved_exists
+        let config_path: Option<str> = match saved.clone() {
+            .Some(path) => .Some(path),
+            .None => {
+                let found = wf.agents.detect.find(spec.clone())
+                match found.file {
+                    .Some(file) => .Some(file),
+                    .None => found.bin,
+                }
+            },
+        }
+        rows.push(HarnessStatus {
+            spec: spec.clone()
+            installed: installed
+            config_path: config_path
+        })
+    }
+    rows
+}
+
+/// El estado de un harness por su id.
+pub fn harness_status(id: str) -> Result<HarnessStatus, str> needs { std.sys.Env, std.sys.Fs } {
+    for row in harnesses() {
+        if row.spec.id == id {
+            return Result.Ok(row.clone())
+        }
+    }
+    Result.Err("unknown harness: ${id}")
+}
+
+/// Si el harness esta instalado o su configuracion existe.
+pub fn harness_installed(id: str) -> Result<bool, str> needs { std.sys.Env, std.sys.Fs } {
+    let status = harness_status(id)?
+    Result.Ok(status.installed)
+}
+
+/// La ruta de configuracion del harness, si esta maquina tiene una.
+pub fn harness_config_path(id: str) -> Result<Option<str>, str> needs { std.sys.Env, std.sys.Fs } {
+    let status = harness_status(id)?
+    Result.Ok(status.config_path)
+}
+
+/// La ruta del ejecutable de este proceso.
+pub fn self_exe() -> Result<str, str> needs { std.sys.Process } {
+    let found: Result<str, str> = try {
+        .Ok(std.sys.Process.self_path()?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    found
+}
+
+/// Registra el servidor MCP de Whatfast en la configuracion del harness.
+pub fn register_harness(
+    id: str,
+    exe: str,
+) -> Result<wf.agents.Report, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
+    let report: Result<wf.agents.Report, str> = try {
+        .Ok(wf.agents.write.register(spec.clone(), command.clone())?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    report
+}
+
+/// Escribe el servidor MCP en el ejecutable actual.
+pub fn write_harness_server(id: str) -> Result<wf.agents.Report, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} {
+    let exe = self_exe()?
+    register_harness(id, exe)
+}
+
+/// Registra el servidor en un archivo elegido y lo recuerda para el harness.
+pub fn register_harness_at(
+    id: str,
+    exe: str,
+    path: str,
+) -> Result<wf.agents.Report, str> needs { std.sys.Env, std.sys.Fs } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
+    let report: Result<wf.agents.Report, str> = try {
+        let written = wf.agents.write.register_at(spec.clone(), command.clone(), path.clone())?
+        let _saved = wf.agents.write.save_path(spec.id.clone(), path.clone())?
+        .Ok(written)
+    } catch {
+        e => .Err("${e}"),
+    }
+    report
+}
+
+/// Saca el servidor MCP de la configuracion del harness.
+///
+/// Los clientes que registran por linea de comandos (Cli/JsonArg) no se tocan
+/// aca, igual que en el oraculo.
+pub fn unregister_harness(
+    id: str,
+    exe: str,
+) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    match spec.method.clone() {
+        .Cli { .. } | .JsonArg { .. } => return Result.Ok(()),
+        _ => {}
+    }
+    let command = wf.agents.McpCommand.new(exe.clone(), spec.id.clone())
+    let removed: Result<(), str> = try {
+        wf.agents.write.unregister(spec.clone(), command.clone())?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    removed
+}
+
+/// El estado de la guia de un harness en su archivo de reglas.
+pub fn guide_status(id: str) -> Result<GuideStatus, str> needs { std.sys.Env, std.sys.Fs } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let target = wf.agents.guide.rules_file(spec.clone())
+    let installed = wf.agents.guide.installed(spec.clone())
+    Result.Ok(GuideStatus { installed: installed, target: target })
+}
+
+/// Escribe la guia de Whatfast en el archivo de reglas del harness.
+pub fn install_harness_guide(
+    id: str,
+    exe: str,
+) -> Result<wf.agents.Report, str> needs { std.sys.Env, std.sys.Fs } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let report: Result<wf.agents.Report, str> = try {
+        .Ok(wf.agents.guide.install(spec.clone(), exe.clone())?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    report
+}
+
+/// Saca la guia de Whatfast del archivo de reglas del harness.
+pub fn remove_harness_guide(id: str) -> Result<bool, str> needs { std.sys.Env, std.sys.Fs } {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let removed: Result<bool, str> = try {
+        .Ok(wf.agents.guide.remove(spec.clone())?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    removed
+}
+
+/// Conecta un harness: token, fila en agents.db con su permiso y servidor MCP.
+pub fn install_harness(
+    id: str,
+    grant: wf.auto.Grant,
+    now_ms: i64,
+) -> Result<wf.agents.Report, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} {
+    let spec = match wf.agents.by_id(id.clone()) {
+        .Some(value) => value,
+        .None => return Result.Err("unknown harness: ${id}"),
+    }
+    let exe = self_exe()?
+    let token = try {
+        wf.agents.token.Token.generate()?
+    } catch {
+        e => return Result.Err("${e}"),
+    }
+    let token_text = wf.agents.token.Token.as_str(token.clone())
+    let wrote: Result<(), str> = try {
+        let _path = wf.agents.token.write(spec.id.clone(), token.clone())?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wrote?
+    let db = open_db()?
+    let saved: Result<(), str> = try {
+        wf.auto.connect_agent(
+            mut db,
+            spec.id.clone(),
+            spec.id.clone(),
+            grant.clone(),
+            token_text.clone(),
+            now_ms,
+        )?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    saved?
+    register_harness(spec.id.clone(), exe)
+}
+
+/// Alias de install_harness con el nombre de la accion de la pantalla.
+pub fn connect_harness(
+    id: str,
+    grant: wf.auto.Grant,
+    now_ms: i64,
+) -> Result<wf.agents.Report, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} {
+    install_harness(id, grant, now_ms)
+}
+
+/// Desconecta un harness: revoca su fila, borra su token y limpia el servidor.
+pub fn disconnect_harness(
+    id: str,
+    now_ms: i64,
+) -> Result<(), str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+} {
+    let db = open_db()?
+    let revoked: Result<(), str> = try {
+        wf.auto.revoke(mut db, id.clone(), now_ms)?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    revoked?
+    let token_revoked: Result<(), str> = try {
+        wf.agents.token.revoke(id.clone())?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    token_revoked?
+    match wf.agents.by_id(id.clone()) {
+        .Some(spec) => {
+            match spec.method.clone() {
+                .Cli { .. } | .JsonArg { .. } => {},
+                _ => {
+                    match self_exe() {
+                        .Ok(exe) => {
+                            let _ = unregister_harness(spec.id.clone(), exe)
+                        },
+                        .Err(_) => {},
+                    }
+                },
+            }
+        },
+        .None => {},
+    }
+    Result.Ok(())
+}
+
+/// Todos los agentes del perfil, revocados incluidos.
+pub fn list_agents() -> Result<Vec<wf.auto.AgentRow>, str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let rows: Result<Vec<wf.auto.AgentRow>, str> = try {
+        .Ok(wf.auto.list_agents(mut db)?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    rows
+}
+
+/// La fila de un agente, cuando existe.
+pub fn harness_agent(id: str) -> Result<Option<wf.auto.AgentRow>, str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let row: Result<Option<wf.auto.AgentRow>, str> = try {
+        .Ok(wf.auto.agent(mut db, id)?)
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    row
+}
+
+/// Si el harness tiene una fila viva (sin revocar).
+pub fn harness_connected(id: str) -> Result<bool, str> needs { std.sys.Env, std.sys.Fs } {
+    let row = harness_agent(id)?
+    match row {
+        .Some(found) => Result.Ok(wf.auto.AgentRow.live(found.clone())),
+        .None => Result.Ok(false),
+    }
+}
+
+/// El permiso vigente de un harness conectado.
+pub fn harness_grant(id: str) -> Result<Option<wf.auto.Grant>, str> needs { std.sys.Env, std.sys.Fs } {
+    let row = harness_agent(id)?
+    match row {
+        .Some(found) => {
+            if wf.auto.AgentRow.live(found.clone()) {
+                Result.Ok(Option.Some(found.grant.clone()))
+            } else {
+                Result.Ok(Option.None)
+            }
+        },
+        .None => Result.Ok(Option.None),
+    }
+}
+
+/// Guarda el permiso de un agente ya conectado en agents.db.
+pub fn save_agent_grant(id: str, grant: wf.auto.Grant) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let db = open_db()?
+    let saved: Result<(), str> = try {
+        wf.auto.set_grant(mut db, id, grant.clone())?
+        .Ok(())
+    } catch {
+        e => .Err("${e}"),
+    }
+    wf.auto.close(move db)
+    saved
+}
+
+/// Alias de save_agent_grant con el nombre del harness.
+pub fn save_harness_grant(id: str, grant: wf.auto.Grant) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    save_agent_grant(id, grant)
+}

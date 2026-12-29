@@ -31,9 +31,54 @@ pub fn RecentEmojis.new() -> RecentEmojis {
     RecentEmojis { recent: [], loaded: false, frozen: Option<Vec<str>>.None }
 }
 
-/// The file of the recent emojis in the folder of the profile.
-priv fn emoji_recent_path() -> str needs { std.sys.Env } {
-    wf.model.join_path(wf.model.data_dir(), "recent-emojis.json")
+/// The file of the recent emojis in the given profile folder.
+pub fn recent_emojis_path(data_dir: str) -> str {
+    wf.model.join_path(data_dir, "recent-emojis.json")
+}
+
+/// Reads `recent-emojis.json` from the given folder.
+///
+/// A missing, unreadable or corrupt file yields an empty list and entries are
+/// capped at [[MAX_RECENT]], so callers never depend on whatever was on disk.
+pub fn load_recent(data_dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let path = recent_emojis_path(data_dir)
+    let text_opt: Option<str> = try {
+        Option<str>.Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        std.sys.IoError { .. } => Option<str>.None,
+        std.Malformed { .. } => Option<str>.None,
+    }
+    let text = match text_opt {
+        .Some(value) => value,
+        .None => return [],
+    }
+    let decoded: Vec<str> = try {
+        std.json.decode<Vec<str>>(text)?
+    } catch {
+        std.json.Bad { .. } => [],
+    }
+    let kept: Vec<str> = []
+    let i: u64 = 0u64
+    while i < decoded.len() && kept.len() < MAX_RECENT {
+        kept.push(decoded[i].clone())
+        i += 1u64
+    }
+    kept
+}
+
+/// Persists `recent-emojis.json` into the given folder atomically.
+///
+/// Creates the folder if needed and returns whether the write succeeded.
+pub fn save_recent(data_dir: str, recent: Vec<str>) -> bool needs { std.sys.Fs } {
+    let text = std.json.encode<Vec<str>>(recent)
+    let path = recent_emojis_path(data_dir)
+    emoji_recent_ensure_parent(path.clone())
+    try {
+        std.sys.Fs.write_atomic(path, emoji_recent_utf8(text))?
+        true
+    } catch {
+        _ => false
+    }
 }
 
 /// The emojis that the user used lately: the most recent first and without
@@ -88,7 +133,7 @@ pub fn RecentEmojis.remember_emoji(mut state: RecentEmojis, emoji: str) needs { 
         i += 1u64
     }
     state.recent = next
-    state.save_recent()
+    state.persist_recent()
 }
 
 /// Reads the file the first time the panel or the history asks for the list.
@@ -100,48 +145,15 @@ priv fn RecentEmojis.load_once(mut state: RecentEmojis) needs { std.sys.Env, std
         return
     }
     state.loaded = true
-    let list = emoji_recent_read()
+    let list = load_recent(wf.model.data_dir())
     if list.is_empty() {
         return
     }
-    let kept: Vec<str> = []
-    let i: u64 = 0u64
-    while i < list.len() && kept.len() < MAX_RECENT {
-        kept.push(list[i].clone())
-        i += 1u64
-    }
-    state.recent = kept
+    state.recent = list
 }
 
-priv fn emoji_recent_read() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    let path = emoji_recent_path()
-    let text_opt = try {
-        Option<str>.Some(std.sys.Fs.read_text(path)?)
-    } catch {
-        std.sys.IoError { .. } => Option<str>.None,
-        std.Malformed { .. } => Option<str>.None,
-    }
-    if text_opt is .Some(text) {
-        let decoded: Vec<str> = try {
-            std.json.decode<Vec<str>>(text)?
-        } catch {
-            std.json.Bad { .. } => [],
-        }
-        return decoded
-    }
-    []
-}
-
-priv fn RecentEmojis.save_recent(state: RecentEmojis) needs { std.sys.Env, std.sys.Fs } {
-    let text = std.json.encode<Vec<str>>(state.recent)
-    let path = emoji_recent_path()
-    emoji_recent_ensure_parent(path.clone())
-    let _ = try {
-        std.sys.Fs.write_atomic(path.clone(), emoji_recent_utf8(text))?
-        true
-    } catch {
-        _ => false
-    }
+priv fn RecentEmojis.persist_recent(state: RecentEmojis) needs { std.sys.Env, std.sys.Fs } {
+    let _ = save_recent(wf.model.data_dir(), state.recent.clone())
 }
 
 priv fn emoji_recent_utf8(text: str) -> Vec<u8> {

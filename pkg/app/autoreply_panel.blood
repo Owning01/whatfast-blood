@@ -14,9 +14,10 @@ namespace wf.app.autoreply_panel
 //   AutoreplyAction. AutoreplyPanel es un contenedor fino que delega en las
 //   funciones libres.
 // - La persistencia en agents.db vive en load_snapshot/apply_snapshot y
-//   execute_action, sobre las funciones ya portadas de wf.auto y el
-//   database_path/open_database de wf.app.chat_drafts. update no toca la base:
-//   devuelve la accion a ejecutar; el llamador responde con Persisted o Failed.
+//   execute_action / AutoreplyAction.persist, sobre los helpers de
+//   wf.app.auto_host (que abren y cierran agents.db del perfil). update no toca
+//   la base: devuelve la accion a ejecutar con su payload completo (config o
+//   regla) para que el shell la persista y responda con Persisted o Failed.
 //   Las reglas se aplican de forma optimista en state.rules (con id sintetico
 //   para las nuevas hasta que llegue un Reloaded desde la base).
 // - wf.auto no tiene swap_autoreply_rule_priority: mover una regla intercambia
@@ -724,8 +725,7 @@ pub struct AutoreplySnapshot {
 
 /// Lee la configuracion y las reglas de agents.db.
 pub fn load_snapshot() -> Result<AutoreplySnapshot, str> needs { std.sys.Env, std.sys.Fs } {
-    let path = wf.app.chat_drafts.database_path()
-    let db = wf.app.chat_drafts.open_database(path)?
+    let db = wf.app.auto_host.open_db()?
     defer wf.auto.close(move db)
     let config = try {
         wf.auto.get_autoreply_config(mut db)?
@@ -757,75 +757,34 @@ pub fn apply_reload(mut state: AutoreplyState, snapshot: AutoreplySnapshot) {
     state.rules = snapshot.rules.clone()
 }
 
-/// Ejecuta una accion contra agents.db.
+/// Ejecuta una accion contra agents.db con los helpers de auto_host.
 pub fn execute_action(
     action: AutoreplyAction,
     now_ms: i64,
 ) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
     match action {
         .None => Result.Ok(()),
-        .SaveConfig { config } => {
-            let path = wf.app.chat_drafts.database_path()
-            let db = wf.app.chat_drafts.open_database(path)?
-            defer wf.auto.close(move db)
-            let outcome: Result<(), str> = try {
-                wf.auto.save_autoreply_config(mut db, config.clone())?
-                .Ok(())
-            } catch {
-                e => .Err("${e}"),
-            }
-            outcome
-        },
-        .SetRuleEnabled { id, enabled } => {
-            let path = wf.app.chat_drafts.database_path()
-            let db = wf.app.chat_drafts.open_database(path)?
-            defer wf.auto.close(move db)
-            let outcome: Result<(), str> = try {
-                wf.auto.set_autoreply_rule_enabled(mut db, id, enabled)?
-                .Ok(())
-            } catch {
-                e => .Err("${e}"),
-            }
-            outcome
-        },
-        .DeleteRule { id } => {
-            let path = wf.app.chat_drafts.database_path()
-            let db = wf.app.chat_drafts.open_database(path)?
-            defer wf.auto.close(move db)
-            let outcome: Result<(), str> = try {
-                wf.auto.delete_autoreply_rule(mut db, id)?
-                .Ok(())
-            } catch {
-                e => .Err("${e}"),
-            }
-            outcome
-        },
+        .SaveConfig { config } => wf.app.auto_host.save_config(config),
+        .SetRuleEnabled { id, enabled } => wf.app.auto_host.set_rule_enabled(id, enabled),
+        .DeleteRule { id } => wf.app.auto_host.delete_rule(id),
         .SwapRulePriority { first, second } => {
-            let path = wf.app.chat_drafts.database_path()
-            let db = wf.app.chat_drafts.open_database(path)?
-            defer wf.auto.close(move db)
-            let outcome: Result<(), str> = try {
-                let _ = wf.auto.upsert_autoreply_rule(mut db, first.clone(), now_ms)?
-                let _ = wf.auto.upsert_autoreply_rule(mut db, second.clone(), now_ms)?
-                .Ok(())
-            } catch {
-                e => .Err("${e}"),
-            }
-            outcome
+            wf.app.auto_host.swap_rule_priority(first, second, now_ms)
         },
         .UpsertRule { rule } => {
-            let path = wf.app.chat_drafts.database_path()
-            let db = wf.app.chat_drafts.open_database(path)?
-            defer wf.auto.close(move db)
-            let outcome: Result<(), str> = try {
-                let _ = wf.auto.upsert_autoreply_rule(mut db, rule.clone(), now_ms)?
-                .Ok(())
-            } catch {
-                e => .Err("${e}"),
+            match wf.app.auto_host.save_rule(rule, now_ms) {
+                Result.Ok(_id) => Result.Ok(()),
+                Result.Err(error) => Result.Err(error),
             }
-            outcome
         },
     }
+}
+
+/// Persiste la accion en agents.db; alias de execute_action para el shell.
+pub fn AutoreplyAction.persist(
+    action: AutoreplyAction,
+    now_ms: i64,
+) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    execute_action(action, now_ms)
 }
 
 // ---------------------------------------------------------------------------

@@ -324,3 +324,73 @@ test "wic decode rejects empty/invalid bytes and vposter_poll handles empty queu
         assert wf.platform.vposter_poll() is Option.None
     }
 }
+
+test "native mic tray and drop are idle when inactive" {
+    provide { wf.platform.WinPlatform } {
+        assert wf.platform.mic_level() == 0
+        assert wf.platform.tray_poll() == 0
+        assert wf.platform.TRAY_ACTION_NONE == 0
+        assert wf.platform.TRAY_ACTION_SHOW == 1
+        assert wf.platform.TRAY_ACTION_QUIT == 2
+        assert wf.platform.drop_poll() is Option.None
+        assert !wf.platform.tray_update("Whatfast", 3)
+        assert !wf.platform.tray_remove()
+        assert !wf.platform.tray_init(0i64, "Whatfast")
+        assert !wf.platform.drop_enable(0i64)
+    }
+}
+
+test "platform wav header is canonical 16-bit PCM" {
+    assert wf.platform.MIC_RATE == 16_000u32
+    assert wf.platform.MIC_CHANNELS == 1u16
+    assert wf.platform.MIC_BITS == 16u16
+    let bytes = wf.platform.wav_header(16_000u32, 1u16, 16u16, 3200u32)
+    assert bytes.len() == 44u64
+    let v = bytes.view_of()
+    assert v[0] == 82u8 && v[1] == 73u8 && v[2] == 70u8 && v[3] == 70u8
+    assert v[8] == 87u8 && v[9] == 65u8 && v[10] == 86u8 && v[11] == 69u8
+    assert v[12] == 102u8 && v[13] == 109u8 && v[14] == 116u8 && v[15] == 32u8
+    assert v[36] == 100u8 && v[37] == 97u8 && v[38] == 116u8 && v[39] == 97u8
+    assert std.bytes.load_u32_le(v, 4u64) == 36u32 + 3200u32
+    assert std.bytes.load_u32_le(v, 16u64) == 16u32
+    assert std.bytes.load_u16_le(v, 20u64) == 1u16
+    assert std.bytes.load_u16_le(v, 22u64) == 1u16
+    assert std.bytes.load_u32_le(v, 24u64) == 16_000u32
+    assert std.bytes.load_u32_le(v, 28u64) == 32_000u32
+    assert std.bytes.load_u16_le(v, 32u64) == 2u16
+    assert std.bytes.load_u16_le(v, 34u64) == 16u16
+    assert std.bytes.load_u32_le(v, 40u64) == 3200u32
+
+    let empty = wf.platform.wav_header(16_000u32, 1u16, 16u16, 0u32)
+    assert empty.len() == 44u64
+    let ev = empty.view_of()
+    assert std.bytes.load_u32_le(ev, 4u64) == 36u32
+    assert std.bytes.load_u32_le(ev, 40u64) == 0u32
+
+    let stereo = wf.platform.wav_header(48_000u32, 2u16, 16u16, 400u32)
+    let sv = stereo.view_of()
+    assert std.bytes.load_u32_le(sv, 28u64) == 192_000u32
+    assert std.bytes.load_u16_le(sv, 32u64) == 4u16
+}
+
+test "mic stop idle writes a valid empty WAV on Windows" {
+    provide { std.sys.Host, wf.platform.WinPlatform } {
+        if std.os.target() is .Windows {
+            assert wf.platform.mic_stop_wav("")
+            let tmp = std.r#test.TempDir.with_prefix("wf-mic")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+            let file = std.path.join(std.r#test.TempDir.path(tmp), "empty.wav")
+            assert wf.platform.mic_stop_wav(file)
+            let data = std.sys.Fs.read(file)?
+            assert data.len() == 44u64
+            let bytes = data.view_of()
+            assert bytes[0] == 82u8 && bytes[8] == 87u8 && bytes[36] == 100u8
+            assert std.bytes.load_u32_le(bytes, 4u64) == 36u32
+            assert std.bytes.load_u32_le(bytes, 24u64) == 16_000u32
+            assert std.bytes.load_u16_le(bytes, 22u64) == 1u16
+            assert std.bytes.load_u32_le(bytes, 40u64) == 0u32
+        } else {
+            assert !wf.platform.mic_stop_wav("")
+        }
+    }
+}
