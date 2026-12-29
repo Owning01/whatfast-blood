@@ -20,12 +20,15 @@
 #define _WIN32_IE 0x0700
 #endif
 #define WIN32_LEAN_AND_MEAN
+#define COBJMACROS
 #include <windows.h>
 #include <shellapi.h>
 #include <commdlg.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
 #include <mmsystem.h>
+#include <wincodec.h>
+#include <shobjidl.h>
 #include <wchar.h>
 #include <string.h>
 #include <stdio.h>
@@ -2294,6 +2297,449 @@ int32_t wf_win_register_scheme(const uint8_t *exe, uint64_t len) {
     return 1;
 }
 
+/* ------------------------------------------------------------------------- */
+/* WIC native image decoder (RGBA8) + async Shell video poster worker        */
+/* ------------------------------------------------------------------------- */
+
+static const GUID WF_CLSID_WICImagingFactory =
+    {0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+static const GUID WF_IID_IWICImagingFactory =
+    {0xec5ec8a9, 0xc395, 0x4314, {0x9c, 0x77, 0x54, 0xd7, 0xa9, 0x35, 0xff, 0x70}};
+static const GUID WF_GUID_WICPixelFormat32bppRGBA =
+    {0xf5c7ad2d, 0x6a8d, 0x43dd, {0xa7, 0xa8, 0xa2, 0x99, 0x35, 0x26, 0x1a, 0xe9}};
+static const GUID WF_IID_IShellItemImageFactory =
+    {0xbcc18b79, 0xba16, 0x442f, {0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b}};
+
+static int wf_is_gif_header(const uint8_t *bytes, uint64_t len) {
+    return bytes && len >= 6u &&
+           bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' &&
+           (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a';
+}
+
+static int wf_path_ends_gif(const uint8_t *path, uint64_t len) {
+    if (!path || len < 4u) return 0;
+    uint8_t a = path[len - 4u];
+    uint8_t b = path[len - 3u];
+    uint8_t c = path[len - 2u];
+    uint8_t d = path[len - 1u];
+    if (b >= 'A' && b <= 'Z') b = (uint8_t)(b + 32u);
+    if (c >= 'A' && c <= 'Z') c = (uint8_t)(c + 32u);
+    if (d >= 'A' && d <= 'Z') d = (uint8_t)(d + 32u);
+    return a == '.' && b == 'g' && c == 'i' && d == 'f';
+}
+
+static void wf_put_u32_le(uint8_t *out, uint32_t v) {
+    out[0] = (uint8_t)(v & 0xffu);
+    out[1] = (uint8_t)((v >> 8) & 0xffu);
+    out[2] = (uint8_t)((v >> 16) & 0xffu);
+    out[3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static void wf_ensure_wic_dll(void) {
+    static volatile LONG g_wic_loaded = 0;
+    if (InterlockedCompareExchange(&g_wic_loaded, 1, 0) == 0) {
+        (void)LoadLibraryW(L"windowscodecs.dll");
+    }
+}
+
+static int32_t wf_wic_finish_frame(
+    IWICImagingFactory *factory,
+    IWICBitmapDecoder *decoder,
+    uint32_t max_edge,
+    uint8_t *out,
+    uint64_t cap
+) {
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICBitmapScaler *scaler = NULL;
+    IWICFormatConverter *conv = NULL;
+    IWICBitmapSource *src = NULL;
+    int32_t ret = -1;
+
+    HRESULT hr = IWICBitmapDecoder_GetFrame(decoder, 0, &frame);
+    if (FAILED(hr) || !frame) goto done;
+
+    UINT sw = 0, sh = 0;
+    hr = IWICBitmapFrameDecode_GetSize(frame, &sw, &sh);
+    if (FAILED(hr) || sw == 0 || sh == 0) goto done;
+
+    UINT dw = sw, dh = sh;
+    UINT longest = (sw > sh) ? sw : sh;
+    if (max_edge > 0u && longest > max_edge) {
+        double scale = (double)max_edge / (double)longest;
+        dw = (UINT)((double)sw * scale + 0.5);
+        dh = (UINT)((double)sh * scale + 0.5);
+        if (dw < 1u) dw = 1u;
+        if (dh < 1u) dh = 1u;
+    }
+
+    if ((uint64_t)dw * (uint64_t)dh > (64u * 1024u * 1024u)) {
+        ret = -3;
+        goto done;
+    }
+    uint64_t pixel_bytes = (uint64_t)dw * (uint64_t)dh * 4u;
+    uint64_t total_bytes = 8u + pixel_bytes;
+    if (cap < total_bytes) {
+        if (out && cap >= 8u) {
+            wf_put_u32_le(out, (uint32_t)dw);
+            wf_put_u32_le(out + 4, (uint32_t)dh);
+        }
+        ret = -2;
+        goto done;
+    }
+
+    src = (IWICBitmapSource *)frame;
+    if (dw != sw || dh != sh) {
+        hr = IWICImagingFactory_CreateBitmapScaler(factory, &scaler);
+        if (FAILED(hr) || !scaler) goto done;
+        hr = IWICBitmapScaler_Initialize(
+            scaler, src, dw, dh, WICBitmapInterpolationModeLinear
+        );
+        if (FAILED(hr)) goto done;
+        src = (IWICBitmapSource *)scaler;
+    }
+
+    hr = IWICImagingFactory_CreateFormatConverter(factory, &conv);
+    if (FAILED(hr) || !conv) goto done;
+    hr = IWICFormatConverter_Initialize(
+        conv, src, &WF_GUID_WICPixelFormat32bppRGBA,
+        WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom
+    );
+    if (FAILED(hr)) goto done;
+
+    UINT stride = dw * 4u;
+    hr = IWICFormatConverter_CopyPixels(conv, NULL, stride, (UINT)pixel_bytes, out + 8);
+    if (FAILED(hr)) goto done;
+
+    wf_put_u32_le(out, (uint32_t)dw);
+    wf_put_u32_le(out + 4, (uint32_t)dh);
+    ret = (int32_t)total_bytes;
+
+done:
+    if (conv) IWICFormatConverter_Release(conv);
+    if (scaler) IWICBitmapScaler_Release(scaler);
+    if (frame) IWICBitmapFrameDecode_Release(frame);
+    return ret;
+}
+
+int32_t wf_win_decode_image_file_rgba(
+    const uint8_t *path, uint64_t path_len, uint32_t max_edge,
+    uint8_t *out, uint64_t cap
+) {
+    if (!path || path_len == 0u || !out) return -1;
+    if (wf_path_ends_gif(path, path_len)) return -10;
+    wf_ensure_wic_dll();
+
+    wchar_t *wpath = wf_w_from_utf8(path, path_len);
+    if (!wpath) return -1;
+
+    HRESULT hrc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    int uninit = (hrc == S_OK || hrc == S_FALSE);
+
+    IWICImagingFactory *factory = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    int32_t ret = -1;
+
+    HRESULT hr = CoCreateInstance(
+        &WF_CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+        &WF_IID_IWICImagingFactory, (void **)&factory
+    );
+    if (FAILED(hr) || !factory) goto done;
+
+    hr = IWICImagingFactory_CreateDecoderFromFilename(
+        factory, wpath, NULL, GENERIC_READ,
+        WICDecodeMetadataCacheOnDemand, &decoder
+    );
+    if (FAILED(hr) || !decoder) goto done;
+
+    ret = wf_wic_finish_frame(factory, decoder, max_edge, out, cap);
+
+done:
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (factory) IWICImagingFactory_Release(factory);
+    if (uninit) CoUninitialize();
+    free(wpath);
+    return ret;
+}
+
+int32_t wf_win_decode_image_mem_rgba(
+    const uint8_t *bytes, uint64_t bytes_len, uint32_t max_edge,
+    uint8_t *out, uint64_t cap
+) {
+    if (!bytes || bytes_len == 0u || !out) return -1;
+    if (wf_is_gif_header(bytes, bytes_len)) return -10;
+    wf_ensure_wic_dll();
+
+    HRESULT hrc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    int uninit = (hrc == S_OK || hrc == S_FALSE);
+
+    IWICImagingFactory *factory = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    int32_t ret = -1;
+
+    HRESULT hr = CoCreateInstance(
+        &WF_CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+        &WF_IID_IWICImagingFactory, (void **)&factory
+    );
+    if (FAILED(hr) || !factory) goto done;
+
+    hr = IWICImagingFactory_CreateStream(factory, &stream);
+    if (FAILED(hr) || !stream) goto done;
+
+    hr = IWICStream_InitializeFromMemory(stream, (WICInProcPointer)bytes, (DWORD)bytes_len);
+    if (FAILED(hr)) goto done;
+
+    hr = IWICImagingFactory_CreateDecoderFromStream(
+        factory, (IStream *)stream, NULL,
+        WICDecodeMetadataCacheOnDemand, &decoder
+    );
+    if (FAILED(hr) || !decoder) goto done;
+
+    ret = wf_wic_finish_frame(factory, decoder, max_edge, out, cap);
+
+done:
+    if (decoder) IWICBitmapDecoder_Release(decoder);
+    if (stream) IWICStream_Release(stream);
+    if (factory) IWICImagingFactory_Release(factory);
+    if (uninit) CoUninitialize();
+    return ret;
+}
+
+/* ---- Background video poster worker (IShellItemImageFactory) ---- */
+
+#define WF_VPOSTER_REQ_CAP 48
+#define WF_VPOSTER_RES_CAP 32
+
+typedef struct {
+    char *path;
+    uint32_t path_len;
+    uint32_t max_edge;
+} WfVposterReq;
+
+typedef struct {
+    char *path;
+    uint32_t path_len;
+    uint32_t width;
+    uint32_t height;
+    int32_t ok;
+    uint8_t *rgba;
+    uint32_t rgba_len;
+} WfVposterRes;
+
+static CRITICAL_SECTION g_vp_cs;
+static CONDITION_VARIABLE g_vp_cv;
+static volatile LONG g_vp_init = 0;
+static WfVposterReq g_vp_req[WF_VPOSTER_REQ_CAP];
+static int g_vp_req_count = 0;
+static WfVposterRes g_vp_res[WF_VPOSTER_RES_CAP];
+static int g_vp_res_head = 0;
+static int g_vp_res_count = 0;
+
+static void wf_vp_extract_one(const char *path, uint32_t path_len, uint32_t max_edge, WfVposterRes *out_res) {
+    memset(out_res, 0, sizeof(*out_res));
+    out_res->path = (char *)malloc((size_t)path_len + 1u);
+    if (!out_res->path) return;
+    memcpy(out_res->path, path, path_len);
+    out_res->path[path_len] = '\0';
+    out_res->path_len = path_len;
+    out_res->ok = 0;
+
+    wchar_t *wpath = wf_w_from_utf8((const uint8_t *)path, (uint64_t)path_len);
+    if (!wpath) return;
+
+    IShellItemImageFactory *factory = NULL;
+    HBITMAP hbm = NULL;
+    HRESULT hr = SHCreateItemFromParsingName(
+        wpath, NULL, &WF_IID_IShellItemImageFactory, (void **)&factory
+    );
+    free(wpath);
+    if (FAILED(hr) || !factory) return;
+
+    SIZE sz;
+    sz.cx = (LONG)(max_edge > 0u ? max_edge : 320u);
+    sz.cy = (LONG)(max_edge > 0u ? max_edge : 320u);
+    hr = IShellItemImageFactory_GetImage(
+        factory, sz, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY, &hbm
+    );
+    if (FAILED(hr) || !hbm) {
+        hr = IShellItemImageFactory_GetImage(
+            factory, sz, SIIGBF_BIGGERSIZEOK, &hbm
+        );
+    }
+    IShellItemImageFactory_Release(factory);
+    if (FAILED(hr) || !hbm) return;
+
+    BITMAP bm;
+    memset(&bm, 0, sizeof(bm));
+    if (GetObjectW(hbm, sizeof(bm), &bm) == sizeof(bm) && bm.bmWidth > 0 && bm.bmHeight > 0) {
+        uint32_t w = (uint32_t)bm.bmWidth;
+        uint32_t h = (uint32_t)bm.bmHeight;
+        uint64_t total = (uint64_t)w * (uint64_t)h * 4u;
+        if (total <= 16u * 1024u * 1024u) {
+            uint8_t *rgba = (uint8_t *)malloc((size_t)total);
+            if (rgba) {
+                BITMAPINFO bi;
+                memset(&bi, 0, sizeof(bi));
+                bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bi.bmiHeader.biWidth = (LONG)w;
+                bi.bmiHeader.biHeight = -(LONG)h; /* top-down */
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                HDC hdc = GetDC(NULL);
+                int lines = hdc ? GetDIBits(hdc, hbm, 0, h, rgba, &bi, DIB_RGB_COLORS) : 0;
+                if (hdc) ReleaseDC(NULL, hdc);
+                if (lines > 0) {
+                    /* BGRA -> RGBA, force opaque alpha for video poster frames. */
+                    uint64_t i = 0;
+                    while (i + 3u < total) {
+                        uint8_t b = rgba[i];
+                        uint8_t g = rgba[i + 1u];
+                        uint8_t r = rgba[i + 2u];
+                        rgba[i] = r;
+                        rgba[i + 1u] = g;
+                        rgba[i + 2u] = b;
+                        rgba[i + 3u] = 255u;
+                        i += 4u;
+                    }
+                    out_res->width = w;
+                    out_res->height = h;
+                    out_res->rgba = rgba;
+                    out_res->rgba_len = (uint32_t)total;
+                    out_res->ok = 1;
+                } else {
+                    free(rgba);
+                }
+            }
+        }
+    }
+    DeleteObject(hbm);
+}
+
+static DWORD WINAPI wf_vp_worker_thread(LPVOID unused) {
+    (void)unused;
+    (void)CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    for (;;) {
+        WfVposterReq req;
+        memset(&req, 0, sizeof(req));
+        EnterCriticalSection(&g_vp_cs);
+        while (g_vp_req_count == 0) {
+            SleepConditionVariableCS(&g_vp_cv, &g_vp_cs, INFINITE);
+        }
+        /* Pop LIFO so newly scrolled-in videos are extracted first. */
+        g_vp_req_count -= 1;
+        req = g_vp_req[g_vp_req_count];
+        LeaveCriticalSection(&g_vp_cs);
+
+        WfVposterRes res;
+        wf_vp_extract_one(req.path, req.path_len, req.max_edge, &res);
+        free(req.path);
+
+        EnterCriticalSection(&g_vp_cs);
+        if (g_vp_res_count >= WF_VPOSTER_RES_CAP) {
+            /* Drop oldest result to keep queue bounded. */
+            WfVposterRes *old = &g_vp_res[g_vp_res_head];
+            free(old->path);
+            free(old->rgba);
+            g_vp_res_head = (g_vp_res_head + 1) % WF_VPOSTER_RES_CAP;
+            g_vp_res_count -= 1;
+        }
+        int tail = (g_vp_res_head + g_vp_res_count) % WF_VPOSTER_RES_CAP;
+        g_vp_res[tail] = res;
+        g_vp_res_count += 1;
+        LeaveCriticalSection(&g_vp_cs);
+    }
+    return 0;
+}
+
+static void wf_vp_ensure_init(void) {
+    if (InterlockedCompareExchange(&g_vp_init, 1, 0) == 0) {
+        InitializeCriticalSection(&g_vp_cs);
+        InitializeConditionVariable(&g_vp_cv);
+        for (int i = 0; i < 2; i++) {
+            HANDLE th = CreateThread(NULL, 0, wf_vp_worker_thread, NULL, 0, NULL);
+            if (th) {
+                SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL);
+                CloseHandle(th);
+            }
+        }
+        InterlockedExchange(&g_vp_init, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_vp_init, 2, 2) != 2) {
+            Sleep(1);
+        }
+    }
+}
+
+int32_t wf_win_vposter_request(const uint8_t *path, uint64_t path_len, uint32_t max_edge) {
+    if (!path || path_len == 0u || path_len > 4096u) return -1;
+    wf_vp_ensure_init();
+    char *copy = (char *)malloc((size_t)path_len + 1u);
+    if (!copy) return -1;
+    memcpy(copy, path, (size_t)path_len);
+    copy[path_len] = '\0';
+
+    EnterCriticalSection(&g_vp_cs);
+    for (int i = 0; i < g_vp_req_count; i++) {
+        if (g_vp_req[i].path_len == (uint32_t)path_len &&
+            memcmp(g_vp_req[i].path, copy, (size_t)path_len) == 0) {
+            LeaveCriticalSection(&g_vp_cs);
+            free(copy);
+            return 0;
+        }
+    }
+    if (g_vp_req_count >= WF_VPOSTER_REQ_CAP) {
+        /* Drop oldest unstarted request (index 0) and shift left. */
+        free(g_vp_req[0].path);
+        memmove(&g_vp_req[0], &g_vp_req[1], (size_t)(WF_VPOSTER_REQ_CAP - 1) * sizeof(WfVposterReq));
+        g_vp_req_count -= 1;
+    }
+    g_vp_req[g_vp_req_count].path = copy;
+    g_vp_req[g_vp_req_count].path_len = (uint32_t)path_len;
+    g_vp_req[g_vp_req_count].max_edge = max_edge > 0u ? max_edge : 320u;
+    g_vp_req_count += 1;
+    WakeConditionVariable(&g_vp_cv);
+    LeaveCriticalSection(&g_vp_cs);
+    return 1;
+}
+
+int32_t wf_win_vposter_poll(uint8_t *out, uint64_t cap) {
+    if (!out || cap < 16u) return -1;
+    if (InterlockedCompareExchange(&g_vp_init, 2, 2) != 2) return 0;
+
+    EnterCriticalSection(&g_vp_cs);
+    if (g_vp_res_count == 0) {
+        LeaveCriticalSection(&g_vp_cs);
+        return 0;
+    }
+    WfVposterRes *r = &g_vp_res[g_vp_res_head];
+    uint64_t need = 16u + (uint64_t)r->path_len + (uint64_t)(r->ok ? r->rgba_len : 0u);
+    if (cap < need) {
+        wf_put_u32_le(out, (uint32_t)need);
+        LeaveCriticalSection(&g_vp_cs);
+        return -2;
+    }
+    WfVposterRes item = *r;
+    memset(r, 0, sizeof(*r));
+    g_vp_res_head = (g_vp_res_head + 1) % WF_VPOSTER_RES_CAP;
+    g_vp_res_count -= 1;
+    LeaveCriticalSection(&g_vp_cs);
+
+    wf_put_u32_le(out, item.path_len);
+    wf_put_u32_le(out + 4, item.ok ? item.width : 0u);
+    wf_put_u32_le(out + 8, item.ok ? item.height : 0u);
+    wf_put_u32_le(out + 12, item.ok ? 1u : 0u);
+    if (item.path_len > 0u && item.path) {
+        memcpy(out + 16, item.path, item.path_len);
+    }
+    if (item.ok && item.rgba_len > 0u && item.rgba) {
+        memcpy(out + 16 + item.path_len, item.rgba, item.rgba_len);
+    }
+    free(item.path);
+    free(item.rgba);
+    return (int32_t)need;
+}
+
 #else /* !_WIN32 */
 
 /* Safe stubs so non-Windows hosts type-check and link the package. */
@@ -2344,5 +2790,9 @@ int32_t wf_win_audio_out_write(const uint8_t *p, uint64_t l) { (void)p;(void)l; 
 int32_t wf_win_audio_out_flush(void) { return 0; }
 int32_t wf_win_audio_out_close(void) { return 0; }
 int32_t wf_win_register_scheme(const uint8_t *e, uint64_t l) { (void)e;(void)l; return 0; }
+int32_t wf_win_decode_image_file_rgba(const uint8_t *p, uint64_t pl, uint32_t m, uint8_t *o, uint64_t c) { (void)p;(void)pl;(void)m;(void)o;(void)c; return -1; }
+int32_t wf_win_decode_image_mem_rgba(const uint8_t *b, uint64_t bl, uint32_t m, uint8_t *o, uint64_t c) { (void)b;(void)bl;(void)m;(void)o;(void)c; return -1; }
+int32_t wf_win_vposter_request(const uint8_t *p, uint64_t pl, uint32_t m) { (void)p;(void)pl;(void)m; return 0; }
+int32_t wf_win_vposter_poll(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
 
 #endif

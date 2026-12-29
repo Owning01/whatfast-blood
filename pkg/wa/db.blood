@@ -1463,6 +1463,36 @@ pub fn ChatDb.list_statuses(mut db: ChatDb) -> std.Vec<wf.protocol.StatusGroup> 
     groups
 }
 
+/// Indexed 24h status listing (hits `messages_page_idx` and skips revoked rows).
+pub fn ChatDb.list_statuses_since(mut db: ChatDb, cutoff_ms: i64) -> std.Vec<wf.protocol.StatusGroup> needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.raw.query_params(
+        "${MESSAGE_SELECT} WHERE chat_jid='status@broadcast' AND timestamp >= ? AND revoked = 0 ORDER BY timestamp ASC, id ASC",
+        [bsqlite.OwnedVal.Int(cutoff_ms)],
+    )?
+    let groups: std.Vec<wf.protocol.StatusGroup> = []
+    for row in 0..rs.len() {
+        let msg = row_to_message(mut db.raw, rs, row)?
+        let sender = msg.sender_id.clone()
+        let found: bool = for gi in 0..groups.len() {
+            if groups[gi].sender_id == sender {
+                groups[gi].messages.push(msg.clone())
+                break true
+            }
+        } else { false }
+        if !found {
+            let msgs: std.Vec<wf.protocol.Message> = []
+            msgs.push(msg.clone())
+            groups.push(wf.protocol.StatusGroup {
+                sender_id: sender,
+                sender_name: msg.sender_name.clone(),
+                sender_phone_number: msg.sender_phone_number.clone(),
+                messages: msgs,
+            })
+        }
+    }
+    groups
+}
+
 // --- pins --------------------------------------------------------------------
 
 pub fn ChatDb.set_pinned(mut db: ChatDb, chat_id: str, message_id: str, pinned_by: str, pinned: bool) -> () needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {

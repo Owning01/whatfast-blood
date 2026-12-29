@@ -77,6 +77,12 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
 
     // whatsapp:// protocol registration under HKCU.
     fn wf_win_register_scheme(exe: [u8]) -> i32 = "wf_win_register_scheme";
+
+    // Native Windows WIC image decoder (RGBA8) and async video poster worker.
+    fn wf_win_decode_image_file_rgba(path: [u8], max_edge: u32, mut out: [u8]) -> i32 = "wf_win_decode_image_file_rgba";
+    fn wf_win_decode_image_mem_rgba(bytes: [u8], max_edge: u32, mut out: [u8]) -> i32 = "wf_win_decode_image_mem_rgba";
+    fn wf_win_vposter_request(path: [u8], max_edge: u32) -> i32 = "wf_win_vposter_request";
+    fn wf_win_vposter_poll(mut out: [u8]) -> i32 = "wf_win_vposter_poll";
 }
 
 pub fn current_pid() -> u32 needs { WinPlatform } {
@@ -248,5 +254,205 @@ pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
 /// Whether `path` exists (file, directory or link).
 pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn get_u32_le(bytes: [u8], offset: u64) -> u32 {
+    bytes[offset].to_u32()
+        | (bytes[offset + 1u64].to_u32() << 8u32)
+        | (bytes[offset + 2u64].to_u32() << 16u32)
+        | (bytes[offset + 3u64].to_u32() << 24u32)
+}
+
+/// Decodes a raster image file natively via Windows WIC directly to RGBA8.
+/// Returns `None` for GIFs (so animated GIFs keep multi-frame decoding) or errors.
+pub fn decode_image_file_rgba(path: str, max_edge: u32) -> Option<(u32, u32, Vec<u8>)> needs { WinPlatform } {
+    if path.is_empty() {
+        return Option.None
+    }
+    let init_cap: u64 = 524_288u64 // 512 KB fast path fits thumbnails and avatars in 1 call
+    let buf = std.bytes.Bytes.zeroed(init_cap)
+    let got = {
+        let sl = buf.slice_mut(0u64, init_cap)
+        WinPlatform.wf_win_decode_image_file_rgba(path, max_edge, mut sl)
+    }
+    if got == -2i32 {
+        let v = buf.view_of()
+        let w = get_u32_le(v, 0u64)
+        let h = get_u32_le(v, 4u64)
+        if w == 0u32 || h == 0u32 {
+            return Option.None
+        }
+        let need: u64 = 8u64 + w.to_u64() * h.to_u64() * 4u64
+        if need > 64u64 * 1024u64 * 1024u64 {
+            return Option.None
+        }
+        let big = std.bytes.Bytes.zeroed(need)
+        let got2 = {
+            let sl2 = big.slice_mut(0u64, need)
+            WinPlatform.wf_win_decode_image_file_rgba(path, max_edge, mut sl2)
+        }
+        if got2 < 8i32 {
+            return Option.None
+        }
+        let bv = big.view_of()
+        let rw = get_u32_le(bv, 0u64)
+        let rh = get_u32_le(bv, 4u64)
+        let total_px = rw.to_u64() * rh.to_u64() * 4u64
+        if 8u64 + total_px > got2.to_u64() {
+            return Option.None
+        }
+        let px: Vec<u8> = Vec.with_capacity_u8(total_px)
+        for i in 0u64..total_px {
+            px.push(bv[8u64 + i])
+        }
+        return Option.Some((rw, rh, move px))
+    }
+    if got < 8i32 {
+        return Option.None
+    }
+    let v = buf.view_of()
+    let rw = get_u32_le(v, 0u64)
+    let rh = get_u32_le(v, 4u64)
+    let total_px = rw.to_u64() * rh.to_u64() * 4u64
+    if 8u64 + total_px > got.to_u64() {
+        return Option.None
+    }
+    let px: Vec<u8> = Vec.with_capacity_u8(total_px)
+    for i in 0u64..total_px {
+        px.push(v[8u64 + i])
+    }
+    Option.Some((rw, rh, move px))
+}
+
+/// Decodes an in-memory image (e.g. JPEG thumbnail) natively via Windows WIC to RGBA8.
+pub fn decode_image_mem_rgba(bytes: [u8], max_edge: u32) -> Option<(u32, u32, Vec<u8>)> needs { WinPlatform } {
+    if bytes.len() == 0u64 {
+        return Option.None
+    }
+    let init_cap: u64 = 524_288u64
+    let buf = std.bytes.Bytes.zeroed(init_cap)
+    let got = {
+        let sl = buf.slice_mut(0u64, init_cap)
+        WinPlatform.wf_win_decode_image_mem_rgba(bytes, max_edge, mut sl)
+    }
+    if got == -2i32 {
+        let v = buf.view_of()
+        let w = get_u32_le(v, 0u64)
+        let h = get_u32_le(v, 4u64)
+        if w == 0u32 || h == 0u32 {
+            return Option.None
+        }
+        let need: u64 = 8u64 + w.to_u64() * h.to_u64() * 4u64
+        if need > 64u64 * 1024u64 * 1024u64 {
+            return Option.None
+        }
+        let big = std.bytes.Bytes.zeroed(need)
+        let got2 = {
+            let sl2 = big.slice_mut(0u64, need)
+            WinPlatform.wf_win_decode_image_mem_rgba(bytes, max_edge, mut sl2)
+        }
+        if got2 < 8i32 {
+            return Option.None
+        }
+        let bv = big.view_of()
+        let rw = get_u32_le(bv, 0u64)
+        let rh = get_u32_le(bv, 4u64)
+        let total_px = rw.to_u64() * rh.to_u64() * 4u64
+        if 8u64 + total_px > got2.to_u64() {
+            return Option.None
+        }
+        let px: Vec<u8> = Vec.with_capacity_u8(total_px)
+        for i in 0u64..total_px {
+            px.push(bv[8u64 + i])
+        }
+        return Option.Some((rw, rh, move px))
+    }
+    if got < 8i32 {
+        return Option.None
+    }
+    let v = buf.view_of()
+    let rw = get_u32_le(v, 0u64)
+    let rh = get_u32_le(v, 4u64)
+    let total_px = rw.to_u64() * rh.to_u64() * 4u64
+    if 8u64 + total_px > got.to_u64() {
+        return Option.None
+    }
+    let px: Vec<u8> = Vec.with_capacity_u8(total_px)
+    for i in 0u64..total_px {
+        px.push(v[8u64 + i])
+    }
+    Option.Some((rw, rh, move px))
+}
+
+/// Queues a non-blocking background Shell video poster extraction.
+pub fn vposter_request(path: str, max_edge: u32) -> bool needs { WinPlatform } {
+    if path.is_empty() {
+        return false
+    }
+    WinPlatform.wf_win_vposter_request(path, max_edge) > 0i32
+}
+
+/// Non-blocking poll for one completed video poster `(path, w, h, rgba, ok)`.
+pub fn vposter_poll() -> Option<(str, u32, u32, Vec<u8>, bool)> needs { WinPlatform } {
+    let init_cap: u64 = 524_288u64
+    let buf = std.bytes.Bytes.zeroed(init_cap)
+    let got = {
+        let sl = buf.slice_mut(0u64, init_cap)
+        WinPlatform.wf_win_vposter_poll(mut sl)
+    }
+    if got == -2i32 {
+        let v = buf.view_of()
+        let need = get_u32_le(v, 0u64).to_u64()
+        if need < 16u64 || need > 16u64 * 1024u64 * 1024u64 {
+            return Option.None
+        }
+        let big = std.bytes.Bytes.zeroed(need)
+        let got2 = {
+            let sl2 = big.slice_mut(0u64, need)
+            WinPlatform.wf_win_vposter_poll(mut sl2)
+        }
+        if got2 < 16i32 {
+            return Option.None
+        }
+        let bv = big.view_of()
+        let plen = get_u32_le(bv, 0u64).to_u64()
+        let w = get_u32_le(bv, 4u64)
+        let h = get_u32_le(bv, 8u64)
+        let ok = get_u32_le(bv, 12u64) != 0u32
+        if 16u64 + plen > got2.to_u64() {
+            return Option.None
+        }
+        let pbytes = std.bytes.Bytes.with_capacity(plen)
+        for i in 0u64..plen { pbytes.push_byte(bv[16u64 + i]) }
+        let path_str = try { pbytes.to_str()? } catch { _ => "" }
+        let px_len = if ok { w.to_u64() * h.to_u64() * 4u64 } else { 0u64 }
+        if 16u64 + plen + px_len > got2.to_u64() {
+            return Option.None
+        }
+        let px: Vec<u8> = Vec.with_capacity_u8(px_len)
+        for i in 0u64..px_len { px.push(bv[16u64 + plen + i]) }
+        return Option.Some((path_str, w, h, move px, ok))
+    }
+    if got < 16i32 {
+        return Option.None
+    }
+    let v = buf.view_of()
+    let plen = get_u32_le(v, 0u64).to_u64()
+    let w = get_u32_le(v, 4u64)
+    let h = get_u32_le(v, 8u64)
+    let ok = get_u32_le(v, 12u64) != 0u32
+    if 16u64 + plen > got.to_u64() {
+        return Option.None
+    }
+    let pbytes = std.bytes.Bytes.with_capacity(plen)
+    for i in 0u64..plen { pbytes.push_byte(v[16u64 + i]) }
+    let path_str = try { pbytes.to_str()? } catch { _ => "" }
+    let px_len = if ok { w.to_u64() * h.to_u64() * 4u64 } else { 0u64 }
+    if 16u64 + plen + px_len > got.to_u64() {
+        return Option.None
+    }
+    let px: Vec<u8> = Vec.with_capacity_u8(px_len)
+    for i in 0u64..px_len { px.push(v[16u64 + plen + i]) }
+    Option.Some((path_str, w, h, move px, ok))
 }
 

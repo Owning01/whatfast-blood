@@ -185,3 +185,154 @@ test "perf: 50 draw frames in Estados list and gallery with 200 cards" {
         app.close()
     }
 }
+
+priv fn real_shape_statuses_app() -> wf.app.shell.App needs { std.sys.Fs, std.sys.Clock } {
+    let app = base_app()
+    let chats: Vec<wf.protocol.Chat> = []
+    let c: u64 = 0u64
+    while c < 826u64 {
+        chats.push(wf.protocol.Chat {
+            id: "chat-${c}"
+            title: "Contacto ${c}"
+            kind: .Direct
+            last_message_preview: "Hola ${c}"
+            last_message_timestamp_ms: TEST_NOW_MS - c.to_i64() * 1000i64
+            phone_number: "+54 9 381 555-${c}"
+            transport_jid: "549381555${c}@lid"
+        })
+        c += 1u64
+    }
+    app.store.set_chats(chats)
+    let fake_thumb: Vec<u8> = Vec.filled<u8>(2700u64, 0xAAu8)
+    let groups: Vec<wf.protocol.StatusGroup> = []
+    let g: u64 = 0u64
+    while g < 73u64 {
+        let count: u64 = if g == 0u64 {
+            67u64
+        } else if g == 1u64 {
+            40u64
+        } else if g == 2u64 {
+            23u64
+        } else if g == 3u64 {
+            15u64
+        } else if g == 4u64 {
+            13u64
+        } else if g < 15u64 {
+            5u64
+        } else {
+            2u64
+        }
+        let sid = "549381555${g}@lid"
+        let msgs: Vec<wf.protocol.Message> = []
+        let m: u64 = 0u64
+        while m < count {
+            let kind_mod = m % 5u64
+            if kind_mod == 3u64 {
+                msgs.push(wf.protocol.Message {
+                    id: "rst-${g}-${m}"
+                    chat_id: "status@broadcast"
+                    sender_id: sid.clone()
+                    sender_name: "Persona ${g}"
+                    sender_phone_number: "+54 9 381 555-${g}"
+                    timestamp_ms: TEST_NOW_MS - (g * 100u64 + m).to_i64() * 1000i64
+                    status: wf.protocol.MessageStatus.Sent
+                    content: .Some(wf.protocol.Message_Content.Attachment(wf.protocol.AttachmentContent {
+                        kind: "video"
+                        mime_type: "video/mp4"
+                        file_name: "v-${g}-${m}.mp4"
+                        local_path: "C:/perf/v-${g}-${m}.mp4"
+                        duration_seconds: 15u32
+                    }))
+                })
+            } else if kind_mod == 4u64 {
+                msgs.push(wf.protocol.Message {
+                    id: "rst-${g}-${m}"
+                    chat_id: "status@broadcast"
+                    sender_id: sid.clone()
+                    sender_name: "Persona ${g}"
+                    sender_phone_number: "+54 9 381 555-${g}"
+                    timestamp_ms: TEST_NOW_MS - (g * 100u64 + m).to_i64() * 1000i64
+                    status: wf.protocol.MessageStatus.Sent
+                    content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+                        text: "Texto de estado ${g} #${m}"
+                    }))
+                })
+            } else {
+                msgs.push(wf.protocol.Message {
+                    id: "rst-${g}-${m}"
+                    chat_id: "status@broadcast"
+                    sender_id: sid.clone()
+                    sender_name: "Persona ${g}"
+                    sender_phone_number: "+54 9 381 555-${g}"
+                    timestamp_ms: TEST_NOW_MS - (g * 100u64 + m).to_i64() * 1000i64
+                    status: wf.protocol.MessageStatus.Sent
+                    content: .Some(wf.protocol.Message_Content.Image(wf.protocol.ImageContent {
+                        caption: "Estado ${g} foto ${m}"
+                        mime_type: "image/jpeg"
+                        local_path: "C:/perf/big-${g}-${m}.jpg"
+                        thumbnail_path: ""
+                        jpeg_thumbnail: fake_thumb.clone()
+                        width: 3024u32
+                        height: 4032u32
+                    }))
+                })
+            }
+            m += 1u64
+        }
+        groups.push(wf.protocol.StatusGroup {
+            sender_id: sid
+            sender_name: "Persona ${g}"
+            sender_phone_number: "+54 9 381 555-${g}"
+            messages: msgs
+        })
+        g += 1u64
+    }
+    app.store.set_statuses(groups)
+    let st = app.screens.statuses.clone()
+    st.groups = groups
+    st.gallery = false
+    app.screens.statuses = st
+    app.statuses_loaded = true
+    app.show_nav(.Statuses)
+    app
+}
+
+test "perf: real-shape statuses (73 groups, 350 msgs, 67-card top sender) wheel+draw+collect" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = real_shape_statuses_app()
+        let warm = ui.View.new<wf.app.shell.Msg>(3000u64, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+        wf.app.shell.draw(mut app, mut warm)
+        let collected = app.collect_image_paths()
+        let p0 = std.sys.Clock.now()
+        for _ in 0..10u64 {
+            app.prepare_image_maps()
+        }
+        let p1 = std.sys.Clock.now()
+        let prep_ms = ns_to_ms_per(p1 - p0, 10u64)
+        let n: u64 = 50u64
+        let apply_ns: u64 = 0u64
+        let draw_ns: u64 = 0u64
+        let frames: u64 = 0u64
+        while frames < n {
+            let a0 = std.sys.Clock.now()
+            app.apply(wf.app.shell.Msg.Screen {
+                msg: wf.app.screens.ScreenMsg.Status {
+                    msg: wf.app.statuses.StatusMsg.ListWheel { dy: 60.0f32 }
+                }
+            })
+            let a1 = std.sys.Clock.now()
+            apply_ns += a1 - a0
+            let v = ui.View.new<wf.app.shell.Msg>(3100u64 + frames, wf.app.shell.WINDOW_W, wf.app.shell.WINDOW_H)
+            let d0 = std.sys.Clock.now()
+            wf.app.shell.draw(mut app, mut v)
+            let d1 = std.sys.Clock.now()
+            draw_ns += d1 - d0
+            frames += 1u64
+        }
+        let apply_ms = ns_to_ms_per(apply_ns, n)
+        let draw_ms = ns_to_ms_per(draw_ns, n)
+        std.sys.Stdio.eprintln("PERF bench4 real-statuses apply=${apply_ms}ms draw=${draw_ms}ms collect_paths=${collected.len()} prepare_maps=${prep_ms}ms")
+        assert collected.len() >= 0u64
+        app.close()
+    }
+}

@@ -5,7 +5,7 @@ Package {
         symbols: ["wf_win_*"]
         windows: Link {
             c_sources: ["win_platform.c"]
-            libs: ["kernel32", "user32", "shell32", "advapi32", "ole32", "comdlg32", "winhttp", "winmm"]
+            libs: ["kernel32", "user32", "shell32", "advapi32", "ole32", "comdlg32", "winhttp", "winmm", "gdi32"]
         }
     } }
 }

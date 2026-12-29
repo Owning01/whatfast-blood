@@ -1235,11 +1235,7 @@ pub fn draw_screen_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
 pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: ScreenContext) {
     let pal = ctx.pal
     let scale = ctx.met.scale
-    let catalog = ctx.catalog.clone()
     let avail_w = std.f32.max(v.width() - 48.0 * scale, wf.app.statuses.GALLERY_CARD_WIDTH * scale)
-    let statuses = state.statuses.clone()
-    let avatars = ctx.avatars.clone()
-    let images = ctx.images.clone()
     let tz = ctx.tz_offset_min
     let now = ctx.now_ms
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app), clip_children: true })
@@ -1251,13 +1247,13 @@ pub fn draw_inline_statuses(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx:
             { mut child =>
                 wf.app.statuses.draw_full_rows(
                     mut child,
-                    statuses,
-                    avatars,
-                    images,
+                    state.statuses,
+                    ctx.avatars,
+                    ctx.images,
                     pal,
                     scale,
                     tz,
-                    catalog,
+                    ctx.catalog,
                     now,
                     avail_w,
                 )

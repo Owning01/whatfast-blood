@@ -77,11 +77,12 @@ priv fn vhex(rgb: u32, alpha: f32) -> ui.Color {
 // Cuadros y eventos
 // ---------------------------------------------------------------------------
 
-/// Un cuadro ya decodificado, en el orden de bytes que pinta el atlas: BGRA.
+/// Un cuadro ya decodificado, en el orden de bytes que pinta el atlas (BGRA, o RGBA cuando `is_rgba` es true).
 pub struct VideoFrame {
     pub width: u32
     pub height: u32
     pub bgra: Vec<u8>
+    pub is_rgba: bool = false
 }
 
 /// Lo que el hilo del video devuelve a la interfaz.
@@ -108,6 +109,7 @@ pub struct RenderableFrame {
     pub width: u32
     pub height: u32
     pub bgra: Vec<u8>
+    pub is_rgba: bool = false
 }
 
 /// El cuadro crudo convertido a los datos que pinta la interfaz.
@@ -127,6 +129,7 @@ pub fn render_image(frame: VideoFrame) -> Option<RenderableFrame> {
         width: frame.width
         height: frame.height
         bgra: bytes
+        is_rgba: frame.is_rgba
     })
 }
 
@@ -770,6 +773,13 @@ pub struct VideoPlayer {
     pub frame_position_ms: u64
     pub frame_stale: bool
     pub generation: u64
+    /// Streaming persistent ffmpeg pipe (avoids 20 CreateProcessW/sec stalls).
+    pub stream_proc: i32 = -1i32
+    pub stream_buf: Vec<u8> = []
+    pub stream_start_ms: u64 = 0u64
+    pub stream_frame_idx: u64 = 0u64
+    pub stream_fps: u32 = 24u32
+    pub stream_eof: bool = false
 }
 
 pub fn VideoPlayer.new() -> VideoPlayer {
@@ -969,6 +979,159 @@ pub fn VideoPlayer.tick(mut player: VideoPlayer, delta_ms: i64) -> bool {
     }
     player.position = next
     true
+}
+
+/// Cierra el proceso ffmpeg de streaming si esta abierto.
+pub fn VideoPlayer.close_stream(mut player: VideoPlayer) needs { wf.platform.WinPlatform } {
+    if player.stream_proc >= 0i32 {
+        let _ = wf.platform.WinPlatform.wf_win_proc_kill(player.stream_proc)
+        let _ = wf.platform.WinPlatform.wf_win_proc_close(player.stream_proc)
+        player.stream_proc = -1i32
+    }
+    player.stream_buf.clear()
+    player.stream_frame_idx = 0u64
+    player.stream_eof = false
+}
+
+/// Arranca un unico ffmpeg que emite frames raw RGBA a 24 fps por stdout.
+pub fn VideoPlayer.start_stream(mut player: VideoPlayer, start_ms: u64) -> bool needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    player.close_stream()
+    let tool = match wf.media.ffmpeg.ffmpeg() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let width = if player.width == 0u32 { 640u32 } else { player.width }
+    let height = if player.height == 0u32 { 360u32 } else { player.height }
+    let args: Vec<str> = []
+    args.push("-hide_banner")
+    args.push("-loglevel")
+    args.push("error")
+    args.push("-nostdin")
+    args.push("-ss")
+    args.push(wf.media.ffmpeg.format_seconds(start_ms))
+    args.push("-i")
+    args.push(player.path.clone())
+    args.push("-vf")
+    args.push("scale=${width}:${height}")
+    args.push("-r")
+    args.push("24")
+    args.push("-pix_fmt")
+    args.push("rgba")
+    args.push("-f")
+    args.push("rawvideo")
+    args.push("pipe:1")
+    let tail = wf.platform.proc.join_args(args)
+    let pid = wf.platform.WinPlatform.wf_win_proc_spawn(tool, tail, "")
+    if pid < 0i32 {
+        return false
+    }
+    player.stream_proc = pid
+    player.stream_start_ms = start_ms
+    player.stream_frame_idx = 0u64
+    player.stream_eof = false
+    player.stream_buf.clear()
+    true
+}
+
+/// Lee frames sin bloquear desde el ffmpeg de streaming y deja el cuadro que
+/// corresponde a `player.position` en `player.frame` (RGBA8, cero swap).
+pub fn VideoPlayer.refresh_frame_streaming(mut player: VideoPlayer) -> bool needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    if player.path.is_empty() {
+        player.close_stream()
+        return false
+    }
+    let pos_ms: u64 = if player.position > 0.0 && std.f32.is_finite(player.position) {
+        (player.position.to_f64() * 1000.0).round().to_u64()
+    } else {
+        0u64
+    }
+    if player.stream_proc < 0i32 {
+        if !wf.platform.is_file(player.path.clone()) {
+            player.error = Option<str>.Some(
+                wf.i18n.Catalog.fallback().t("The video could not be played."),
+            )
+            player.buffering = false
+            return false
+        }
+        if !player.start_stream(pos_ms) {
+            return false
+        }
+    }
+    let width = if player.width == 0u32 { 640u32 } else { player.width }
+    let height = if player.height == 0u32 { 360u32 } else { player.height }
+    let frame_bytes: u64 = width.to_u64() * height.to_u64() * 4u64
+    if frame_bytes == 0u64 {
+        return false
+    }
+    // Non-blocking drain (up to 4 chunks per tick so UI never stalls).
+    let chunk_cap: u64 = 262_144u64
+    let tmp = std.bytes.Bytes.zeroed(chunk_cap)
+    let reads: u64 = 0u64
+    let max_buf: u64 = frame_bytes * 6u64
+    while reads < 4u64 && player.stream_buf.len() < max_buf {
+        let sl = tmp.slice_mut(0u64, chunk_cap)
+        let n = wf.platform.WinPlatform.wf_win_proc_read(player.stream_proc, mut sl)
+        if n > 0i32 {
+            let v = tmp.view_of()
+            let count = n.to_u64()
+            for i in 0u64..count {
+                player.stream_buf.push(v[i])
+            }
+            reads += 1u64
+        } else if n < 0i32 {
+            player.stream_eof = true
+            break
+        } else {
+            break
+        }
+    }
+    let rel_ms: u64 = if pos_ms > player.stream_start_ms { pos_ms - player.stream_start_ms } else { 0u64 }
+    let fps: u64 = if player.stream_fps > 0u32 { player.stream_fps.to_u64() } else { 24u64 }
+    let target_idx: u64 = (rel_ms * fps) / 1000u64
+    let updated = false
+    let latest_pixels: Vec<u8> = []
+    let consumed: u64 = 0u64
+    let avail_frames = player.stream_buf.len() / frame_bytes
+    while avail_frames > 0u64 && (player.stream_frame_idx <= target_idx || player.frame.is_none()) {
+        let start = consumed
+        let end = start + frame_bytes
+        latest_pixels = player.stream_buf.slice(start, end)
+        consumed = end
+        player.stream_frame_idx += 1u64
+        avail_frames -= 1u64
+        updated = true
+    }
+    if consumed > 0u64 {
+        let rem = player.stream_buf.len() - consumed
+        if rem > 0u64 {
+            player.stream_buf = player.stream_buf.slice(consumed, player.stream_buf.len())
+        } else {
+            player.stream_buf.clear()
+        }
+    }
+    if updated {
+        player.frame = Option<VideoFrame>.Some(VideoFrame {
+            width: width
+            height: height
+            bgra: move latest_pixels
+            is_rgba: true
+        })
+        player.frame_position_ms = pos_ms
+        player.frame_stale = false
+        player.error = Option<str>.None
+        player.buffering = false
+    }
+    updated
 }
 
 /// Decodifica el cuadro de la posicion actual si hace falta (primer cuadro,

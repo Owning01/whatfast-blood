@@ -57,6 +57,7 @@ pub const PHOTO_EDGE: u32 = 2048u32
 /// Maximum edge for avatars, thumbnails and inline chat photos.
 pub const AVATAR_EDGE: u32 = 256u32
 pub const THUMB_EDGE: u32 = 512u32
+pub const STATUS_THUMB_EDGE: u32 = 320u32
 pub const CHAT_PHOTO_EDGE: u32 = 1280u32
 
 /// The longest side of the still frame of the sticker grid. The cell is 76
@@ -105,7 +106,11 @@ pub struct RgbaImage {
 }
 
 /// Convierte un frame BGRA del decodificador a RGBA8 para subirlo a la GPU.
+/// Si el frame ya viene en RGBA8 (`is_rgba = true`, ruta WIC/vposter), evita el swap.
 pub fn rgba_of_frame(frame: Frame) -> RgbaImage {
+    if frame.is_rgba {
+        return RgbaImage { width: frame.width, height: frame.height, pixels: frame.pixels.clone() }
+    }
     let count = frame.pixels.len()
     let out: Vec<u8> = Vec.with_capacity_u8(count)
     let i: u64 = 0u64
@@ -205,17 +210,19 @@ pub enum ImageCacheError {
     Other { message: str }
 }
 
-/// One decoded frame: tightly packed BGRA pixels (the order GPUI paints).
+/// One decoded frame: tightly packed BGRA (or RGBA when `is_rgba` is true).
 pub struct Frame {
     pub width: u32
     pub height: u32
     pub pixels: Vec<u8>
     /// Frame delay in milliseconds (0 for a still).
     pub delay_ms: u32
+    /// True when `pixels` are already in RGBA8 order (skips swap in `rgba_of_frame`).
+    pub is_rgba: bool = false
 }
 
 pub fn Frame.new(width: u32, height: u32, move pixels: Vec<u8>, delay_ms: u32) -> Frame {
-    Frame { width: width, height: height, pixels: pixels, delay_ms: delay_ms }
+    Frame { width: width, height: height, pixels: pixels, delay_ms: delay_ms, is_rgba: false }
 }
 
 /// A decoded image: one frame for a still, every frame for a marker.
@@ -224,6 +231,13 @@ pub struct RenderImage {
 }
 
 pub fn RenderImage.new(move frames: Vec<Frame>) -> RenderImage {
+    RenderImage { frames: frames }
+}
+
+/// Builds a single-frame RenderImage directly from RGBA8 pixels (zero swap).
+pub fn RenderImage.from_rgba(width: u32, height: u32, move pixels: Vec<u8>) -> RenderImage {
+    let frames: Vec<Frame> = Vec.new<Frame>()
+    frames.push(Frame { width: width, height: height, pixels: pixels, delay_ms: 0u32, is_rgba: true })
     RenderImage { frames: frames }
 }
 
@@ -914,19 +928,18 @@ priv fn full_frame_bgra(bytes: [u8]) -> Frame fails { ImageCacheError } {
     }
 }
 
-/// Decodes a file into every frame the cache paints, capping still images to `max_edge`.
-pub fn decode_path_capped(path: str, max_edge: u32) -> RenderImage needs { std.sys.Fs } fails { ImageCacheError } {
-    let bytes = read_path(path)?
-    let format = match guess_format(bytes.view_of()) {
+/// Decodes in-memory image bytes into a RenderImage capped to `max_edge`.
+pub fn decode_bytes_capped(bytes: [u8], max_edge: u32) -> RenderImage fails { ImageCacheError } {
+    let format = match guess_format(bytes) {
         .Some(value) => value,
         .None => fail ImageCacheError.Image { message: "unknown image format" },
     }
     let frames: Vec<Frame> = match format {
-        .Gif => decode_gif(bytes.view_of())?,
-        .Webp => decode_webp(bytes.view_of())?,
+        .Gif => decode_gif(bytes)?,
+        .Webp => decode_webp(bytes)?,
         _ => {
             let list: Vec<Frame> = Vec.new<Frame>()
-            list.push(still_frame(bytes.view_of(), max_edge)?)
+            list.push(still_frame(bytes, max_edge)?)
             list
         },
     }
@@ -934,6 +947,12 @@ pub fn decode_path_capped(path: str, max_edge: u32) -> RenderImage needs { std.s
         fail other("the image could not be decoded: no frames")
     }
     RenderImage.new(move frames)
+}
+
+/// Decodes a file into every frame the cache paints, capping still images to `max_edge`.
+pub fn decode_path_capped(path: str, max_edge: u32) -> RenderImage needs { std.sys.Fs } fails { ImageCacheError } {
+    let bytes = read_path(path)?
+    decode_bytes_capped(bytes.view_of(), max_edge)?
 }
 
 /// Decodes a file into every frame the cache paints.

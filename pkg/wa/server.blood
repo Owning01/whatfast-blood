@@ -1004,8 +1004,9 @@ priv fn srv_list_stickers(mut srv: Server, request_id: u64) -> std.Vec<wf.protoc
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListStickers(wf.protocol.ListStickersResponse { packs: packs }))
 }
 
-priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs } {
-    let groups = match try srv.db.list_statuses() { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
+priv fn srv_list_statuses(mut srv: Server, request_id: u64) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+    let cutoff = now_ms() - 86_400_000i64
+    let groups = match try srv.db.list_statuses_since(cutoff) { .Ok(value) => value, .Err(_) => return srv_fail(request_id, "internal", "chats.db: read failed") }
     srv_ok(request_id, wf.protocol.RpcResponse_Result.ListStatuses(wf.protocol.ListStatusesResponse {
         chat_id: "status@broadcast",
         groups: groups,

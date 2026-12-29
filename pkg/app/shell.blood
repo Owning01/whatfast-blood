@@ -294,6 +294,15 @@ pub struct App {
     /// Seguimiento de la ventana visible de mensajes y estados.
     pub last_messages_scroll_row: u64 = 0u64
     pub last_statuses_window_first: u64 = 0u64
+    /// Cache de miniaturas en RAM de estados (`mem://status-thumb/<id> -> (gi, mi)`).
+    pub status_thumb_index: Map<str, (u64, u64)> = Map.new()
+    pub status_vposter_requested: Set<str> = Set.new()
+    pub status_vposter_failed: Set<str> = Set.new()
+    pub cached_status_avatar_paths: Map<str, str> = Map.new()
+    pub cached_status_avatar_chats_rev: u64 = 0u64
+    pub cached_status_avatar_groups_rev: u64 = 0u64
+    pub cached_status_avatar_part_len: u64 = 0u64
+    pub conv_maps_stale: bool = false
     /// Autoscroll con boton central del mouse (estilo navegador).
     pub autoscroll_active: bool = false
     pub autoscroll_target: u8 = 0u8
@@ -720,6 +729,8 @@ pub fn App.close(move app: App) needs { std.sys.Process, wf.platform.WinPlatform
     // Si la ventana real cierra con audio sonando, corta WinMM antes de
     // soltar el backend (en pruebas/headless native_shell=false no toca nada).
     if app.native_shell {
+        let vp_close = app.video_player.clone()
+        wf.app.video.VideoPlayer.close_stream(mut vp_close)
         let player = app.voice_player.clone()
         wf.app.audio.VoicePlayer.stop(mut player)
         let _ = wf.app.overlay_host.stop_video_audio()
@@ -1763,8 +1774,8 @@ pub fn App.pump_media_downloads(mut app: App) needs { std.sys.Fs, std.sys.Clock 
             }
         }
     }
-    // Los estados visibles bajan sus fotos y videos solo cuando hace falta:
-    // en la vista full-width solo los grupos visibles sin miniatura; en el
+    // Los estados visibles bajan sus fotos solo cuando hace falta:
+    // en la vista full-width solo las filas visibles sin miniatura; en el
     // visor el estado abierto + el siguiente.
     if app.screens.statuses.strip.viewer.is_some() {
         let viewer = app.screens.statuses.strip.viewer.clone()
@@ -1798,32 +1809,38 @@ pub fn App.pump_media_downloads(mut app: App) needs { std.sys.Fs, std.sys.Clock 
     } else if app.nav == .Statuses {
         let scale = active_scale(app)
         let avail_w = std.f32.max(app.viewport_w - wf.app.navrail.column_width(scale) - 48.0 * scale, wf.app.statuses.GALLERY_CARD_WIDTH * scale)
-        let metrics = wf.app.statuses.statuses_block_metrics(app.screens.statuses, avail_w, scale)
-        let vis = metrics.0
-        let offs = metrics.1
-        let hts = metrics.2
-        let total_h = metrics.3
+        wf.app.statuses.ensure_visual_rows(mut app.screens.statuses, avail_w, scale)
         let view_h = if app.screens.statuses.list_view_h > 0.0 { app.screens.statuses.list_view_h } else { 600.0 }
-        let swin = wf.app.statuses.statuses_list_window(offs, hts, total_h, view_h, app.screens.statuses.list_scroll)
+        let swin = wf.app.statuses.statuses_list_window(
+            app.screens.statuses.cached_offsets,
+            app.screens.statuses.cached_heights,
+            app.screens.statuses.cached_total_h,
+            view_h,
+            app.screens.statuses.list_scroll,
+        )
         let g_first = swin.1
-        let g_end = std.num.min<u64>(swin.2, vis.len())
-        let groups = app.screens.statuses.groups
+        let g_end = std.num.min<u64>(swin.2, app.screens.statuses.cached_rows.len())
         for k in g_first..g_end {
-            let gi = vis[k]
-            if gi >= groups.len() {
-                continue
-            }
-            let group = groups[gi]
-            for mi in 0..group.messages.len() {
-                let message = group.messages[mi]
-                match message.content {
-                    .Some(.Image(image)) => {
-                        if image.jpeg_thumbnail.is_empty() && app.attachment_like_missing(image) {
-                            app.queue_image_download(message.chat_id, message.id)
+            match app.screens.statuses.cached_rows[k] {
+                .CardRow { group_index, start_mi, end_mi, .. } => {
+                    if group_index >= app.screens.statuses.groups.len() {
+                        continue
+                    }
+                    let group = app.screens.statuses.groups[group_index]
+                    let stop = std.num.min<u64>(end_mi, group.messages.len())
+                    for mi in start_mi..stop {
+                        let message = group.messages[mi]
+                        match message.content {
+                            .Some(.Image(image)) => {
+                                if image.jpeg_thumbnail.is_empty() && app.attachment_like_missing(image) {
+                                    app.queue_image_download(message.chat_id, message.id)
+                                }
+                            },
+                            _ => (),
                         }
-                    },
-                    _ => (),
-                }
+                    }
+                },
+                .PersonHeader { .. } => (),
             }
         }
     }
@@ -2058,6 +2075,7 @@ pub fn App.stop_video_session(mut app: App) needs {
         let _ = wf.app.video.stop_video_audio()
     }
     let player = app.video_player.clone()
+    wf.app.video.VideoPlayer.close_stream(mut player)
     wf.app.video.VideoPlayer.stop(mut player)
     app.video_player = player
     let playback = app.video.clone()
@@ -2108,6 +2126,7 @@ pub fn App.start_video_session(mut app: App, chat_id: str, message_id: str) need
     )
     app.video = playback
     let old = app.video_player.clone()
+    wf.app.video.VideoPlayer.close_stream(mut old)
     wf.app.video.VideoPlayer.stop(mut old)
     app.video_player = old
     if available {
@@ -2269,6 +2288,7 @@ pub fn App.seek_video_ui(mut app: App, seconds: f32) needs {
     p.generation = vp.seek_generation
     p.buffering = vp.buffering
     p.frame_stale = true
+    wf.app.video.VideoPlayer.close_stream(mut p)
     app.video_player = p
     app.video_last_tick_ns = std.sys.Clock.now()
     app.video_pending = true
@@ -2535,18 +2555,28 @@ pub fn App.pump_video(mut app: App, mut sh: ui.Window, now_ns: u64) needs {
     if delta_ms > 0i64 {
         let _ = wf.app.video.VideoPlayer.tick(mut player, delta_ms)
     }
-    let decoded = wf.app.video.VideoPlayer.refresh_frame(mut player)
+    let decoded = if app.native_shell && player.playing {
+        wf.app.video.VideoPlayer.refresh_frame_streaming(mut player)
+    } else {
+        wf.app.video.VideoPlayer.close_stream(mut player)
+        wf.app.video.VideoPlayer.refresh_frame(mut player)
+    }
     if decoded {
         match player.frame.clone() {
             .Some(frame) => match wf.app.video.render_image(frame) {
                 .Some(rendered) => {
-                    let rgba = wf.app.image_cache.rgba_of_frame(wf.app.image_cache.Frame {
-                        width: rendered.width
-                        height: rendered.height
-                        pixels: rendered.bgra
-                        delay_ms: 0u32
-                    })
-                    let id = sh.replace_image(app.video_frame_image, rgba.pixels.view_of(), rgba.width.to_u64(), rgba.height.to_u64())
+                    let id = if rendered.is_rgba {
+                        sh.replace_image(app.video_frame_image, rendered.bgra.view_of(), rendered.width.to_u64(), rendered.height.to_u64())
+                    } else {
+                        let rgba = wf.app.image_cache.rgba_of_frame(wf.app.image_cache.Frame {
+                            width: rendered.width
+                            height: rendered.height
+                            pixels: rendered.bgra
+                            delay_ms: 0u32
+                            is_rgba: false
+                        })
+                        sh.replace_image(app.video_frame_image, rgba.pixels.view_of(), rgba.width.to_u64(), rgba.height.to_u64())
+                    }
                     if !id.is_none() {
                         app.video_frame_image = id
                     }
@@ -2748,6 +2778,7 @@ priv fn App.sync_status_video_session(mut app: App) needs {
     let want_playing = available && vp.active && vp.playing && !vp.waiting
     if !same {
         let old = app.video_player.clone()
+        wf.app.video.VideoPlayer.close_stream(mut old)
         wf.app.video.VideoPlayer.stop(mut old)
         app.video_player = old
         let video = vp.clone()
@@ -3099,23 +3130,16 @@ priv fn App.sync_derived_impl(mut app: App) {
     app.sidebar.status_rings = rings
     // Ruta de la foto de cada remitente de estado: la usa el toque largo del
     // anillo para ampliarla (oraculo sender_avatar).
-    let status_paths: Map<str, str> = Map.new()
-    for gi in 0..app.screens.statuses.groups.len() {
-        let group = app.screens.statuses.groups[gi]
-        if group.sender_id.is_empty() {
-            continue
-        }
-        let path = app.status_group_avatar_path(group)
-        if !path.is_empty() {
-            status_paths.insert(group.sender_id.clone(), path)
-        }
-    }
-    app.screens.statuses.avatar_paths = status_paths
+    app.screens.statuses.avatar_paths = app.cached_status_avatar_paths.clone()
     app.navrail.scale = wf.app.navrail.normalized_scale(scale)
     app.navrail.set_unread(wf.app.sidebar.unread_message_count(app.store).to_u32())
     let unseen = false
-    for i in 0..app.store.chats.len() {
-        if wf.app.statuses.has_unseen_status(app.screens.statuses, app.store.chats[i]) {
+    for gi in 0..app.screens.statuses.groups.len() {
+        let group = app.screens.statuses.groups[gi]
+        if app.screens.statuses.muted_senders.contains(group.sender_id) {
+            continue
+        }
+        if wf.app.statuses.has_unseen(app.screens.statuses.strip, group) {
             unseen = true
             break
         }
@@ -4183,6 +4207,9 @@ priv fn App.apply_real_response(
                     app.screens.statuses.statuses_chat = resp.chat_id.clone()
                     app.screens.statuses.loading = false
                     app.screens.statuses.error = Option<str>.None
+                    app.screens.statuses.layout_rev += 1u64
+                    app.rebuild_status_thumb_index()
+                    app.refresh_status_avatar_cache()
                     app.store.set_statuses(resp.groups)
                     app.statuses_loaded = true
                     app.sync_derived()
@@ -5980,9 +6007,19 @@ pub fn App.show_nav(mut app: App, nav: Nav) needs { std.sys.Fs, std.sys.Clock } 
             let screens = app.screens.clone()
             let _ = screens.close()
             app.screens = screens
+            if app.conv_maps_stale {
+                app.image_maps_dirty = true
+                app.image_paths_dirty = true
+            }
         },
         .Statuses => {
             app.open_screen_root(wf.app.screens.ScreenKind.Statuses)
+            app.image_paths_dirty = true
+            app.image_maps_dirty = true
+            if app.status_thumb_index.is_empty() && !app.screens.statuses.groups.is_empty() {
+                app.rebuild_status_thumb_index()
+            }
+            app.refresh_status_avatar_cache()
             if !app.statuses_loaded {
                 app.load_statuses_rpc()
             }
@@ -6754,7 +6791,7 @@ priv fn App.effective_overlay_host(app: App) -> wf.app.overlay_host.OverlayHostS
 
 /// Cuantas decodificaciones nuevas hace cada pump; el resto espera al
 /// siguiente cuadro para no congelar la interfaz en un chat con muchas fotos.
-pub const IMAGE_DECODES_PER_PUMP: u64 = 6u64
+pub const IMAGE_DECODES_PER_PUMP: u64 = 24u64
 
 /// Tope de texturas GPU para imagenes/avatares/miniaturas.
 /// Junto con EMOJI_IMAGE_LIMIT (80) queda en 232 <= 256 (limite D3D12).
@@ -6998,9 +7035,112 @@ priv fn collect_link_thumb_path(
     add_image_path(mut seen, mut out, path)
 }
 
+/// Clave virtual en RAM para la miniatura JPEG embebida de un estado.
+pub fn status_mem_thumb_key(message_id: str) -> str {
+    "mem://status-thumb/${message_id}"
+}
+
+/// Clave virtual para el poster de un video extraido en background.
+pub fn status_vposter_key(path: str) -> str {
+    "vposter://${path}"
+}
+
+/// Reconstruye el indice `mem://status-thumb/<id> -> (gi, mi)`.
+pub fn App.rebuild_status_thumb_index(mut app: App) {
+    let idx: Map<str, (u64, u64)> = Map.new()
+    for gi in 0..app.screens.statuses.groups.len() {
+        let group = app.screens.statuses.groups[gi]
+        for mi in 0..group.messages.len() {
+            let message = group.messages[mi]
+            match message.content {
+                .Some(.Image(image)) => {
+                    if !image.jpeg_thumbnail.is_empty() {
+                        idx.insert(status_mem_thumb_key(message.id), (gi, mi))
+                    }
+                },
+                _ => (),
+            }
+        }
+    }
+    app.status_thumb_index = idx
+}
+
+/// Construye el mapa de avatar de cada grupo de estado en O(N_chats + N_groups).
+pub fn App.refresh_status_avatar_cache(mut app: App) {
+    let chats_rev = app.store.chats_rev
+    let groups_rev = app.screens.statuses.layout_rev
+    let part_len = app.participant_avatars.len()
+    if app.cached_status_avatar_chats_rev == chats_rev
+        && app.cached_status_avatar_groups_rev == groups_rev
+        && app.cached_status_avatar_part_len == part_len
+        && (!app.cached_status_avatar_paths.is_empty() || app.screens.statuses.groups.is_empty())
+    {
+        return
+    }
+    let by_jid: Map<str, str> = Map.new()
+    let by_phone: Map<str, str> = Map.new()
+    for i in 0..app.store.chats.len() {
+        let chat = app.store.chats[i]
+        if chat.avatar_path.is_empty() {
+            continue
+        }
+        if !chat.transport_jid.is_empty() {
+            by_jid.insert(chat.transport_jid.clone(), chat.avatar_path.clone())
+        }
+        if !chat.phone_number.is_empty() {
+            let ph = std.text.trim_matches(chat.phone_number, "+")
+            if !ph.is_empty() {
+                by_phone.insert(ph, chat.avatar_path.clone())
+            }
+        }
+    }
+    let out: Map<str, str> = Map.new()
+    for gi in 0..app.screens.statuses.groups.len() {
+        let group = app.screens.statuses.groups[gi]
+        if group.sender_id.is_empty() {
+            continue
+        }
+        let resolved: str = ""
+        match app.participant_avatars.lookup_str(group.sender_id) {
+            .Some(p) => if !p.is_empty() { resolved = p },
+            .None => (),
+        }
+        if resolved.is_empty() {
+            match by_jid.lookup_str(group.sender_id) {
+                .Some(p) => if !p.is_empty() { resolved = p },
+                .None => (),
+            }
+        }
+        if resolved.is_empty() && !group.sender_phone_number.is_empty() {
+            let ph = std.text.trim_matches(group.sender_phone_number, "+")
+            if !ph.is_empty() {
+                match by_phone.lookup_str(ph) {
+                    .Some(p) => if !p.is_empty() { resolved = p },
+                    .None => (),
+                }
+            }
+        }
+        if resolved.is_empty() {
+            for mi in 0..group.messages.len() {
+                let av = group.messages[mi].sender_avatar_path
+                if !av.trim().is_empty() {
+                    resolved = av.trim()
+                    break
+                }
+            }
+        }
+        if !resolved.is_empty() {
+            out.insert(group.sender_id.clone(), resolved)
+        }
+    }
+    app.cached_status_avatar_paths = out
+    app.cached_status_avatar_chats_rev = chats_rev
+    app.cached_status_avatar_groups_rev = groups_rev
+    app.cached_status_avatar_part_len = part_len
+}
+
 /// Ruta en disco donde el shell materializa la miniatura JPEG embebida de
-/// una foto de estado (la galeria pinta todas a la vez; oraculo
-/// gallery_thumbnail).
+/// una foto de estado (compatibilidad legacy).
 pub fn status_thumb_path(profile_dir: str, message_id: str) -> str {
     let key = wf.app.image_cache.path_key("status|${message_id}")
     wf.model.join_path(profile_dir, "status-${key}.jpg")
@@ -7197,26 +7337,30 @@ priv fn App.collect_image_paths_with(app: App, mut materialized: Set<str>) -> Ve
         add_image_path(mut seen, mut out, pair.1.clone())
     }
     add_image_path(mut seen, mut out, app.wallpaper_source_path())
-    // Estados: solo cuando estamos en la pestana Estados o con el visor abierto,
-    // y solo los grupos visibles (+-2) para no saturar los 256 slots D3D12.
+    // Estados: solo cuando estamos en la pestana Estados o con el visor abierto.
+    // En la grilla se piden SOLO las miniaturas en RAM (`mem://status-thumb/`),
+    // posters asincronos de video (`vposter://`) y avatares de las filas visibles.
+    // La foto 12MP completa se decodifica unicamente al abrir el visor.
     if app.screens.statuses.strip.viewer.is_some() {
-        match app.screens.statuses.strip.viewer.clone() {
+        match app.screens.statuses.strip.viewer {
             .Some(v_state) => {
-                let groups = app.screens.statuses.groups.clone()
-                if v_state.group_index < groups.len() {
-                    let group = groups[v_state.group_index].clone()
-                    add_image_path(mut seen, mut out, app.status_group_avatar_path(group))
+                if v_state.group_index < app.screens.statuses.groups.len() {
+                    let group = app.screens.statuses.groups[v_state.group_index]
+                    match app.cached_status_avatar_paths.lookup_str(group.sender_id) {
+                        .Some(p) => add_image_path(mut seen, mut out, p),
+                        .None => add_image_path(mut seen, mut out, status_avatar_path(group)),
+                    }
                     let start_mi = v_state.message_index
-                    let end_mi = std.num.min<u64>(start_mi + 3u64, group.messages.len())
+                    let end_mi = std.num.min<u64>(start_mi + 2u64, group.messages.len())
                     for mi in start_mi..end_mi {
-                        collect_message_paths_one(mut seen, mut out, group.messages[mi])
-                        collect_status_thumb_path(
-                            app.profile_dir,
-                            mut materialized,
-                            mut seen,
-                            mut out,
-                            group.messages[mi],
-                        )
+                        let msg = group.messages[mi]
+                        collect_message_paths_one(mut seen, mut out, msg)
+                        match msg.content {
+                            .Some(.Image(image)) => if !image.jpeg_thumbnail.is_empty() {
+                                add_image_path(mut seen, mut out, status_mem_thumb_key(msg.id))
+                            },
+                            _ => (),
+                        }
                     }
                 }
             },
@@ -7225,32 +7369,57 @@ priv fn App.collect_image_paths_with(app: App, mut materialized: Set<str>) -> Ve
     } else if app.nav == .Statuses {
         let scale = active_scale(app)
         let avail_w = std.f32.max(app.viewport_w - wf.app.navrail.column_width(scale) - 48.0 * scale, wf.app.statuses.GALLERY_CARD_WIDTH * scale)
-        let metrics = wf.app.statuses.statuses_block_metrics(app.screens.statuses, avail_w, scale)
-        let vis = metrics.0
-        let offs = metrics.1
-        let hts = metrics.2
-        let total_h = metrics.3
+        let local_built: (u64, Vec<wf.app.statuses.StatusVisualRow>, Vec<f32>, Vec<f32>, f32) =
+            if app.screens.statuses.cached_rows.is_empty() && !app.screens.statuses.groups.is_empty() {
+                wf.app.statuses.build_visual_rows(app.screens.statuses, avail_w, scale)
+            } else {
+                (app.screens.statuses.cached_cols, [], [], [], app.screens.statuses.cached_total_h)
+            }
+        let use_local = !local_built.1.is_empty()
+        let rows_ref: view Vec<wf.app.statuses.StatusVisualRow> = if use_local { local_built.1 } else { app.screens.statuses.cached_rows }
+        let offs: Vec<f32> = if use_local { local_built.2 } else { app.screens.statuses.cached_offsets }
+        let hts: Vec<f32> = if use_local { local_built.3 } else { app.screens.statuses.cached_heights }
+        let total_h = if use_local { local_built.4 } else { app.screens.statuses.cached_total_h }
         let view_h = if app.screens.statuses.list_view_h > 0.0 { app.screens.statuses.list_view_h } else { 600.0 }
         let swin = wf.app.statuses.statuses_list_window(offs, hts, total_h, view_h, app.screens.statuses.list_scroll)
-        let g_first = if swin.1 > 2u64 { swin.1 - 2u64 } else { 0u64 }
-        let g_end = std.num.min<u64>(swin.2 + 2u64, vis.len())
-        let groups = app.screens.statuses.groups.clone()
+        let g_first = if swin.1 > 1u64 { swin.1 - 1u64 } else { 0u64 }
+        let g_end = std.num.min<u64>(swin.2 + 1u64, rows_ref.len())
         for k in g_first..g_end {
-            let gi = vis[k]
-            if gi >= groups.len() {
-                continue
-            }
-            let group = groups[gi].clone()
-            add_image_path(mut seen, mut out, app.status_group_avatar_path(group))
-            for mi in 0..group.messages.len() {
-                collect_message_paths_one(mut seen, mut out, group.messages[mi])
-                collect_status_thumb_path(
-                    app.profile_dir,
-                    mut materialized,
-                    mut seen,
-                    mut out,
-                    group.messages[mi],
-                )
+            match rows_ref[k] {
+                .PersonHeader { group_index } => {
+                    if group_index < app.screens.statuses.groups.len() {
+                        let group = app.screens.statuses.groups[group_index]
+                        match app.cached_status_avatar_paths.lookup_str(group.sender_id) {
+                            .Some(p) => add_image_path(mut seen, mut out, p),
+                            .None => add_image_path(mut seen, mut out, status_avatar_path(group)),
+                        }
+                    }
+                },
+                .CardRow { group_index, start_mi, end_mi, .. } => {
+                    if group_index >= app.screens.statuses.groups.len() {
+                        continue
+                    }
+                    let group = app.screens.statuses.groups[group_index]
+                    let stop = std.num.min<u64>(end_mi, group.messages.len())
+                    for mi in start_mi..stop {
+                        let msg = group.messages[mi]
+                        match msg.content {
+                            .Some(.Image(image)) => {
+                                if !image.jpeg_thumbnail.is_empty() {
+                                    add_image_path(mut seen, mut out, status_mem_thumb_key(msg.id))
+                                } else {
+                                    add_image_path(mut seen, mut out, status_image_path(msg))
+                                }
+                            },
+                            .Some(.Attachment(attachment)) => {
+                                if wf.app.attachments.is_video(attachment) && !attachment.local_path.is_empty() {
+                                    add_image_path(mut seen, mut out, status_vposter_key(attachment.local_path))
+                                }
+                            },
+                            _ => (),
+                        }
+                    }
+                },
             }
         }
     }
@@ -7464,7 +7633,10 @@ pub fn App.avatar_images(app: App) -> Map<str, ui.ImageId> {
     }
     for gi in 0..app.screens.statuses.groups.len() {
         let group = app.screens.statuses.groups[gi]
-        let avatar = app.status_group_avatar_path(group)
+        let avatar = match app.cached_status_avatar_paths.lookup_str(group.sender_id) {
+            .Some(p) => p,
+            .None => "",
+        }
         let found: Option<ui.ImageId> = if !avatar.is_empty() {
             match app.image_ids.lookup_str(avatar) {
                 .Some(id) => if !id.is_none() { Option<ui.ImageId>.Some(id) } else { Option<ui.ImageId>.None },
@@ -7539,37 +7711,51 @@ pub fn App.screen_images(app: App) -> Map<str, ui.ImageId> needs { std.sys.Fs } 
             out.insert(pair.0.clone(), pair.1)
         }
     }
-    let groups = app.screens.statuses.groups.clone()
-    for gi in 0..groups.len() {
-        let group = groups[gi].clone()
+    for gi in 0..app.screens.statuses.groups.len() {
+        let group = app.screens.statuses.groups[gi]
         for mi in 0..group.messages.len() {
-            let message = group.messages[mi].clone()
+            let message = group.messages[mi]
             let path = status_image_path(message)
-            if path.is_empty() {
-                continue
+            if !path.is_empty() {
+                match app.image_ids.lookup_str(path) {
+                    .Some(id) => if !id.is_none() {
+                        out.insert(message.id.clone(), id)
+                    },
+                    .None => (),
+                }
             }
-            match app.image_ids.lookup_str(path) {
-                .Some(id) => if !id.is_none() {
-                    out.insert(message.id, id)
+            match message.content {
+                .Some(.Image(image)) => {
+                    if !image.jpeg_thumbnail.is_empty() {
+                        let mem_key = status_mem_thumb_key(message.id)
+                        match app.image_ids.lookup_str(mem_key) {
+                            .Some(id) => if !id.is_none() {
+                                out.insert("${message.id}#thumb", id)
+                            },
+                            .None => {
+                                let thumb_path = status_thumb_path(app.profile_dir, message.id)
+                                match app.image_ids.lookup_str(thumb_path) {
+                                    .Some(id) => if !id.is_none() {
+                                        out.insert("${message.id}#thumb", id)
+                                    },
+                                    .None => (),
+                                }
+                            },
+                        }
+                    }
                 },
-                .None => (),
-            }
-        }
-        for mi in 0..group.messages.len() {
-            let message = group.messages[mi].clone()
-            let image = match message.content.clone() {
-                .Some(.Image(value)) => value,
-                _ => continue,
-            }
-            if image.jpeg_thumbnail.is_empty() {
-                continue
-            }
-            let thumb_path = status_thumb_path(app.profile_dir.clone(), message.id.clone())
-            match app.image_ids.lookup_str(thumb_path) {
-                .Some(id) => if !id.is_none() {
-                    out.insert("${message.id}#thumb", id)
+                .Some(.Attachment(attachment)) => {
+                    if wf.app.attachments.is_video(attachment) && !attachment.local_path.is_empty() {
+                        let vkey = status_vposter_key(attachment.local_path)
+                        match app.image_ids.lookup_str(vkey) {
+                            .Some(id) => if !id.is_none() {
+                                out.insert("${message.id}#vposter", id)
+                            },
+                            .None => (),
+                        }
+                    }
                 },
-                .None => (),
+                _ => (),
             }
         }
     }
@@ -7595,6 +7781,16 @@ pub fn App.screen_images(app: App) -> Map<str, ui.ImageId> needs { std.sys.Fs } 
 /// Lleva los ids subidos a los mapas que consume el dibujo inmutable de la
 /// conversacion (album, stickers, GIFs, cabecera, burbujas y fondo).
 pub fn App.prepare_image_maps(mut app: App) needs { std.sys.Fs } {
+    app.refresh_status_avatar_cache()
+    if app.nav == .Statuses {
+        // En Estados no clonamos app.conversation ni re-escaneamos mensajes del chat abierto.
+        let av = app.avatar_images()
+        app.cached_avatar_images = av
+        app.cached_screen_images = app.screen_images()
+        app.conv_maps_stale = true
+        app.image_maps_dirty = false
+        return
+    }
     let ids = app.image_ids.clone()
     let conv = app.conversation.clone()
     conv.album_images = ids.clone()
@@ -7746,6 +7942,7 @@ pub fn App.prepare_image_maps(mut app: App) needs { std.sys.Fs } {
     conv.starred = app.starred.clone()
     app.conversation = conv
     app.cached_screen_images = app.screen_images()
+    app.conv_maps_stale = false
     app.image_maps_dirty = false
 }
 
@@ -7863,11 +8060,36 @@ pub fn App.discover_emoji_clusters(app: App) -> Vec<str> {
             .None => (),
         }
     }
-    // Estados (solo la copia activa para no escanear dos veces).
-    if !app.screens.statuses.groups.is_empty() {
-        scan_status_groups(app.screens.statuses.groups, mut out, mut seen)
-    } else {
-        scan_status_groups(app.store.statuses, mut out, mut seen)
+    // Estados: solo cuando la pestana Estados o el visor estan abiertos,
+    // evitando clonar y escanear cientos de estados en la vista de Chats.
+    if app.screens.statuses.strip.viewer.is_some() {
+        match app.screens.statuses.strip.viewer {
+            .Some(v_state) => if v_state.group_index < app.screens.statuses.groups.len() {
+                let g = app.screens.statuses.groups[v_state.group_index]
+                collect_text(g.sender_name, mut out, mut seen)
+                if v_state.message_index < g.messages.len() {
+                    scan_protocol_message(g.messages[v_state.message_index], mut out, mut seen)
+                }
+            },
+            .None => (),
+        }
+    } else if app.nav == .Statuses {
+        let rows = app.screens.statuses.cached_rows
+        let lim = std.num.min<u64>(rows.len(), 24u64)
+        for ri in 0..lim {
+            match rows[ri] {
+                .PersonHeader { group_index } => if group_index < app.screens.statuses.groups.len() {
+                    collect_text(app.screens.statuses.groups[group_index].sender_name, mut out, mut seen)
+                },
+                .CardRow { group_index, start_mi, end_mi, .. } => if group_index < app.screens.statuses.groups.len() {
+                    let g = app.screens.statuses.groups[group_index]
+                    let stop = std.num.min<u64>(end_mi, g.messages.len())
+                    for mi in start_mi..stop {
+                        scan_protocol_message(g.messages[mi], mut out, mut seen)
+                    }
+                },
+            }
+        }
     }
     // Participantes del grupo abierto (chat info / members).
     for pair in app.store.group_info_by_chat.entries() {
@@ -8227,6 +8449,9 @@ priv fn App.evict_one_emoji_image(mut app: App, mut sh: ui.Window) -> bool needs
 }
 
 priv fn App.decode_edge_for_path(app: App, path: str) -> u32 {
+    if path.starts_with("mem://status-thumb/") || path.starts_with("vposter://") {
+        return wf.app.image_cache.STATUS_THUMB_EDGE
+    }
     let lower = std.text.lower(path)
     if std.text.contains(lower, "avatar")
         || std.text.contains(lower, "avatars")
@@ -8247,6 +8472,9 @@ priv fn App.decode_edge_for_path(app: App, path: str) -> u32 {
     }
     if app.screens.statuses.strip.viewer.is_some() {
         return wf.app.image_cache.PHOTO_EDGE
+    }
+    if app.nav == .Statuses {
+        return wf.app.image_cache.STATUS_THUMB_EDGE
     }
     wf.app.image_cache.CHAT_PHOTO_EDGE
 }
@@ -8323,6 +8551,7 @@ pub fn App.pump_images(mut app: App, mut sh: ui.Window, now_ms: u64) needs {
     std.sys.Fs,
     std.sys.Clock,
     ui.WindowHost,
+    wf.platform.WinPlatform,
 } {
     app.pump_images_budget(mut sh, now_ms, 0u64)
 }
@@ -8337,6 +8566,7 @@ pub fn App.pump_images_budget(
     std.sys.Fs,
     std.sys.Clock,
     ui.WindowHost,
+    wf.platform.WinPlatform,
 } {
     let start_ns = if budget_ns > 0u64 { std.sys.Clock.now() } else { 0u64 }
     let saver = app.screens.settings.settings.battery_saver
@@ -8358,11 +8588,56 @@ pub fn App.pump_images_budget(
     for pi in 0..paths.len() {
         let _ = protected.insert(paths[pi].clone())
     }
+    // Drenar hasta 8 posters de video ya extraidos por el worker nativo en background.
+    let vp_drained: u64 = 0u64
+    while vp_drained < 8u64 {
+        match wf.platform.vposter_poll() {
+            .Some((vpath, vw, vh, vrgba, vok)) => {
+                vp_drained += 1u64
+                if vok && vw > 0u32 && vh > 0u32 && !vrgba.is_empty() {
+                    let vkey_str = status_vposter_key(vpath)
+                    let vhash = wf.app.image_cache.path_key(vkey_str)
+                    if app.image_cache.begin_load(vhash, now_ms) is .Decode {
+                        app.image_paths.insert(vhash, vkey_str.clone())
+                        let vimg = wf.app.image_cache.RenderImage.from_rgba(vw, vh, move vrgba)
+                        let accepted = app.image_cache.finish_load(vhash, move vimg)
+                        app.image_decodes += 1u64
+                        if accepted {
+                            let _ = app.upload_cached_image(mut sh, vhash, vkey_str, now_ms, protected)
+                        } else {
+                            let _ = app.image_paths.remove(vhash)
+                        }
+                    }
+                    app.drain_image_evictions(mut sh)
+                } else {
+                    let _ = app.status_vposter_failed.insert(vpath)
+                }
+            },
+            .None => break,
+        }
+    }
     let decoded: u64 = 0u64
     let more = false
+    let vposters_in_flight = false
     for i in 0..paths.len() {
         let path = paths[i]
         if app.image_ids.lookup_str(path).is_some() {
+            continue
+        }
+        // Poster de video asincrono: encolar sin bloquear el hilo de UI.
+        if path.starts_with("vposter://") {
+            if !app.native_shell {
+                continue
+            }
+            let vpath = path[10u64..path.len()].clone()
+            if app.status_vposter_failed.contains_str(vpath) {
+                continue
+            }
+            if !app.status_vposter_requested.contains_str(vpath) {
+                let _ = wf.platform.vposter_request(vpath, wf.app.image_cache.STATUS_THUMB_EDGE)
+                let _ = app.status_vposter_requested.insert(vpath.clone())
+            }
+            vposters_in_flight = true
             continue
         }
         let key = wf.app.image_cache.path_key(path)
@@ -8396,11 +8671,39 @@ pub fn App.pump_images_budget(
                 if app.image_cache.begin_load(key, now_ms) is .Decode {
                     app.image_paths.insert(key, path.clone())
                     let max_edge = app.decode_edge_for_path(path)
-                    let outcome: Result<wf.app.image_cache.RenderImage, wf.app.image_cache.ImageCacheError> = try {
-                        .Ok(wf.app.image_cache.decode_path_capped(path, max_edge)?)
-                    } catch {
-                        error => .Err(error)
-                    }
+                    let outcome: Result<wf.app.image_cache.RenderImage, wf.app.image_cache.ImageCacheError> =
+                        if path.starts_with("mem://status-thumb/") {
+                            match app.status_thumb_index.lookup_str(path) {
+                                .Some((gi, mi)) => {
+                                    if gi < app.screens.statuses.groups.len() && mi < app.screens.statuses.groups[gi].messages.len() {
+                                        match app.screens.statuses.groups[gi].messages[mi].content {
+                                            .Some(.Image(img_c)) => {
+                                                let bytes = img_c.jpeg_thumbnail.view_of()
+                                                match wf.platform.decode_image_mem_rgba(bytes, max_edge) {
+                                                    .Some((dw, dh, drgba)) => .Ok(wf.app.image_cache.RenderImage.from_rgba(dw, dh, move drgba)),
+                                                    .None => try {
+                                                        .Ok(wf.app.image_cache.decode_bytes_capped(bytes, max_edge)?)
+                                                    } catch { error => .Err(error) },
+                                                }
+                                            },
+                                            _ => .Err(wf.app.image_cache.ImageCacheError.Other { message: "not an image" }),
+                                        }
+                                    } else {
+                                        .Err(wf.app.image_cache.ImageCacheError.Other { message: "missing status thumb" })
+                                    }
+                                },
+                                .None => .Err(wf.app.image_cache.ImageCacheError.Other { message: "unindexed status thumb" }),
+                            }
+                        } else {
+                            // Fast path: Windows WIC native SIMD decode straight to RGBA8.
+                            // Fallback: pure-Blood codec (animated GIFs, MemFs unit tests).
+                            match wf.platform.decode_image_file_rgba(path, max_edge) {
+                                .Some((dw, dh, drgba)) => .Ok(wf.app.image_cache.RenderImage.from_rgba(dw, dh, move drgba)),
+                                .None => try {
+                                    .Ok(wf.app.image_cache.decode_path_capped(path, max_edge)?)
+                                } catch { error => .Err(error) },
+                            }
+                        }
                     match outcome {
                         .Ok(img) => {
                             decoded += 1u64
@@ -8433,7 +8736,7 @@ pub fn App.pump_images_budget(
     }
     app.drain_image_evictions(mut sh)
     let _uploaded_anim = app.advance_animated_images(mut sh, now_ms)
-    app.image_pending = more
+    app.image_pending = more || vposters_in_flight
     let changed = (app.image_uploads != prev_uploads) || (app.image_releases != prev_releases)
     if app.image_maps_dirty || changed {
         app.prepare_image_maps()
@@ -9800,6 +10103,22 @@ priv fn sidebar_msg_is_local(msg: wf.app.sidebar.SidebarMsg) -> bool {
     false
 }
 
+priv fn status_msg_is_local(msg: wf.app.statuses.StatusMsg) -> bool {
+    if msg is .ListWheel { .. } {
+        return true
+    }
+    if msg is .ListBarDown { .. } {
+        return true
+    }
+    if msg is .ListBarMove { .. } {
+        return true
+    }
+    if msg is .ListBarUp {
+        return true
+    }
+    false
+}
+
 priv fn msg_is_local(msg: Msg) -> bool {
     if msg is .Noop {
         return true
@@ -9809,6 +10128,9 @@ priv fn msg_is_local(msg: Msg) -> bool {
     }
     if msg is .Conversation { msg: inner } {
         return conversation_msg_is_local(inner)
+    }
+    if msg is .Screen { msg: .Status { msg: inner } } {
+        return status_msg_is_local(inner)
     }
     false
 }
@@ -10187,6 +10509,22 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
             app.sync_derived()
         },
         .Screen { msg } => {
+            if msg is .Status { msg: .ListWheel { dy } } {
+                let _ = wf.app.statuses.apply_statuses_wheel(mut app.screens.statuses, dy, app.screens.statuses.list_total_h)
+                return
+            }
+            if msg is .Status { msg: .ListBarDown { y } } {
+                let _ = wf.app.statuses.apply_statuses_bar_down(mut app.screens.statuses, y, app.screens.statuses.list_total_h)
+                return
+            }
+            if msg is .Status { msg: .ListBarMove { y } } {
+                let _ = wf.app.statuses.apply_statuses_bar_move(mut app.screens.statuses, y, app.screens.statuses.list_total_h)
+                return
+            }
+            if msg is .Status { msg: .ListBarUp } {
+                let _ = wf.app.statuses.apply_statuses_bar_up(mut app.screens.statuses)
+                return
+            }
             let vw = app.viewport_w
             let vh = app.viewport_h
             match move msg {
@@ -16244,6 +16582,9 @@ priv fn App.load_statuses_rpc(mut app: App) needs { std.sys.Fs, std.sys.Clock } 
                     app.screens.statuses.statuses_chat = resp.chat_id.clone()
                     app.screens.statuses.loading = false
                     app.screens.statuses.error = Option<str>.None
+                    app.screens.statuses.layout_rev += 1u64
+                    app.rebuild_status_thumb_index()
+                    app.refresh_status_avatar_cache()
                     app.store.set_statuses(resp.groups)
                     app.statuses_loaded = true
                 },
@@ -19283,10 +19624,15 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                         if app.nav == .Statuses {
                             let s_scale = active_scale(app)
                             let s_avail = std.f32.max(app.viewport_w - wf.app.navrail.column_width(s_scale) - 48.0 * s_scale, wf.app.statuses.GALLERY_CARD_WIDTH * s_scale)
-                            let sm = wf.app.statuses.statuses_block_metrics(app.screens.statuses, s_avail, s_scale)
-                            app.screens.statuses.list_total_h = sm.3
+                            wf.app.statuses.ensure_visual_rows(mut app.screens.statuses, s_avail, s_scale)
                             let svh = if app.screens.statuses.list_view_h > 0.0 { app.screens.statuses.list_view_h } else { 600.0 }
-                            let swin = wf.app.statuses.statuses_list_window(sm.1, sm.2, sm.3, svh, app.screens.statuses.list_scroll)
+                            let swin = wf.app.statuses.statuses_list_window(
+                                app.screens.statuses.cached_offsets,
+                                app.screens.statuses.cached_heights,
+                                app.screens.statuses.cached_total_h,
+                                svh,
+                                app.screens.statuses.list_scroll,
+                            )
                             if swin.1 != app.last_statuses_window_first {
                                 app.last_statuses_window_first = swin.1
                                 app.image_paths_dirty = true

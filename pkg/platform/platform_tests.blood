@@ -312,3 +312,15 @@ test "named pipe server roundtrip" {
         }
     }
 }
+
+test "wic decode rejects empty/invalid bytes and vposter_poll handles empty queue" {
+    provide { wf.platform.WinPlatform } {
+        let empty: Vec<u8> = []
+        assert wf.platform.decode_image_mem_rgba(empty.view_of(), 256u32) is Option.None
+        let garbage = std.bytes.of_str("not an image")
+        assert wf.platform.decode_image_mem_rgba(garbage.view_of(), 256u32) is Option.None
+        let gif_hdr = std.bytes.of_str("GIF89a0000")
+        assert wf.platform.decode_image_mem_rgba(gif_hdr.view_of(), 256u32) is Option.None
+        assert wf.platform.vposter_poll() is Option.None
+    }
+}
