@@ -476,6 +476,94 @@ priv fn request(
     }
 }
 
+/// The name of a response variant, for error messages that need detail.
+priv fn result_kind(result: wf.protocol.RpcResponse_Result) -> str {
+    match result {
+        .Error(error) => "Error(${error.message})"
+        .Hello(_) => "Hello"
+        .AuthState(_) => "AuthState"
+        .StartPairing(_) => "StartPairing"
+        .ListChats(_) => "ListChats"
+        .ListMessages(_) => "ListMessages"
+        .SendText(_) => "SendText"
+        .MarkRead(_) => "MarkRead"
+        .Logout(_) => "Logout"
+        .Shutdown(_) => "Shutdown"
+        .GetChatAvatar(_) => "GetChatAvatar"
+        .SendReaction(_) => "SendReaction"
+        .GetParticipantAvatar(_) => "GetParticipantAvatar"
+        .RepairRecentReactions(_) => "RepairRecentReactions"
+        .SendImage(_) => "SendImage"
+        .GetMessageImage(_) => "GetMessageImage"
+        .SearchLocal(_) => "SearchLocal"
+        .OpenContact(_) => "OpenContact"
+        .ListMessagesAround(_) => "ListMessagesAround"
+        .SendSticker(_) => "SendSticker"
+        .OpenMessageWindow(_) => "OpenMessageWindow"
+        .ListMessagesAfter(_) => "ListMessagesAfter"
+        .GetChatInfo(_) => "GetChatInfo"
+        .SetTyping(_) => "SetTyping"
+        .GetMessageAttachment(_) => "GetMessageAttachment"
+        .SendAttachment(_) => "SendAttachment"
+        .ListStickers(_) => "ListStickers"
+        .SendStickerFromLibrary(_) => "SendStickerFromLibrary"
+        .CreatePoll(_) => "CreatePoll"
+        .VotePoll(_) => "VotePoll"
+        .SetMessagePin(_) => "SetMessagePin"
+        .ListPinnedMessages(_) => "ListPinnedMessages"
+        .ForwardMessage(_) => "ForwardMessage"
+        .EditMessage(_) => "EditMessage"
+        .SyncStatus(_) => "SyncStatus"
+        .RequestOlderHistory(_) => "RequestOlderHistory"
+        .GetChatHistoryCoverage(_) => "GetChatHistoryCoverage"
+        .GetHistoryOverview(_) => "GetHistoryOverview"
+        .Reconnect(_) => "Reconnect"
+        .GetIntegrityStatus(_) => "GetIntegrityStatus"
+        .RepairLocalCache(_) => "RepairLocalCache"
+        .DeleteMessage(_) => "DeleteMessage"
+        .ListStatuses(_) => "ListStatuses"
+        .SubscribeNewsletter(_) => "SubscribeNewsletter"
+        .ListNewsletters(_) => "ListNewsletters"
+        .ListNewsletterMessages(_) => "ListNewsletterMessages"
+        .UnsubscribeNewsletter(_) => "UnsubscribeNewsletter"
+        .SetChatPin(_) => "SetChatPin"
+        .SetChatArchive(_) => "SetChatArchive"
+        .SetChatMute(_) => "SetChatMute"
+        .SetChatBlock(_) => "SetChatBlock"
+        .CallPlace(_) => "CallPlace"
+        .CallAccept(_) => "CallAccept"
+        .CallReject(_) => "CallReject"
+        .CallHangup(_) => "CallHangup"
+        .CallMute(_) => "CallMute"
+        .CallAudio(_) => "CallAudio"
+        .CallVideo(_) => "CallVideo"
+        .DraftPropose(_) => "DraftPropose"
+        .DraftList(_) => "DraftList"
+        .DraftDecide(_) => "DraftDecide"
+        .DraftFinish(_) => "DraftFinish"
+        .GuideInstall(_) => "GuideInstall"
+        .GuideRemove(_) => "GuideRemove"
+        .GuideStatus(_) => "GuideStatus"
+        .AgentAsk(_) => "AgentAsk"
+        .ScheduleList(_) => "ScheduleList"
+        .SchedulePut(_) => "SchedulePut"
+        .SchedulePause(_) => "SchedulePause"
+        .ScheduleRemove(_) => "ScheduleRemove"
+        .CreateGroup(_) => "CreateGroup"
+        .StorageUsage(_) => "StorageUsage"
+        .ClearMediaCache(_) => "ClearMediaCache"
+        .GetLinkPreview(_) => "GetLinkPreview"
+        .ListChatMedia(_) => "ListChatMedia"
+        .GetMessageSound(_) => "GetMessageSound"
+        .SendInteractiveReply(_) => "SendInteractiveReply"
+        .SendContact(_) => "SendContact"
+        .JoinGroup(_) => "JoinGroup"
+        .ClearChat(_) => "ClearChat"
+        .DeleteChat(_) => "DeleteChat"
+        .GetBotPicture(_) => "GetBotPicture"
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The tools
 // ---------------------------------------------------------------------------
@@ -1224,11 +1312,11 @@ priv fn fresh_messages(
             }
         },
     }
-    // Insertion sort: timestamp first, then the id bytewise.
+    // Insertion sort, oldest first: timestamp first, then the id bytewise.
     let i: u64 = 1
     while i < fresh.len() {
         let j: u64 = i
-        while j > 0 && message_greater(fresh[j], fresh[j - 1]) {
+        while j > 0 && message_greater(fresh[j - 1], fresh[j]) {
             fresh.swap(j, j - 1)
             j -= 1
         }
@@ -1784,7 +1872,7 @@ priv fn message_send_media(
             o.put_str("client_message_id", client_message_id)
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }
@@ -1823,7 +1911,7 @@ priv fn message_react(
             o.put_str("emoji", emoji)
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }
@@ -1851,7 +1939,7 @@ priv fn statuses_list(mut client: Client) -> Result<std.json.Value, str> needs {
             o.put("groups", jlist(groups))
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }
@@ -1923,7 +2011,7 @@ priv fn poll_create(
             o.put_str("message_id", message_id)
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }
@@ -1955,7 +2043,7 @@ priv fn edit_message(
             o.put_str("message_id", message_id)
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }
@@ -1987,7 +2075,7 @@ priv fn pin_message(
             o.put_str("message_id", message_id)
             .Ok(o.finish())
         },
-        .Ok(_) => .Err("unexpected response"),
+        .Ok(other) => .Err("unexpected response: ${result_kind(other)}"),
         .Err(error) => .Err(error.to_text()),
     }
 }

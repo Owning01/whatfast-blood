@@ -185,7 +185,7 @@ priv fn block_span(text: str) -> Option<(u64, u64)> fails { std.sys.IoError } {
     let rest = text[after..]
     let found = find_opt(rest, END)
     if found is .None {
-        fail std.sys.io(.Invalid, "")
+        fail std.sys.io(.Invalid, "el archivo tiene «${START}» sin «${END}»: arreglá la marca antes de instalar")
     }
     let end_at = after + (found ?? 0) + END.len
     let end = end_at
@@ -257,14 +257,19 @@ priv fn installed_at(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The text of a file, or an empty document when it is not there.
+///
+/// The missing file is answered from the error of the read itself, never from
+/// an existence check that could go stale.
 priv fn read_or_empty(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
-    if !wf.agents.detect.path_exists(path) {
-        return ""
+    let bytes: Vec<u8> = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return "",
+        e => fail e,
     }
     try {
-        std.sys.Fs.read_text(path)?
+        std.text.from_utf8(bytes)?
     } catch {
-        std.sys.IoError { .. } => fail std.sys.io(.Other { code: 1 }, path),
         std.Malformed { .. } => fail std.sys.io(.Invalid, path),
     }
 }
@@ -284,14 +289,21 @@ priv fn backup(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.Io
     if wf.agents.detect.path_exists(target) {
         return .Some(target)
     }
-    std.sys.Fs.copy_file(path, target)?
-    .Some(target)
+    let copied: bool = try {
+        std.sys.Fs.copy_file(path, target)?
+        true
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => false,
+        std.sys.IoError { kind: .Exists, .. } => true,
+        e => fail e,
+    }
+    if copied { .Some(target) } else { .None }
 }
 
 /// Creates the folder of a new rules file, when it is missing.
 priv fn ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     match parent_of(path) {
-        .Some(parent) => if !wf.agents.detect.path_exists(parent) { std.sys.Fs.make_dir_all(parent)? },
+        .Some(parent) => std.sys.Fs.make_dir_all(parent)?,
         .None => {},
     }
 }

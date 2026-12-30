@@ -443,3 +443,2130 @@ test "framing: JSON numbers and big-endian bridge frames keep their shape" {
         _ => assert false,
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tool dispatch, validation, structured answers and error formatting
+// ---------------------------------------------------------------------------
+
+priv fn fake_prepare(dir: str) -> Result<(i32, i32, i32, Client), str> needs {
+    std.sys.Clock,
+    wf.platform.WinPlatform,
+} {
+    let name = wf.protocol.endpoint(dir)
+    let name_bytes = std.bytes.of_str(name)
+    let listener = wf.platform.WinPlatform.wf_win_pipe_server_open(name_bytes.view_of())
+    if listener < 0 {
+        return .Err("could not open the fake listener (${listener})")
+    }
+    let client_pipe = wf.platform.WinPlatform.wf_win_pipe_connect(name_bytes.view_of(), 1000)
+    if client_pipe < 0 {
+        let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        return .Err("could not connect the fake client (${client_pipe})")
+    }
+    std.time.sleep(std.time.millis(5i64))
+    let server_id = wf.platform.WinPlatform.wf_win_pipe_server_accept(listener)
+    if server_id < 0 {
+        let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+        let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        return .Err("the fake server refused the connection (${server_id})")
+    }
+    let client = Client {
+        data_dir: dir.clone(),
+        backend: "C:/fake/never-spawned.exe",
+        agent: "test",
+        endpoint: name.clone(),
+        transport: .Pipe { id: client_pipe },
+        frames: FrameBuffer.new(),
+        event_pending: false,
+        next_request_id: 3u64,
+        spawns: 0u8,
+    }
+    .Ok((listener, server_id, client_pipe, client))
+}
+
+priv fn fake_send(
+    server_id: i32,
+    request_id: u64,
+    result: wf.protocol.RpcResponse_Result,
+) -> bool needs { wf.platform.WinPlatform } {
+    let envelope = wf.protocol.Envelope {
+        protocol_version: wf.protocol.PROTOCOL_VERSION,
+        request_id: request_id,
+        body: .Some(wf.protocol.Envelope_Body.Response(wf.protocol.RpcResponse {
+            result: .Some(result.clone()),
+        })),
+    }
+    match encode_bridge_frame(envelope) {
+        .Ok(frame) => {
+            let written = wf.platform.WinPlatform.wf_win_pipe_server_write(server_id, frame.view_of())
+            written >= 0i32 && written.to_u64() == frame.len()
+        },
+        .Err(_) => false,
+    }
+}
+
+priv fn fake_send_error(
+    server_id: i32,
+    request_id: u64,
+    code: str,
+    message: str,
+) -> bool needs { wf.platform.WinPlatform } {
+    fake_send(server_id, request_id, wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+        code: code.clone(),
+        message: message.clone(),
+        retryable: false,
+    }))
+}
+
+priv fn fake_requests(server_id: i32) -> Vec<wf.protocol.Envelope> needs { wf.platform.WinPlatform } {
+    let buffer = FrameBuffer.new()
+    let out: Vec<wf.protocol.Envelope> = []
+    loop {
+        let tmp = std.bytes.Bytes.zeroed(65_536u64)
+        let sl = tmp.slice_mut(0u64, 65_536u64)
+        let got = wf.platform.WinPlatform.wf_win_pipe_server_read(server_id, mut sl)
+        if got <= 0i32 {
+            break
+        }
+        buffer.push(tmp.view_range(0u64, got.to_u64()))
+    }
+    let draining = true
+    while draining {
+        match buffer.try_take() {
+            .Ok(.Some(envelope)) => out.push(envelope),
+            .Ok(.None) => draining = false,
+            .Err(_) => draining = false,
+        }
+    }
+    out
+}
+
+priv fn request_at(envs: Vec<wf.protocol.Envelope>, index: u64) -> Option<wf.protocol.RpcRequest_Request> {
+    if index >= envs.len() {
+        return .None
+    }
+    match envs[index].body.clone() {
+        .Some(.Request(request)) => request.request.clone(),
+        _ => .None,
+    }
+}
+
+priv fn tool_error(
+    mut client: Client,
+    name: str,
+    arguments: std.json.Value,
+) -> str needs {
+    std.sys.Clock,
+    std.sys.Stdio,
+    std.sys.Fs,
+    std.sys.Random,
+    wf.platform.WinPlatform,
+} {
+    match call(mut client, name, arguments) {
+        .Err(message) => message,
+        .Ok(_) => "",
+    }
+}
+
+priv fn set_test_pace(dir: str) needs { std.sys.Fs } {
+    match try wf.auto.open(std.path.join(dir, "agents.db")) {
+        .Ok(adb) => {
+            let grant = wf.auto.Grant.default()
+            grant.humanize = false
+            let saved = try wf.auto.connect_agent(mut adb, "test", "desktop", grant, "token", 1_000i64)
+            let _ = saved
+            wf.auto.close(move adb)
+        },
+        .Err(_) => (),
+    }
+}
+
+test "tools validate required arguments unknown names and the guide without a backend" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.Stdio.Capture,
+        std.sys.Fs.Empty,
+        std.sys.Clock.Fixed,
+        std.sys.Random.Fixed,
+        wf.platform.WinPlatform,
+    } {
+        let client = Client.new("C:/profile", "C:/backend.exe", "test")
+
+        let empty = empty_object()
+        assert tool_error(mut client, "messages_read", empty.clone()) == "chat_id is required"
+
+        let blank_chat = jobj()
+        blank_chat.put_str("chat_id", "")
+        assert tool_error(mut client, "messages_read", blank_chat.finish()) == "chat_id is required"
+
+        assert tool_error(mut client, "messages_search", empty.clone()) == "query is required"
+        assert tool_error(mut client, "chat_info", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "attachment_get", empty.clone()) == "chat_id is required"
+        let with_chat = jobj()
+        with_chat.put_str("chat_id", "ana@s.whatsapp.net")
+        let chat_args = with_chat.finish()
+        assert tool_error(mut client, "attachment_get", chat_args.clone()) == "message_id is required"
+
+        assert tool_error(mut client, "message_send", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "message_send", chat_args.clone()) == "text is required"
+        let send_blank = jobj()
+        send_blank.put_str("chat_id", "ana@s.whatsapp.net")
+        send_blank.put_str("text", "   ")
+        assert tool_error(mut client, "message_send", send_blank.finish()) == "the text is empty"
+
+        assert tool_error(mut client, "draft_propose", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "draft_propose", chat_args.clone()) == "text is required"
+        assert tool_error(mut client, "draft_decide", empty.clone()) == "draft_id is required"
+        let bad_draft = jobj()
+        bad_draft.put_str("draft_id", "abc")
+        assert tool_error(mut client, "draft_decide", bad_draft.finish()) == "draft_id is required"
+
+        assert tool_error(mut client, "message_send_media", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "message_send_media", chat_args.clone()) == "file_path is required"
+        let missing_file = jobj()
+        missing_file.put_str("chat_id", "ana@s.whatsapp.net")
+        missing_file.put_str("file_path", "Z:/no/existe/foto.png")
+        assert tool_error(mut client, "message_send_media", missing_file.finish()) == "file not found at Z:/no/existe/foto.png"
+
+        assert tool_error(mut client, "message_react", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "message_react", chat_args.clone()) == "message_id is required"
+
+        assert tool_error(mut client, "poll_create", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "poll_create", chat_args.clone()) == "question is required"
+        let poll_bare = jobj()
+        poll_bare.put_str("chat_id", "ana@s.whatsapp.net")
+        poll_bare.put_str("question", "¿Vamos?")
+        assert tool_error(mut client, "poll_create", poll_bare.finish()) == "at least 2 poll options are required"
+        let poll_blank = jobj()
+        poll_blank.put_str("chat_id", "ana@s.whatsapp.net")
+        poll_blank.put_str("question", "¿Vamos?")
+        let options: Vec<std.json.Value> = []
+        options.push(jstr("Sí"))
+        options.push(jstr("   "))
+        poll_blank.put("options", jlist(options))
+        assert tool_error(mut client, "poll_create", poll_blank.finish()) == "at least 2 poll options are required"
+
+        assert tool_error(mut client, "edit_message", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "edit_message", chat_args.clone()) == "message_id is required"
+        let edit_no_text = jobj()
+        edit_no_text.put_str("chat_id", "ana@s.whatsapp.net")
+        edit_no_text.put_str("message_id", "m1")
+        assert tool_error(mut client, "edit_message", edit_no_text.finish()) == "text is required"
+
+        assert tool_error(mut client, "pin_message", empty.clone()) == "chat_id is required"
+        assert tool_error(mut client, "pin_message", chat_args.clone()) == "message_id is required"
+
+        assert tool_error(mut client, "not_a_tool", empty.clone()) == "unknown tool not_a_tool"
+
+        // The guide works without a backend and carries the full loop and rules.
+        match call(mut client, "bot_guide", empty.clone()) {
+            .Ok(guide) => {
+                match guide.get_view("message") {
+                    .Some(message) => {
+                        assert message.get_view("author").is_some()
+                        match message.get_view("direction") {
+                            .Some(direction) => {
+                                match direction.as_str() {
+                                    .Some(text) => assert text.contains("in") && text.contains("out"),
+                                    .None => assert false,
+                                }
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                match guide.get_view("loop") {
+                    .Some(loop_value) => {
+                        assert loop_value.len() == 7u64
+                        match loop_value.at_view(0u64) {
+                            .Some(first) => match first.as_str() {
+                                .Some(text) => assert text.contains("chats_list"),
+                                .None => assert false,
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                match guide.get_view("rules") {
+                    .Some(rules) => {
+                        assert rules.len() == 4u64
+                        match rules.at_view(0u64) {
+                            .Some(first) => match first.as_str() {
+                                .Some(text) => assert text.contains("broadcast"),
+                                .None => assert false,
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .Err(_) => assert false,
+        }
+
+        // tools/call reports missing and unknown names inside the result.
+        let no_name = tools_call(mut client, empty_object())
+        match no_name.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match no_name.get_view("_meta") {
+            .Some(meta) => match meta.get_view("code") {
+                .Some(code) => assert code.as_i64() == .Some(-32602i64),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+        match no_name.get_view("content") {
+            .Some(content) => match content.at_view(0u64) {
+                .Some(item) => match item.get_view("text") {
+                    .Some(text) => assert text.as_str() == .Some("tools/call needs a name"),
+                    .None => assert false,
+                },
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let number_name = jobj()
+        number_name.put("name", jint(7i64))
+        let bad_name = tools_call(mut client, number_name.finish())
+        match bad_name.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match bad_name.get_view("_meta") {
+            .Some(meta) => match meta.get_view("code") {
+                .Some(code) => assert code.as_i64() == .Some(-32602i64),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let unknown_call = jobj()
+        unknown_call.put_str("name", "mystery_tool")
+        unknown_call.put("arguments", empty.clone())
+        let unknown_result = tools_call(mut client, unknown_call.finish())
+        match unknown_result.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        assert unknown_result.get_view("_meta").is_none()
+        match unknown_result.get_view("content") {
+            .Some(content) => match content.at_view(0u64) {
+                .Some(item) => match item.get_view("text") {
+                    .Some(text) => assert text.as_str() == .Some("unknown tool mystery_tool"),
+                    .None => assert false,
+                },
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let missing_arg_call = jobj()
+        missing_arg_call.put_str("name", "messages_read")
+        missing_arg_call.put("arguments", empty.clone())
+        let missing_arg_result = tools_call(mut client, missing_arg_call.finish())
+        match missing_arg_result.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match missing_arg_result.get_view("content") {
+            .Some(content) => match content.at_view(0u64) {
+                .Some(item) => match item.get_view("text") {
+                    .Some(text) => assert text.as_str() == .Some("chat_id is required"),
+                    .None => assert false,
+                },
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+    }
+}
+
+test "chats_list filters archived chats clamps limits and sends the request" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-chats")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+        let chats: Vec<wf.protocol.Chat> = []
+        chats.push(wf.protocol.Chat {
+            id: "ana@s.whatsapp.net",
+            kind: .Direct,
+            title: "Ana",
+            unread_count: 3u32,
+            muted: true,
+            last_message_preview: "hola",
+            last_message_timestamp_ms: 1_700_000_000_000i64,
+            last_message_from_me: true,
+            phone_number: "5491112345678",
+            transport_jid: "ana@s.whatsapp.net",
+            mute_until_ms: 9_999i64,
+        })
+        chats.push(wf.protocol.Chat {
+            id: "grupo@g.us",
+            kind: .Group,
+            title: "Grupo",
+            archived: true,
+            transport_jid: "grupo@g.us",
+        })
+        let page = wf.protocol.ListChatsResponse {
+            chats: chats,
+            total_count: 3u64,
+            next_cursor: "cursor-2",
+        }
+        assert fake_send(server_id, 3u64, .ListChats(page.clone()))
+        assert fake_send(server_id, 4u64, .ListChats(page.clone()))
+
+        let first_args = jobj()
+        first_args.put_i64("limit", 999i64)
+        first_args.put_str("cursor", "c1")
+        first_args.put_bool("include_archived", false)
+        let filtered = match call(mut client, "chats_list", first_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match filtered.get_view("chats") {
+            .Some(list) => {
+                assert list.len() == 1u64
+                match list.at_view(0u64) {
+                    .Some(chat) => {
+                        match chat.get_view("chat_id") {
+                            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+                            .None => assert false,
+                        }
+                        match chat.get_view("kind") {
+                            .Some(value) => assert value.as_str() == .Some("direct"),
+                            .None => assert false,
+                        }
+                        match chat.get_view("is_direct") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                        match chat.get_view("unread") {
+                            .Some(value) => assert value.as_u64() == .Some(3u64),
+                            .None => assert false,
+                        }
+                        match chat.get_view("muted") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                        match chat.get_view("last_message") {
+                            .Some(value) => assert value.as_str() == .Some("hola"),
+                            .None => assert false,
+                        }
+                        match chat.get_view("last_message_at") {
+                            .Some(value) => assert value.as_str() == .Some("2023-11-14T22:13:20Z"),
+                            .None => assert false,
+                        }
+                        match chat.get_view("transport_jid") {
+                            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+        match filtered.get_view("total") {
+            .Some(value) => assert value.as_u64() == .Some(3u64),
+            .None => assert false,
+        }
+        match filtered.get_view("next_cursor") {
+            .Some(value) => assert value.as_str() == .Some("cursor-2"),
+            .None => assert false,
+        }
+
+        let all_args = jobj()
+        let all_chats = match call(mut client, "chats_list", all_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match all_chats.get_view("chats") {
+            .Some(list) => assert list.len() == 2u64,
+            .None => assert false,
+        }
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 2u64
+        assert requests[0].request_id == 3u64
+        match request_at(requests.clone(), 0u64) {
+            .Some(.ListChats(req)) => {
+                assert req.cursor == "c1"
+                assert req.limit == 200u32
+            },
+            _ => assert false,
+        }
+        match request_at(requests, 1u64) {
+            .Some(.ListChats(req)) => {
+                assert req.cursor == ""
+                assert req.limit == 50u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "messages_read search chat_info and attachment_get shape replies and requests" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-read")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        let reactions: Vec<wf.protocol.Reaction> = []
+        reactions.push(wf.protocol.Reaction {
+            sender_id: "me@s.whatsapp.net",
+            emoji: "👍",
+            from_me: true,
+            timestamp_ms: 1_100i64,
+        })
+        let messages: Vec<wf.protocol.Message> = []
+        messages.push(wf.protocol.Message {
+            id: "m1",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "5491112345678@s.whatsapp.net",
+            sender_name: "Ana",
+            from_me: false,
+            timestamp_ms: 1_000i64,
+            status: .Delivered,
+            reactions: reactions,
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+                text: "Hola",
+            })),
+        })
+        messages.push(wf.protocol.Message {
+            id: "m2",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "me@s.whatsapp.net",
+            from_me: true,
+            timestamp_ms: 2_000i64,
+            status: .Sent,
+            reply_to_message_id: "m1",
+            content: .Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+                text: "¿Sí?",
+            })),
+        })
+        assert fake_send(server_id, 3u64, .ListMessages(wf.protocol.ListMessagesResponse {
+            messages: messages,
+            has_more: true,
+        }))
+
+        let hits: Vec<wf.protocol.MessageSearchResult> = []
+        hits.push(wf.protocol.MessageSearchResult {
+            chat_id: "ana@s.whatsapp.net",
+            message_id: "m1",
+            chat_title: "Ana",
+            sender_name: "Ana",
+            timestamp_ms: 1_700_000_000_000i64,
+            snippet: "Hola precio",
+            kind: "text",
+        })
+        hits.push(wf.protocol.MessageSearchResult {
+            chat_id: "otro@s.whatsapp.net",
+            message_id: "m9",
+            chat_title: "Otro",
+            sender_name: "Beto",
+            timestamp_ms: 1_700_000_001_000i64,
+            snippet: "Otra cosa",
+            kind: "text",
+        })
+        let groups: Vec<wf.protocol.Chat> = []
+        groups.push(wf.protocol.Chat {
+            id: "g1@g.us",
+            kind: .Group,
+            title: "Grupo",
+            transport_jid: "g1@g.us",
+        })
+        let contacts: Vec<wf.protocol.ContactSearchResult> = []
+        contacts.push(wf.protocol.ContactSearchResult {
+            contact_jid: "ana@s.whatsapp.net",
+            chat_id: "ana@s.whatsapp.net",
+            display_name: "Ana",
+            phone_number: "5491112345678",
+        })
+        assert fake_send(server_id, 4u64, .SearchLocal(wf.protocol.SearchLocalResponse {
+            contacts: contacts,
+            groups: groups,
+            messages: hits,
+        }))
+
+        let participants: Vec<wf.protocol.ChatParticipant> = []
+        participants.push(wf.protocol.ChatParticipant {
+            participant_id: "ana@s.whatsapp.net",
+            display_name: "Ana",
+            phone_number: "5491112345678",
+            is_admin: true,
+        })
+        participants.push(wf.protocol.ChatParticipant {
+            participant_id: "me@s.whatsapp.net",
+            display_name: "Vos",
+            is_super_admin: true,
+            is_me: true,
+        })
+        assert fake_send(server_id, 5u64, .GetChatInfo(wf.protocol.GetChatInfoResponse {
+            chat: .Some(wf.protocol.Chat {
+                id: "g1@g.us",
+                kind: .Group,
+                title: "Grupo",
+                transport_jid: "g1@g.us",
+            }),
+            address: "Calle 1",
+            about: "sobre",
+            verified_name: "Verif",
+            description: "Desc",
+            created_at_ms: 1_700_000_000_000i64,
+            created_by: "ana",
+            participant_count: 2u32,
+            participants: participants,
+            announce_only: true,
+        }))
+
+        assert fake_send(server_id, 6u64, .GetMessageAttachment(wf.protocol.GetMessageAttachmentResponse {
+            chat_id: "ana@s.whatsapp.net",
+            message_id: "m1",
+            local_path: "C:/cache/foto.jpg",
+        }))
+
+        let read_args = jobj()
+        read_args.put_str("chat_id", "ana@s.whatsapp.net")
+        read_args.put_i64("limit", 500i64)
+        read_args.put_i64("before_timestamp_ms", 5_000i64)
+        read_args.put_str("before_message_id", "m9")
+        let page = match call(mut client, "messages_read", read_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match page.get_view("chat_id") {
+            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+            .None => assert false,
+        }
+        match page.get_view("has_more") {
+            .Some(value) => assert value.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match page.get_view("messages") {
+            .Some(list) => {
+                assert list.len() == 2u64
+                match list.at_view(0u64) {
+                    .Some(message) => {
+                        match message.get_view("id") {
+                            .Some(value) => assert value.as_str() == .Some("m1"),
+                            .None => assert false,
+                        }
+                        match message.get_view("direction") {
+                            .Some(value) => assert value.as_str() == .Some("in"),
+                            .None => assert false,
+                        }
+                        match message.get_view("status") {
+                            .Some(value) => assert value.as_str() == .Some("delivered"),
+                            .None => assert false,
+                        }
+                        match message.get_view("kind") {
+                            .Some(value) => assert value.as_str() == .Some("text"),
+                            .None => assert false,
+                        }
+                        match message.get_view("text") {
+                            .Some(value) => assert value.as_str() == .Some("Hola"),
+                            .None => assert false,
+                        }
+                        match message.get_view("at") {
+                            .Some(value) => assert value.as_str() == .Some("1970-01-01T00:00:01Z"),
+                            .None => assert false,
+                        }
+                        match message.get_view("author") {
+                            .Some(author) => {
+                                match author.get_view("name") {
+                                    .Some(value) => assert value.as_str() == .Some("Ana"),
+                                    .None => assert false,
+                                }
+                                match author.get_view("phone") {
+                                    .Some(value) => assert value.as_str() == .Some("5491112345678"),
+                                    .None => assert false,
+                                }
+                                match author.get_view("id") {
+                                    .Some(value) => assert value.as_str() == .Some("5491112345678@s.whatsapp.net"),
+                                    .None => assert false,
+                                }
+                                match author.get_view("me") {
+                                    .Some(value) => assert value.as_bool() == .Some(false),
+                                    .None => assert false,
+                                }
+                            },
+                            .None => assert false,
+                        }
+                        match message.get_view("reactions") {
+                            .Some(list_reactions) => {
+                                assert list_reactions.len() == 1u64
+                                match list_reactions.at_view(0u64) {
+                                    .Some(reaction) => {
+                                        match reaction.get_view("emoji") {
+                                            .Some(value) => assert value.as_str() == .Some("👍"),
+                                            .None => assert false,
+                                        }
+                                        match reaction.get_view("author") {
+                                            .Some(value) => assert value.as_str() == .Some("me"),
+                                            .None => assert false,
+                                        }
+                                    },
+                                    .None => assert false,
+                                }
+                            },
+                            .None => assert false,
+                        }
+                        assert message.get_view("reply_to").is_none()
+                    },
+                    .None => assert false,
+                }
+                match list.at_view(1u64) {
+                    .Some(message) => {
+                        match message.get_view("id") {
+                            .Some(value) => assert value.as_str() == .Some("m2"),
+                            .None => assert false,
+                        }
+                        match message.get_view("direction") {
+                            .Some(value) => assert value.as_str() == .Some("out"),
+                            .None => assert false,
+                        }
+                        match message.get_view("from_me") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                        match message.get_view("reply_to") {
+                            .Some(value) => assert value.as_str() == .Some("m1"),
+                            .None => assert false,
+                        }
+                        match message.get_view("reply_to_author") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match message.get_view("reply_to_text") {
+                            .Some(value) => assert value.as_str() == .Some("Hola"),
+                            .None => assert false,
+                        }
+                        match message.get_view("author") {
+                            .Some(author) => match author.get_view("name") {
+                                .Some(value) => assert value.as_str() == .Some("me"),
+                                .None => assert false,
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        let search_args = jobj()
+        search_args.put_str("query", "hola")
+        search_args.put_i64("limit", 1i64)
+        let found = match call(mut client, "messages_search", search_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match found.get_view("messages") {
+            .Some(list) => {
+                assert list.len() == 1u64
+                match list.at_view(0u64) {
+                    .Some(hit) => {
+                        match hit.get_view("chat_id") {
+                            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+                            .None => assert false,
+                        }
+                        match hit.get_view("chat_title") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match hit.get_view("message_id") {
+                            .Some(value) => assert value.as_str() == .Some("m1"),
+                            .None => assert false,
+                        }
+                        match hit.get_view("sender") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match hit.get_view("at") {
+                            .Some(value) => assert value.as_str() == .Some("2023-11-14T22:13:20Z"),
+                            .None => assert false,
+                        }
+                        match hit.get_view("snippet") {
+                            .Some(value) => assert value.as_str() == .Some("Hola precio"),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+        match found.get_view("chats") {
+            .Some(list) => {
+                assert list.len() == 1u64
+                match list.at_view(0u64) {
+                    .Some(chat) => {
+                        match chat.get_view("chat_id") {
+                            .Some(value) => assert value.as_str() == .Some("g1@g.us"),
+                            .None => assert false,
+                        }
+                        match chat.get_view("is_group") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+        match found.get_view("contacts") {
+            .Some(list) => {
+                assert list.len() == 1u64
+                match list.at_view(0u64) {
+                    .Some(contact) => {
+                        match contact.get_view("name") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match contact.get_view("phone") {
+                            .Some(value) => assert value.as_str() == .Some("5491112345678"),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        let info_args = jobj()
+        info_args.put_str("chat_id", "g1@g.us")
+        let info = match call(mut client, "chat_info", info_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match info.get_view("address") {
+            .Some(value) => assert value.as_str() == .Some("Calle 1"),
+            .None => assert false,
+        }
+        match info.get_view("about") {
+            .Some(value) => assert value.as_str() == .Some("sobre"),
+            .None => assert false,
+        }
+        match info.get_view("verified_name") {
+            .Some(value) => assert value.as_str() == .Some("Verif"),
+            .None => assert false,
+        }
+        match info.get_view("description") {
+            .Some(value) => assert value.as_str() == .Some("Desc"),
+            .None => assert false,
+        }
+        match info.get_view("created_at") {
+            .Some(value) => assert value.as_str() == .Some("2023-11-14T22:13:20Z"),
+            .None => assert false,
+        }
+        match info.get_view("created_by") {
+            .Some(value) => assert value.as_str() == .Some("ana"),
+            .None => assert false,
+        }
+        match info.get_view("participant_count") {
+            .Some(value) => assert value.as_u64() == .Some(2u64),
+            .None => assert false,
+        }
+        match info.get_view("announce_only") {
+            .Some(value) => assert value.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match info.get_view("chat") {
+            .Some(chat) => match chat.get_view("title") {
+                .Some(value) => assert value.as_str() == .Some("Grupo"),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+        match info.get_view("participants") {
+            .Some(list) => {
+                assert list.len() == 2u64
+                match list.at_view(0u64) {
+                    .Some(member) => {
+                        match member.get_view("name") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match member.get_view("admin") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                        match member.get_view("me") {
+                            .Some(value) => assert value.as_bool() == .Some(false),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                match list.at_view(1u64) {
+                    .Some(member) => {
+                        match member.get_view("admin") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                        match member.get_view("me") {
+                            .Some(value) => assert value.as_bool() == .Some(true),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        let attachment_args = jobj()
+        attachment_args.put_str("chat_id", "ana@s.whatsapp.net")
+        attachment_args.put_str("message_id", "m1")
+        let file = match call(mut client, "attachment_get", attachment_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match file.get_view("path") {
+            .Some(value) => assert value.as_str() == .Some("C:/cache/foto.jpg"),
+            .None => assert false,
+        }
+        match file.get_view("chat_id") {
+            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+            .None => assert false,
+        }
+        match file.get_view("message_id") {
+            .Some(value) => assert value.as_str() == .Some("m1"),
+            .None => assert false,
+        }
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 4u64
+        match request_at(requests.clone(), 0u64) {
+            .Some(.ListMessages(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.limit == 200u32
+                assert req.before_timestamp_ms == 5_000i64
+                assert req.before_message_id == "m9"
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 1u64) {
+            .Some(.SearchLocal(req)) => assert req.query == "hola",
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 2u64) {
+            .Some(.GetChatInfo(req)) => assert req.chat_id == "g1@g.us",
+            _ => assert false,
+        }
+        match request_at(requests, 3u64) {
+            .Some(.GetMessageAttachment(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.message_id == "m1"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "messages_wait filters past the cursor and reports the newest cursor" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-wait")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        let messages: Vec<wf.protocol.Message> = []
+        messages.push(wf.protocol.Message {
+            id: "m0",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "ana@s.whatsapp.net",
+            timestamp_ms: 900i64,
+            status: .Sent,
+            content: .Some(.Text(wf.protocol.TextContent { text: "viejo" })),
+        })
+        messages.push(wf.protocol.Message {
+            id: "m0b",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "ana@s.whatsapp.net",
+            timestamp_ms: 1_000i64,
+            status: .Sent,
+            content: .Some(.Text(wf.protocol.TextContent { text: "mismo instante antes" })),
+        })
+        messages.push(wf.protocol.Message {
+            id: "m2",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "ana@s.whatsapp.net",
+            timestamp_ms: 2_000i64,
+            status: .Sent,
+            content: .Some(.Text(wf.protocol.TextContent { text: "nuevo" })),
+        })
+        messages.push(wf.protocol.Message {
+            id: "m3",
+            chat_id: "ana@s.whatsapp.net",
+            sender_id: "ana@s.whatsapp.net",
+            timestamp_ms: 1_500i64,
+            status: .Sent,
+            content: .Some(.Text(wf.protocol.TextContent { text: "medio" })),
+        })
+        assert fake_send(server_id, 3u64, .ListMessagesAfter(wf.protocol.ListMessagesAfterResponse {
+            messages: messages,
+            has_more: false,
+        }))
+
+        let wait_args = jobj()
+        wait_args.put_str("chat_id", "ana@s.whatsapp.net")
+        wait_args.put_i64("after_timestamp_ms", 1_000i64)
+        wait_args.put_str("after_message_id", "m1")
+        wait_args.put_i64("timeout_ms", 500i64)
+        let answer = match call(mut client, "messages_wait", wait_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        assert answer.get_view("reason").is_none()
+        match answer.get_view("cursor") {
+            .Some(cursor) => {
+                match cursor.get_view("at_ms") {
+                    .Some(value) => assert value.as_i64() == .Some(2_000i64),
+                    .None => assert false,
+                }
+                match cursor.get_view("message_id") {
+                    .Some(value) => assert value.as_str() == .Some("m2"),
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+        match answer.get_view("messages") {
+            .Some(list) => {
+                assert list.len() == 2u64
+                match list.at_view(0u64) {
+                    .Some(first) => match first.get_view("id") {
+                        .Some(value) => assert value.as_str() == .Some("m3"),
+                        .None => assert false,
+                    },
+                    .None => assert false,
+                }
+                match list.at_view(1u64) {
+                    .Some(second) => match second.get_view("id") {
+                        .Some(value) => assert value.as_str() == .Some("m2"),
+                        .None => assert false,
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 1u64
+        match request_at(requests, 0u64) {
+            .Some(.ListMessagesAfter(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.after_timestamp_ms == 1_000i64
+                assert req.after_message_id == "m1"
+                assert req.limit == 30u32
+            },
+            _ => assert false,
+        }
+    }
+}
+
+
+test "message_send sends once falls back to draft when forbidden and validates the request" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-send")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        set_test_pace(dir)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        assert fake_send(server_id, 3u64, .SendText(wf.protocol.SendTextResponse {
+            message: .Some(wf.protocol.Message {
+                id: "cid-1",
+                chat_id: "ana@s.whatsapp.net",
+                sender_id: "me@s.whatsapp.net",
+                from_me: true,
+                timestamp_ms: 1_700_000_000_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "Hola" })),
+            }),
+        }))
+        assert fake_send_error(server_id, 4u64, "forbidden", "el chat no está habilitado")
+        assert fake_send(server_id, 5u64, .DraftPropose(wf.protocol.DraftProposeResponse {
+            draft_id: 77i64,
+            state: "proposed",
+        }))
+        assert fake_send_error(server_id, 6u64, "not_found", "chat does not exist")
+
+        let send_args = jobj()
+        send_args.put_str("chat_id", "ana@s.whatsapp.net")
+        send_args.put_str("text", "Hola")
+        send_args.put_str("client_message_id", "cid-1")
+        send_args.put_str("reply_to_message_id", "m1")
+        let sent = match call(mut client, "message_send", send_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match sent.get_view("chat_id") {
+            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+            .None => assert false,
+        }
+        match sent.get_view("id") {
+            .Some(value) => assert value.as_str() == .Some("cid-1"),
+            .None => assert false,
+        }
+        match sent.get_view("at_ms") {
+            .Some(value) => assert value.as_i64() == .Some(1_700_000_000_000i64),
+            .None => assert false,
+        }
+        match sent.get_view("at") {
+            .Some(value) => assert value.as_str() == .Some("2023-11-14T22:13:20Z"),
+            .None => assert false,
+        }
+        match sent.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("sent"),
+            .None => assert false,
+        }
+        match sent.get_view("parts") {
+            .Some(value) => assert value.as_u64() == .Some(1u64),
+            .None => assert false,
+        }
+
+        let fallback_args = jobj()
+        fallback_args.put_str("chat_id", "ana@s.whatsapp.net")
+        fallback_args.put_str("text", "Hola de nuevo")
+        fallback_args.put_str("client_message_id", "cid-2")
+        let drafted = match call(mut client, "message_send", fallback_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match drafted.get_view("draft_id") {
+            .Some(value) => assert value.as_i64() == .Some(77i64),
+            .None => assert false,
+        }
+        match drafted.get_view("state") {
+            .Some(value) => assert value.as_str() == .Some("proposed"),
+            .None => assert false,
+        }
+        match drafted.get_view("chat_id") {
+            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+            .None => assert false,
+        }
+        match drafted.get_view("note") {
+            .Some(value) => match value.as_str() {
+                .Some(text) => assert text.contains("Whatfast"),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let fail_args = jobj()
+        fail_args.put_str("chat_id", "ana@s.whatsapp.net")
+        fail_args.put_str("text", "Tercero")
+        fail_args.put_str("client_message_id", "cid-3")
+        let failure = tool_error(mut client, "message_send", fail_args.finish())
+        assert failure == "not_found: chat does not exist"
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 4u64
+        assert requests[0].request_id == 3u64
+        assert requests[1].request_id == 4u64
+        assert requests[2].request_id == 5u64
+        assert requests[3].request_id == 6u64
+        match request_at(requests.clone(), 0u64) {
+            .Some(.SendText(req)) => {
+                assert req.client_message_id == "cid-1"
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.text == "Hola"
+                assert req.reply_to_message_id == "m1"
+                assert req.mentioned_jids.len() == 0u64
+                assert req.reply_to_chat_id == ""
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 1u64) {
+            .Some(.SendText(req)) => {
+                assert req.client_message_id == "cid-2"
+                assert req.text == "Hola de nuevo"
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 2u64) {
+            .Some(.DraftPropose(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.text == "Hola de nuevo"
+                assert req.agent_id == ""
+                assert req.confidence > 0.49 && req.confidence < 0.51
+                assert req.reason.contains("el chat no está habilitado")
+            },
+            _ => assert false,
+        }
+        match request_at(requests, 3u64) {
+            .Some(.SendText(req)) => {
+                assert req.client_message_id == "cid-3"
+                assert req.text == "Tercero"
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "drafts tools clamp confidence state limits and surface decide errors" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-drafts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        assert fake_send(server_id, 3u64, .DraftPropose(wf.protocol.DraftProposeResponse {
+            draft_id: 42i64,
+            state: "proposed",
+        }))
+        assert fake_send(server_id, 4u64, .DraftPropose(wf.protocol.DraftProposeResponse {
+            draft_id: 43i64,
+            state: "proposed",
+        }))
+        let listed_drafts: Vec<wf.protocol.Draft> = []
+        listed_drafts.push(wf.protocol.Draft {
+            id: 42i64,
+            agent_id: "claude",
+            chat_id: "ana@s.whatsapp.net",
+            chat_title: "Ana",
+            reply_to_message_id: "m1",
+            text: "Borrador",
+            reason: "porque",
+            confidence: 0.75f64,
+            state: "proposed",
+            at_ms: 1_700_000_000_000i64,
+        })
+        assert fake_send(server_id, 5u64, .DraftList(wf.protocol.DraftListResponse {
+            drafts: listed_drafts,
+        }))
+        assert fake_send(server_id, 6u64, .DraftDecide(wf.protocol.DraftDecideResponse {
+            draft: .Some(wf.protocol.Draft { id: 42i64, state: "discarded" }),
+            error: "",
+        }))
+        assert fake_send(server_id, 7u64, .DraftDecide(wf.protocol.DraftDecideResponse {
+            draft: .Some(wf.protocol.Draft { id: 43i64, state: "approved" }),
+            error: "",
+        }))
+        assert fake_send(server_id, 8u64, .DraftDecide(wf.protocol.DraftDecideResponse {
+            draft: .None,
+            error: "the draft does not exist",
+        }))
+
+        let high_args = jobj()
+        high_args.put_str("chat_id", "ana@s.whatsapp.net")
+        high_args.put_str("text", "Borrador")
+        high_args.put_f64("confidence", 7.5f64)
+        high_args.put_str("reply_to_message_id", "m1")
+        high_args.put_str("reason", "porque sí")
+        let first = match call(mut client, "draft_propose", high_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match first.get_view("draft_id") {
+            .Some(value) => assert value.as_i64() == .Some(42i64),
+            .None => assert false,
+        }
+        match first.get_view("state") {
+            .Some(value) => assert value.as_str() == .Some("proposed"),
+            .None => assert false,
+        }
+        match first.get_view("note") {
+            .Some(value) => match value.as_str() {
+                .Some(text) => assert text.contains("Whatfast"),
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let low_args = jobj()
+        low_args.put_str("chat_id", "ana@s.whatsapp.net")
+        low_args.put_str("text", "Otro")
+        low_args.put_f64("confidence", -2.0f64)
+        let second = match call(mut client, "draft_propose", low_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match second.get_view("draft_id") {
+            .Some(value) => assert value.as_i64() == .Some(43i64),
+            .None => assert false,
+        }
+
+        let list_args = jobj()
+        list_args.put_str("state", "proposed")
+        list_args.put_i64("limit", 999i64)
+        let listed = match call(mut client, "drafts_list", list_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match listed.get_view("count") {
+            .Some(value) => assert value.as_u64() == .Some(1u64),
+            .None => assert false,
+        }
+        match listed.get_view("drafts") {
+            .Some(list) => {
+                assert list.len() == 1u64
+                match list.at_view(0u64) {
+                    .Some(draft) => {
+                        match draft.get_view("draft_id") {
+                            .Some(value) => assert value.as_i64() == .Some(42i64),
+                            .None => assert false,
+                        }
+                        match draft.get_view("agent") {
+                            .Some(value) => assert value.as_str() == .Some("claude"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("chat") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("text") {
+                            .Some(value) => assert value.as_str() == .Some("Borrador"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("reply_to_message_id") {
+                            .Some(value) => assert value.as_str() == .Some("m1"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("reason") {
+                            .Some(value) => assert value.as_str() == .Some("porque"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("at") {
+                            .Some(value) => assert value.as_str() == .Some("2023-11-14T22:13:20Z"),
+                            .None => assert false,
+                        }
+                        match draft.get_view("confidence") {
+                            .Some(value) => match value.as_f64() {
+                                .Some(number) => assert number > 0.749 && number < 0.751,
+                                .None => assert false,
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        let discard_args = jobj()
+        discard_args.put_i64("draft_id", 42i64)
+        discard_args.put_bool("send", false)
+        let discarded = match call(mut client, "draft_decide", discard_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match discarded.get_view("draft_id") {
+            .Some(value) => assert value.as_i64() == .Some(42i64),
+            .None => assert false,
+        }
+        match discarded.get_view("state") {
+            .Some(value) => assert value.as_str() == .Some("discarded"),
+            .None => assert false,
+        }
+
+        let default_args = jobj()
+        default_args.put_i64("draft_id", 43i64)
+        let approved = match call(mut client, "draft_decide", default_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match approved.get_view("state") {
+            .Some(value) => assert value.as_str() == .Some("approved"),
+            .None => assert false,
+        }
+
+        let missing_args = jobj()
+        missing_args.put_i64("draft_id", 999i64)
+        missing_args.put_bool("send", true)
+        let missing_error = tool_error(mut client, "draft_decide", missing_args.finish())
+        assert missing_error == "the draft does not exist"
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 6u64
+        match request_at(requests.clone(), 0u64) {
+            .Some(.DraftPropose(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.text == "Borrador"
+                assert req.reply_to_message_id == "m1"
+                assert req.reason == "porque sí"
+                assert req.confidence > 0.999 && req.confidence <= 1.0
+                assert req.agent_id == ""
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 1u64) {
+            .Some(.DraftPropose(req)) => {
+                assert req.text == "Otro"
+                assert req.confidence >= 0.0 && req.confidence < 0.001
+                assert req.reply_to_message_id == ""
+                assert req.reason == ""
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 2u64) {
+            .Some(.DraftList(req)) => {
+                assert req.state == "proposed"
+                assert req.limit == 200u32
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 3u64) {
+            .Some(.DraftDecide(req)) => {
+                assert req.draft_id == 42i64
+                assert !req.send
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 4u64) {
+            .Some(.DraftDecide(req)) => {
+                assert req.draft_id == 43i64
+                assert req.send
+            },
+            _ => assert false,
+        }
+        match request_at(requests, 5u64) {
+            .Some(.DraftDecide(req)) => {
+                assert req.draft_id == 999i64
+                assert req.send
+            },
+            _ => assert false,
+        }
+    }
+}
+
+test "media reactions statuses polls edit and pin roundtrip through the bridge" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-media")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let png = std.path.join(dir, "foto.PNG")
+        let mp4 = std.path.join(dir, "clip.mp4")
+        let ogg = std.path.join(dir, "nota.ogg")
+        std.sys.write_text(png, "png")?
+        std.sys.write_text(mp4, "mp4")?
+        std.sys.write_text(ogg, "ogg")?
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        assert fake_send(server_id, 3u64, .SendImage(wf.protocol.SendImageResponse {
+            message: .Some(wf.protocol.Message { id: "img-1" }),
+        }))
+        assert fake_send(server_id, 4u64, .SendAttachment(wf.protocol.SendAttachmentResponse {
+            message: .Some(wf.protocol.Message { id: "vid-1" }),
+        }))
+        assert fake_send(server_id, 5u64, .SendAttachment(wf.protocol.SendAttachmentResponse {
+            message: .Some(wf.protocol.Message { id: "voice-1" }),
+        }))
+        assert fake_send(server_id, 6u64, .SendReaction(wf.protocol.SendReactionResponse {
+            reaction: .Some(wf.protocol.Reaction { emoji: "✅" }),
+            removed: false,
+        }))
+        assert fake_send(server_id, 7u64, .SendReaction(wf.protocol.SendReactionResponse {
+            reaction: .None,
+            removed: true,
+        }))
+        let status_groups: Vec<wf.protocol.StatusGroup> = []
+        let ana_messages: Vec<wf.protocol.Message> = []
+        ana_messages.push(wf.protocol.Message { id: "s1" })
+        ana_messages.push(wf.protocol.Message { id: "s2" })
+        status_groups.push(wf.protocol.StatusGroup {
+            sender_id: "ana@s.whatsapp.net",
+            sender_name: "Ana",
+            messages: ana_messages,
+        })
+        let bob_messages: Vec<wf.protocol.Message> = []
+        bob_messages.push(wf.protocol.Message { id: "s3" })
+        status_groups.push(wf.protocol.StatusGroup {
+            sender_id: "bob@s.whatsapp.net",
+            sender_name: "Bob",
+            messages: bob_messages,
+        })
+        assert fake_send(server_id, 8u64, .ListStatuses(wf.protocol.ListStatusesResponse {
+            chat_id: "status@broadcast",
+            groups: status_groups,
+        }))
+        assert fake_send(server_id, 9u64, .CreatePoll(wf.protocol.CreatePollResponse {
+            message: .Some(wf.protocol.Message { id: "poll-1" }),
+        }))
+        assert fake_send(server_id, 10u64, .EditMessage(wf.protocol.EditMessageResponse {
+            message: .Some(wf.protocol.Message {
+                id: "m1",
+                edited: true,
+                content: .Some(.Text(wf.protocol.TextContent { text: "nuevo" })),
+            }),
+        }))
+        assert fake_send(server_id, 11u64, .SetMessagePin(wf.protocol.SetMessagePinResponse {}))
+        assert fake_send(server_id, 12u64, .SetMessagePin(wf.protocol.SetMessagePinResponse {}))
+        assert fake_send_error(server_id, 13u64, "unsupported", "audio messages do not support captions")
+        assert fake_send(server_id, 14u64, .SetMessagePin(wf.protocol.SetMessagePinResponse {}))
+
+        // 1. PNG without kind goes through SendImage.
+        let image_args = jobj()
+        image_args.put_str("chat_id", "ana@s.whatsapp.net")
+        image_args.put_str("file_path", png.clone())
+        image_args.put_str("caption", "pie")
+        image_args.put_str("reply_to_message_id", "m1")
+        let image = match call(mut client, "message_send_media", image_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        let image_client_id = match image.get_view("client_message_id") {
+            .Some(value) => match value.as_str() {
+                .Some(text) => {
+                    assert text.len() == 36u64
+                    text.clone()
+                },
+                .None => {
+                    assert false
+                    ""
+                },
+            },
+            .None => {
+                assert false
+                ""
+            },
+        }
+        match image.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("sent"),
+            .None => assert false,
+        }
+        match image.get_view("chat_id") {
+            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+            .None => assert false,
+        }
+
+        // 2. Video goes through SendAttachment with kind Video.
+        let video_args = jobj()
+        video_args.put_str("chat_id", "ana@s.whatsapp.net")
+        video_args.put_str("file_path", mp4.clone())
+        video_args.put_str("caption", "clip")
+        video_args.put_str("kind", "video")
+        let video = match call(mut client, "message_send_media", video_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match video.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("sent"),
+            .None => assert false,
+        }
+
+        // 3. Voice note goes through SendAttachment with kind Audio and voice_note.
+        let voice_args = jobj()
+        voice_args.put_str("chat_id", "ana@s.whatsapp.net")
+        voice_args.put_str("file_path", ogg.clone())
+        voice_args.put_str("kind", "voice")
+        let voice = match call(mut client, "message_send_media", voice_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match voice.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("sent"),
+            .None => assert false,
+        }
+
+        // 4. React with emoji.
+        let react_args = jobj()
+        react_args.put_str("chat_id", "ana@s.whatsapp.net")
+        react_args.put_str("message_id", "m1")
+        react_args.put_str("emoji", "✅")
+        let reacted = match call(mut client, "message_react", react_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match reacted.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("reacted"),
+            .None => assert false,
+        }
+        match reacted.get_view("emoji") {
+            .Some(value) => assert value.as_str() == .Some("✅"),
+            .None => assert false,
+        }
+
+        // 5. "remove" clears the reaction.
+        let remove_args = jobj()
+        remove_args.put_str("chat_id", "ana@s.whatsapp.net")
+        remove_args.put_str("message_id", "m1")
+        remove_args.put_str("emoji", "remove")
+        let removed = match call(mut client, "message_react", remove_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match removed.get_view("emoji") {
+            .Some(value) => assert value.as_str() == .Some(""),
+            .None => assert false,
+        }
+
+        // 6. Statuses grouped by sender with counts.
+        let statuses = match call(mut client, "statuses_list", empty_object()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match statuses.get_view("groups") {
+            .Some(groups) => {
+                assert groups.len() == 2u64
+                match groups.at_view(0u64) {
+                    .Some(group) => {
+                        match group.get_view("sender_id") {
+                            .Some(value) => assert value.as_str() == .Some("ana@s.whatsapp.net"),
+                            .None => assert false,
+                        }
+                        match group.get_view("sender_name") {
+                            .Some(value) => assert value.as_str() == .Some("Ana"),
+                            .None => assert false,
+                        }
+                        match group.get_view("count") {
+                            .Some(value) => assert value.as_u64() == .Some(2u64),
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                }
+                match groups.at_view(1u64) {
+                    .Some(group) => match group.get_view("count") {
+                        .Some(value) => assert value.as_u64() == .Some(1u64),
+                        .None => assert false,
+                    },
+                    .None => assert false,
+                }
+            },
+            .None => assert false,
+        }
+
+        // 7. Poll trims options, drops blanks and clamps selectable count.
+        let poll_args = jobj()
+        poll_args.put_str("chat_id", "ana@s.whatsapp.net")
+        poll_args.put_str("question", "¿Vamos?")
+        let poll_options: Vec<std.json.Value> = []
+        poll_options.push(jstr(" Sí "))
+        poll_options.push(jstr("No"))
+        poll_options.push(jstr("   "))
+        poll_args.put("options", jlist(poll_options))
+        poll_args.put_i64("selectable_options_count", 5i64)
+        let poll = match call(mut client, "poll_create", poll_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match poll.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("sent"),
+            .None => assert false,
+        }
+        match poll.get_view("message_id") {
+            .Some(value) => assert value.as_str() == .Some("poll-1"),
+            .None => assert false,
+        }
+
+        // 8. Edit message.
+        let edit_args = jobj()
+        edit_args.put_str("chat_id", "ana@s.whatsapp.net")
+        edit_args.put_str("message_id", "m1")
+        edit_args.put_str("text", "nuevo")
+        let edited = match call(mut client, "edit_message", edit_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match edited.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("edited"),
+            .None => assert false,
+        }
+        match edited.get_view("message_id") {
+            .Some(value) => assert value.as_str() == .Some("m1"),
+            .None => assert false,
+        }
+
+        // 9. Pin defaults to true.
+        let pin_args = jobj()
+        pin_args.put_str("chat_id", "ana@s.whatsapp.net")
+        pin_args.put_str("message_id", "m1")
+        let pinned = match call(mut client, "pin_message", pin_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match pinned.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("pinned"),
+            .None => assert false,
+        }
+
+        // 10. Explicit unpin.
+        let unpin_args = jobj()
+        unpin_args.put_str("chat_id", "ana@s.whatsapp.net")
+        unpin_args.put_str("message_id", "m1")
+        unpin_args.put_bool("pinned", false)
+        let unpinned = match call(mut client, "pin_message", unpin_args.finish()) {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        match unpinned.get_view("status") {
+            .Some(value) => assert value.as_str() == .Some("unpinned"),
+            .None => assert false,
+        }
+
+        // 11. Backend error text is preserved with its code.
+        let audio_args = jobj()
+        audio_args.put_str("chat_id", "ana@s.whatsapp.net")
+        audio_args.put_str("file_path", ogg.clone())
+        audio_args.put_str("kind", "audio")
+        audio_args.put_str("caption", "no")
+        let audio_error = tool_error(mut client, "message_send_media", audio_args.finish())
+        assert audio_error == "unsupported: audio messages do not support captions"
+
+        // 12. An unexpected response variant names the kind it received.
+        let mismatch_args = jobj()
+        mismatch_args.put_str("chat_id", "ana@s.whatsapp.net")
+        mismatch_args.put_str("message_id", "m1")
+        mismatch_args.put_str("emoji", "x")
+        let mismatch = tool_error(mut client, "message_react", mismatch_args.finish())
+        assert mismatch == "unexpected response: SetMessagePin"
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 12u64
+        match request_at(requests.clone(), 0u64) {
+            .Some(.SendImage(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.image_path == png
+                assert req.caption == "pie"
+                assert req.reply_to_message_id == "m1"
+                assert req.client_message_id == image_client_id
+                assert !req.is_zap
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 1u64) {
+            .Some(.SendAttachment(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.file_path == mp4
+                assert req.caption == "clip"
+                assert !req.voice_note
+                match req.kind {
+                    .Video => (),
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 2u64) {
+            .Some(.SendAttachment(req)) => {
+                assert req.file_path == ogg
+                assert req.voice_note
+                match req.kind {
+                    .Audio => (),
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 3u64) {
+            .Some(.SendReaction(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.message_id == "m1"
+                assert req.emoji == "✅"
+                assert req.client_reaction_id.len() == 36u64
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 4u64) {
+            .Some(.SendReaction(req)) => {
+                assert req.emoji == ""
+                assert req.client_reaction_id.len() == 36u64
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 5u64) {
+            .Some(.ListStatuses(_)) => (),
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 6u64) {
+            .Some(.CreatePoll(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.question == "¿Vamos?"
+                assert req.options.len() == 2u64
+                assert req.options[0u64] == "Sí"
+                assert req.options[1u64] == "No"
+                assert req.selectable_options_count == 2u32
+                assert req.client_message_id.len() == 36u64
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 7u64) {
+            .Some(.EditMessage(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.message_id == "m1"
+                assert req.text == "nuevo"
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 8u64) {
+            .Some(.SetMessagePin(req)) => {
+                assert req.chat_id == "ana@s.whatsapp.net"
+                assert req.message_id == "m1"
+                assert req.pinned
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 9u64) {
+            .Some(.SetMessagePin(req)) => {
+                assert req.message_id == "m1"
+                assert !req.pinned
+            },
+            _ => assert false,
+        }
+        match request_at(requests.clone(), 10u64) {
+            .Some(.SendAttachment(req)) => {
+                assert req.caption == "no"
+                match req.kind {
+                    .Audio => (),
+                    _ => assert false,
+                }
+            },
+            _ => assert false,
+        }
+        match request_at(requests, 11u64) {
+            .Some(.SendReaction(req)) => assert req.emoji == "x",
+            _ => assert false,
+        }
+    }
+}
+
+test "tool error formatting maps remote errors legacy backends and tools_call" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Process.Test,
+        wf.platform.WinPlatform,
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-mcp-errors")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let prepared = fake_prepare(dir)
+        let (listener, server_id, client_pipe, client) = match prepared {
+            .Ok(value) => value,
+            .Err(_) => {
+                assert false
+                return
+            },
+        }
+        defer {
+            let _ = wf.platform.WinPlatform.wf_win_pipe_close(client_pipe)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_close(server_id)
+            let _ = wf.platform.WinPlatform.wf_win_pipe_server_listener_close(listener)
+        }
+
+        assert fake_send_error(server_id, 3u64, "forbidden", "no permitido")
+        assert fake_send_error(server_id, 4u64, "invalid_argument", "empty request")
+        let wrong_page = wf.protocol.ListChatsResponse {
+            chats: [],
+            total_count: 0u64,
+            next_cursor: "",
+        }
+        assert fake_send(server_id, 5u64, .ListChats(wrong_page))
+        assert fake_send_error(server_id, 6u64, "internal", "chats.db: read failed")
+        let one_chat: Vec<wf.protocol.Chat> = []
+        one_chat.push(wf.protocol.Chat {
+            id: "ana@s.whatsapp.net",
+            kind: .Direct,
+            title: "Ana",
+            transport_jid: "ana@s.whatsapp.net",
+        })
+        assert fake_send(server_id, 7u64, .ListChats(wf.protocol.ListChatsResponse {
+            chats: one_chat,
+            total_count: 1u64,
+            next_cursor: "",
+        }))
+        assert fake_send_error(server_id, 8u64, "forbidden", "no permitido")
+
+        let read_args = jobj()
+        read_args.put_str("chat_id", "ana@s.whatsapp.net")
+        let forbidden = tool_error(mut client, "messages_read", read_args.finish())
+        assert forbidden == "forbidden: no permitido"
+
+        let legacy = tool_error(mut client, "chats_list", empty_object())
+        assert legacy == "el backend de Whatfast es más viejo que este servidor: actualizá la aplicación"
+
+        let wrong_args = jobj()
+        wrong_args.put_str("chat_id", "ana@s.whatsapp.net")
+        let wrong = tool_error(mut client, "messages_read", wrong_args.finish())
+        assert wrong == "the backend answered with another result"
+
+        let internal = tool_error(mut client, "statuses_list", empty_object())
+        assert internal == "internal: chats.db: read failed"
+
+        // A valid call through the JSON-RPC wrapper returns structured JSON.
+        let call_params = jobj()
+        call_params.put_str("name", "chats_list")
+        call_params.put("arguments", empty_object())
+        let wrapped = tools_call(mut client, call_params.finish())
+        match wrapped.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(false),
+            .None => assert false,
+        }
+        assert wrapped.get_view("_meta").is_none()
+        match wrapped.get_view("content") {
+            .Some(content) => match content.at_view(0u64) {
+                .Some(item) => match item.get_view("text") {
+                    .Some(text) => {
+                        match text.as_str() {
+                            .Some(body) => {
+                                let parsed: std.json.Value = std.json.Value.parse(body) ?? .Null
+                                match parsed.get_view("chats") {
+                                    .Some(list) => {
+                                        assert list.len() == 1u64
+                                        match list.at_view(0u64) {
+                                            .Some(chat) => match chat.get_view("title") {
+                                                .Some(value) => assert value.as_str() == .Some("Ana"),
+                                                .None => assert false,
+                                            },
+                                            .None => assert false,
+                                        }
+                                    },
+                                    .None => assert false,
+                                }
+                                match parsed.get_view("total") {
+                                    .Some(value) => assert value.as_u64() == .Some(1u64),
+                                    .None => assert false,
+                                }
+                            },
+                            .None => assert false,
+                        }
+                    },
+                    .None => assert false,
+                },
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        // The wrapper also reports remote refusals as isError text.
+        let error_args = jobj()
+        error_args.put_str("chat_id", "ana@s.whatsapp.net")
+        let error_call = jobj()
+        error_call.put_str("name", "messages_read")
+        error_call.put("arguments", error_args.finish())
+        let wrapped_error = tools_call(mut client, error_call.finish())
+        match wrapped_error.get_view("isError") {
+            .Some(flag) => assert flag.as_bool() == .Some(true),
+            .None => assert false,
+        }
+        match wrapped_error.get_view("content") {
+            .Some(content) => match content.at_view(0u64) {
+                .Some(item) => match item.get_view("text") {
+                    .Some(text) => assert text.as_str() == .Some("forbidden: no permitido"),
+                    .None => assert false,
+                },
+                .None => assert false,
+            },
+            .None => assert false,
+        }
+
+        let requests = fake_requests(server_id)
+        assert requests.len() == 6u64
+        assert requests[0].request_id == 3u64
+        assert requests[1].request_id == 4u64
+        assert requests[2].request_id == 5u64
+        assert requests[3].request_id == 6u64
+        assert requests[4].request_id == 7u64
+        assert requests[5].request_id == 8u64
+    }
+}

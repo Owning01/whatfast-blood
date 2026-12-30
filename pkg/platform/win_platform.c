@@ -24,6 +24,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <commdlg.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 #include <winhttp.h>
 #include <mmsystem.h>
@@ -70,6 +71,9 @@ static int wf_utf8_from_w(const wchar_t *w, int wlen, uint8_t *out, uint64_t cap
 }
 
 #define WF_EXE_W "\\\\.\\pipe\\"
+
+/* Main application window subclassed for tray/notifications (set by tray_init). */
+static HWND g_systray_hwnd = NULL;
 
 /* ------------------------------------------------------------------------- */
 /* child processes with piped stdin/stdout/stderr (background drains)        */
@@ -1098,6 +1102,7 @@ static BOOL CALLBACK wf_find_window_cb(HWND hwnd, LPARAM lp) {
     DWORD pid = 0;
     GetWindowThreadProcessId(hwnd, &pid);
     if (pid != s->pid) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
     if (GetWindowTextLengthW(hwnd) <= 0) return TRUE;
     s->hwnd = hwnd;
     return FALSE;
@@ -1221,7 +1226,15 @@ int32_t wf_win_clipboard_set_dib(const uint8_t *bgra, uint64_t len, int32_t widt
     uint8_t *out = dst + 40u;
     for (int32_t y = 0; y < height; y++) {
         const uint8_t *src = bgra + (uint64_t)(height - 1 - y) * (uint64_t)width * 4u;
-        memcpy(out + (SIZE_T)y * stride, src, stride);
+        uint8_t *row = out + (SIZE_T)y * stride;
+        for (int32_t x = 0; x < width; x++) {
+            const uint8_t *sp = src + (size_t)x * 4u;
+            uint8_t *dp = row + (size_t)x * 4u;
+            dp[0] = sp[0];
+            dp[1] = sp[1];
+            dp[2] = sp[2];
+            dp[3] = 0xFFu;
+        }
     }
     GlobalUnlock(h);
     if (!wf_clip_open()) { GlobalFree(h); return 0; }
@@ -1467,10 +1480,15 @@ int32_t wf_win_clipboard_save_png(const uint8_t *path, uint64_t len) {
 /* native dialogs / shell                                                    */
 /* ------------------------------------------------------------------------- */
 
+static HWND wf_dialog_owner(void) {
+    if (g_systray_hwnd && IsWindow(g_systray_hwnd)) return g_systray_hwnd;
+    return GetActiveWindow();
+}
+
 static wchar_t *wf_build_filter(const uint8_t *filter, uint64_t len) {
-    static const wchar_t all_desc[] = L"Todos los archivos";
+    static const wchar_t all_desc[] = L"All files";
     static const wchar_t all_pat[] = L"*.*";
-    static const wchar_t any_desc[] = L"Archivos";
+    static const wchar_t any_desc[] = L"Files";
     wchar_t *raw = NULL;
     if (filter && len > 0) raw = wf_w_from_utf8(filter, len);
     if (!raw || raw[0] == 0) {
@@ -1511,7 +1529,7 @@ int32_t wf_win_open_file_dialog(const uint8_t *title, uint64_t tlen,
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = wf_dialog_owner();
     ofn.lpstrFilter = wf;
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file;
@@ -1530,6 +1548,38 @@ int32_t wf_win_open_file_dialog(const uint8_t *title, uint64_t tlen,
     return result;
 }
 
+/* Folder picker using SHBrowseForFolderW (shell32 only, no COM objects). */
+int32_t wf_win_pick_folder_dialog(const uint8_t *title, uint64_t tlen,
+                                  uint8_t *out, uint64_t cap) {
+    if (!out || cap == 0) return -1;
+    wchar_t *wt = (title && tlen) ? wf_w_from_utf8(title, tlen) : NULL;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    int com_ok = SUCCEEDED(hr);
+    BROWSEINFOW bi;
+    memset(&bi, 0, sizeof(bi));
+    bi.hwndOwner = wf_dialog_owner();
+    bi.lpszTitle = (wt && wt[0]) ? wt : NULL;
+    bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE | BIF_DONTGOBELOWDOMAIN;
+    PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&bi);
+    int32_t result = 0;
+    if (!pidl) {
+        result = 0;
+    } else {
+        wchar_t folder[32768];
+        folder[0] = 0;
+        if (!SHGetPathFromIDListW(pidl, folder)) {
+            result = -1;
+        } else {
+            int n = wf_utf8_from_w(folder, -1, out, cap);
+            result = n > 0 ? n : (n == -2 ? -2 : -1);
+        }
+        CoTaskMemFree((void *)pidl);
+    }
+    if (com_ok) CoUninitialize();
+    free(wt);
+    return result;
+}
+
 /* Multi-select open dialog: returns the chosen paths, one per line UTF-8. */
 int32_t wf_win_open_files_dialog(const uint8_t *title, uint64_t tlen,
                                  const uint8_t *filter, uint64_t flen,
@@ -1542,7 +1592,7 @@ int32_t wf_win_open_files_dialog(const uint8_t *title, uint64_t tlen,
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = wf_dialog_owner();
     ofn.lpstrFilter = wf;
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file;
@@ -1618,7 +1668,7 @@ int32_t wf_win_save_file_dialog(const uint8_t *title, uint64_t tlen,
     OPENFILENAMEW ofn;
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = GetActiveWindow();
+    ofn.hwndOwner = wf_dialog_owner();
     ofn.lpstrFilter = wf;
     ofn.nFilterIndex = 1;
     ofn.lpstrFile = file;
@@ -1665,13 +1715,58 @@ int32_t wf_win_reveal_file(const uint8_t *path, uint64_t len) {
 }
 
 /* ------------------------------------------------------------------------- */
-/* tray balloon, local UTC offset, taskbar flash                             */
+/* tray notifications, local UTC offset, taskbar flash                       */
 /* ------------------------------------------------------------------------- */
 
+#define WF_SYSTRAY_ICON_ID 1u
+#define WF_SYSTRAY_CALLBACK (WM_APP + 1)
+#define WF_NOTIFY_ICON_ID 2u
+#define WF_SYSTRAY_QUEUE_CAP 32
+#define WF_NOTIFY_TIMER_ID 1u
+
+static int g_systray_icon_added = 0;
+static int g_systray_close_to_tray = 0;
+static int g_systray_quitting = 0;
+static wchar_t g_systray_open_label[64] = L"Open Whatfast";
+static wchar_t g_systray_quit_label[64] = L"Quit";
+
+static void wf_systray_enqueue(int32_t action);
+
 static HWND g_notify_hwnd = NULL;
-static int g_tray_added = 0;
+static int g_notify_temp_added = 0;
+
+static void wf_notify_delete_temp(void) {
+    if (!g_notify_temp_added || !g_notify_hwnd) {
+        g_notify_temp_added = 0;
+        return;
+    }
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof(nid));
+    nid.cbSize = sizeof(nid);
+    nid.hWnd = g_notify_hwnd;
+    nid.uID = WF_NOTIFY_ICON_ID;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+    g_notify_temp_added = 0;
+}
+
+static void wf_notify_cleanup_temp(void) {
+    if (g_notify_hwnd) KillTimer(g_notify_hwnd, WF_NOTIFY_TIMER_ID);
+    wf_notify_delete_temp();
+}
 
 static LRESULT CALLBACK wf_notify_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_TIMER && wp == WF_NOTIFY_TIMER_ID) {
+        KillTimer(hwnd, WF_NOTIFY_TIMER_ID);
+        wf_notify_delete_temp();
+        return 0;
+    }
+    if (msg == WF_SYSTRAY_CALLBACK && hwnd == g_notify_hwnd) {
+        UINT ev = (UINT)lp;
+        if (ev == NIN_BALLOONUSERCLICK) {
+            wf_systray_enqueue(1);
+        }
+        return 0;
+    }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
@@ -1687,44 +1782,70 @@ static HWND wf_notify_ensure_window(void) {
         wc.lpszClassName = cls;
         RegisterClassW(&wc);
     }
-    g_notify_hwnd = CreateWindowExW(0, cls, L"Whatfast", WS_OVERLAPPED,
+    g_notify_hwnd = CreateWindowExW(0, cls, L"", WS_OVERLAPPED,
                                     0, 0, 0, 0, NULL, NULL, inst, NULL);
     return g_notify_hwnd;
 }
 
 int32_t wf_win_notify_balloon(const uint8_t *title, uint64_t tlen,
                               const uint8_t *body, uint64_t blen) {
-    HWND hwnd = wf_notify_ensure_window();
-    if (!hwnd) return 0;
     wchar_t *wt = (title && tlen) ? wf_w_from_utf8(title, tlen) : NULL;
     wchar_t *wb = (body && blen) ? wf_w_from_utf8(body, blen) : NULL;
-    NOTIFYICONDATAW nid;
-    memset(&nid, 0, sizeof(nid));
-    nid.cbSize = sizeof(nid);
-    nid.hWnd = hwnd;
-    nid.uID = 1;
-    nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
-    nid.uCallbackMessage = WM_APP + 1;
-    nid.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
-    lstrcpynW(nid.szTip, L"Whatfast", (int)(sizeof(nid.szTip) / sizeof(wchar_t)));
-    if (!g_tray_added) {
-        if (Shell_NotifyIconW(NIM_ADD, &nid)) g_tray_added = 1;
+    NOTIFYICONDATAW info;
+    memset(&info, 0, sizeof(info));
+    info.cbSize = sizeof(info);
+    int temp_icon = 0;
+    HWND hwnd;
+    if (g_systray_icon_added && g_systray_hwnd && IsWindow(g_systray_hwnd)) {
+        hwnd = g_systray_hwnd;
+        info.hWnd = hwnd;
+        info.uID = WF_SYSTRAY_ICON_ID;
+    } else {
+        hwnd = wf_notify_ensure_window();
+        if (!hwnd) {
+            free(wt);
+            free(wb);
+            return 0;
+        }
+        info.hWnd = hwnd;
+        info.uID = WF_NOTIFY_ICON_ID;
+        if (!g_notify_temp_added) {
+            NOTIFYICONDATAW add;
+            memset(&add, 0, sizeof(add));
+            add.cbSize = sizeof(add);
+            add.hWnd = hwnd;
+            add.uID = WF_NOTIFY_ICON_ID;
+            add.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            add.uCallbackMessage = WF_SYSTRAY_CALLBACK;
+            add.hIcon = LoadIconW(NULL, MAKEINTRESOURCEW(32512));
+            lstrcpynW(add.szTip, L"Whatfast", (int)(sizeof(add.szTip) / sizeof(wchar_t)));
+            if (!Shell_NotifyIconW(NIM_ADD, &add)) {
+                free(wt);
+                free(wb);
+                return 0;
+            }
+            g_notify_temp_added = 1;
+        }
+        temp_icon = 1;
+        SetTimer(hwnd, WF_NOTIFY_TIMER_ID, 6000u, NULL);
     }
-    NOTIFYICONDATAW info = nid;
     info.uFlags = NIF_INFO;
-    lstrcpynW(info.szInfoTitle, wt ? wt : L"Whatfast",
+    info.uCallbackMessage = WF_SYSTRAY_CALLBACK;
+    lstrcpynW(info.szInfoTitle, (wt && wt[0]) ? wt : L"Whatfast",
               (int)(sizeof(info.szInfoTitle) / sizeof(wchar_t)));
     lstrcpynW(info.szInfo, wb ? wb : L"",
               (int)(sizeof(info.szInfo) / sizeof(wchar_t)));
-    info.dwInfoFlags = NIIF_INFO;
+    info.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
     info.uTimeout = 5000;
     BOOL ok = Shell_NotifyIconW(NIM_MODIFY, &info);
     free(wt);
     free(wb);
-    MSG msg;
-    while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    if (temp_icon) {
+        MSG msg;
+        while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
     }
     return ok ? 1 : 0;
 }
@@ -1799,13 +1920,7 @@ int32_t wf_win_local_utc_offset_min(int64_t epoch_ms) {
 
 static int g_flash_count = 0;
 
-static BOOL CALLBACK wf_flash_cb(HWND hwnd, LPARAM lp) {
-    (void)lp;
-    DWORD pid = 0;
-    GetWindowThreadProcessId(hwnd, &pid);
-    if (pid != GetCurrentProcessId()) return TRUE;
-    if (!IsWindowVisible(hwnd)) return TRUE;
-    if (GetWindowTextLengthW(hwnd) <= 0) return TRUE;
+static void wf_flash_hwnd(HWND hwnd) {
     FLASHWINFO fi;
     memset(&fi, 0, sizeof(fi));
     fi.cbSize = sizeof(fi);
@@ -1815,11 +1930,27 @@ static BOOL CALLBACK wf_flash_cb(HWND hwnd, LPARAM lp) {
     fi.dwTimeout = 0;
     FlashWindowEx(&fi);
     g_flash_count++;
+}
+
+static BOOL CALLBACK wf_flash_cb(HWND hwnd, LPARAM lp) {
+    (void)lp;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid != GetCurrentProcessId()) return TRUE;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    if (GetWindowTextLengthW(hwnd) <= 0) return TRUE;
+    wf_flash_hwnd(hwnd);
     return TRUE;
 }
 
 int32_t wf_win_window_flash(void) {
     g_flash_count = 0;
+    if (g_systray_hwnd && IsWindow(g_systray_hwnd)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(g_systray_hwnd, &pid);
+        if (pid == GetCurrentProcessId()) wf_flash_hwnd(g_systray_hwnd);
+        return g_flash_count;
+    }
     EnumWindows(wf_flash_cb, 0);
     return g_flash_count;
 }
@@ -2296,6 +2427,43 @@ int32_t wf_win_register_scheme(const uint8_t *exe, uint64_t len) {
 
     free(wexe);
     return 1;
+}
+
+/* ------------------------------------------------------------------------- */
+/* per-user autostart (HKCU\Software\Microsoft\Windows\CurrentVersion\Run) */
+/* ------------------------------------------------------------------------- */
+
+#define WF_AUTOSTART_KEY L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define WF_AUTOSTART_VALUE L"Whatfast"
+
+int32_t wf_win_set_autostart(int32_t enabled, const uint8_t *exe_path, uint64_t len) {
+    if (!enabled) {
+        HKEY h = NULL;
+        LONG st = RegOpenKeyExW(HKEY_CURRENT_USER, WF_AUTOSTART_KEY, 0, KEY_SET_VALUE, &h);
+        if (st != ERROR_SUCCESS) return st == ERROR_FILE_NOT_FOUND ? 1 : 0;
+        st = RegDeleteValueW(h, WF_AUTOSTART_VALUE);
+        RegCloseKey(h);
+        return (st == ERROR_SUCCESS || st == ERROR_FILE_NOT_FOUND) ? 1 : 0;
+    }
+    if (!exe_path || len == 0 || len > 4096) return 0;
+    wchar_t *wexe = wf_w_from_utf8(exe_path, len);
+    if (!wexe || wexe[0] == 0) { free(wexe); return 0; }
+    size_t n = wcslen(wexe);
+    if (n + 4u >= 4100u) { free(wexe); return 0; }
+    wchar_t quoted[4100];
+    quoted[0] = L'"';
+    memcpy(quoted + 1, wexe, (n + 1u) * sizeof(wchar_t));
+    quoted[n + 1] = L'"';
+    quoted[n + 2] = 0;
+    free(wexe);
+    HKEY h = NULL;
+    LONG st = RegCreateKeyExW(HKEY_CURRENT_USER, WF_AUTOSTART_KEY, 0, NULL, 0,
+                              KEY_SET_VALUE, NULL, &h, NULL);
+    if (st != ERROR_SUCCESS) return 0;
+    DWORD bytes = (DWORD)((n + 3u) * sizeof(wchar_t));
+    st = RegSetValueExW(h, WF_AUTOSTART_VALUE, 0, REG_SZ, (const BYTE *)quoted, bytes);
+    RegCloseKey(h);
+    return st == ERROR_SUCCESS ? 1 : 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2786,15 +2954,22 @@ static int wf_subclass_install(HWND hwnd, int kind, WNDPROC proc) {
 
 static void wf_subclass_remove(HWND hwnd, int kind, WNDPROC proc) {
     for (int i = 0; i < WF_SUBCLASS_MAX; i++) {
-        if (g_subclasses[i].hwnd == hwnd && g_subclasses[i].kind == kind) {
-            if ((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == proc) {
-                SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)g_subclasses[i].old_proc);
-                g_subclasses[i].hwnd = NULL;
-                g_subclasses[i].old_proc = NULL;
-                g_subclasses[i].kind = 0;
+        if (g_subclasses[i].hwnd != hwnd || g_subclasses[i].kind != kind) continue;
+        WNDPROC old = g_subclasses[i].old_proc;
+        g_subclasses[i].hwnd = NULL;
+        g_subclasses[i].old_proc = NULL;
+        g_subclasses[i].kind = 0;
+        // Any subclass chained on top of the removed one now points to its old proc.
+        for (int j = 0; j < WF_SUBCLASS_MAX; j++) {
+            if (g_subclasses[j].hwnd == hwnd && g_subclasses[j].old_proc == proc) {
+                g_subclasses[j].old_proc = old;
             }
-            return;
         }
+        if (!hwnd || !IsWindow(hwnd)) return;
+        if ((WNDPROC)GetWindowLongPtrW(hwnd, GWLP_WNDPROC) == proc) {
+            SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)old);
+        }
+        return;
     }
 }
 
@@ -2817,6 +2992,7 @@ static WAVEHDR g_mic_hdr[WF_MIC_SLOTS];
 static uint8_t *g_mic_slot_data[WF_MIC_SLOTS];
 static volatile LONG g_mic_active = 0;
 static volatile LONG g_mic_stop = 0;
+static volatile LONG g_mic_paused = 0;
 static volatile LONG g_mic_level = 0;
 static uint8_t *g_mic_pcm = NULL;
 static size_t g_mic_len = 0;
@@ -2871,9 +3047,13 @@ static DWORD WINAPI wf_mic_worker(LPVOID unused) {
                 DWORD got = h->dwBytesRecorded;
                 if (got > WF_MIC_SLOT_BYTES) got = WF_MIC_SLOT_BYTES;
                 if (got > 0) {
-                    wf_mic_append(h->lpData, (size_t)got);
-                    int32_t lvl = wf_mic_rms_level(h->lpData, (size_t)got);
-                    InterlockedExchange(&g_mic_level, lvl);
+                    if (InterlockedCompareExchange(&g_mic_paused, 0, 0) == 0) {
+                        wf_mic_append((const uint8_t *)h->lpData, (size_t)got);
+                        int32_t lvl = wf_mic_rms_level((const uint8_t *)h->lpData, (size_t)got);
+                        InterlockedExchange(&g_mic_level, lvl);
+                    } else {
+                        InterlockedExchange(&g_mic_level, 0);
+                    }
                 }
                 if (InterlockedCompareExchange(&g_mic_stop, 0, 0) == 0) {
                     waveInUnprepareHeader(g_mic_wavein, h, sizeof(WAVEHDR));
@@ -2921,6 +3101,7 @@ static void wf_mic_teardown(void) {
         g_mic_event = NULL;
     }
     InterlockedExchange(&g_mic_active, 0);
+    InterlockedExchange(&g_mic_paused, 0);
     InterlockedExchange(&g_mic_level, 0);
 }
 
@@ -2936,6 +3117,7 @@ int32_t wf_win_mic_start(void) {
     g_mic_len = 0;
     g_mic_cap = 0;
     ReleaseSRWLockExclusive(&g_mic_lock);
+    InterlockedExchange(&g_mic_paused, 0);
     InterlockedExchange(&g_mic_level, 0);
 
     WAVEFORMATEX fmt;
@@ -2988,10 +3170,46 @@ int32_t wf_win_mic_start(void) {
 
 int32_t wf_win_mic_level(void) {
     if (InterlockedCompareExchange(&g_mic_active, 0, 0) == 0) return 0;
+    if (InterlockedCompareExchange(&g_mic_paused, 0, 0) != 0) return 0;
     LONG lvl = InterlockedCompareExchange(&g_mic_level, 0, 0);
     if (lvl < 0) lvl = 0;
     if (lvl > 100) lvl = 100;
     return (int32_t)lvl;
+}
+
+/* Pauses capture: stops the device and skips any queued buffers so level is 0
+   and no samples are appended while paused. */
+int32_t wf_win_mic_pause(void) {
+    if (InterlockedCompareExchange(&g_mic_active, 0, 0) == 0) return 0;
+    if (InterlockedCompareExchange(&g_mic_paused, 0, 0) != 0) return 1;
+    AcquireSRWLockExclusive(&g_mic_lock);
+    if (!g_mic_wavein) {
+        ReleaseSRWLockExclusive(&g_mic_lock);
+        return 0;
+    }
+    InterlockedExchange(&g_mic_paused, 1);
+    InterlockedExchange(&g_mic_level, 0);
+    MMRESULT mr = waveInStop(g_mic_wavein);
+    ReleaseSRWLockExclusive(&g_mic_lock);
+    if (mr != MMSYSERR_NOERROR) {
+        InterlockedExchange(&g_mic_paused, 0);
+        return 0;
+    }
+    return 1;
+}
+
+int32_t wf_win_mic_resume(void) {
+    if (InterlockedCompareExchange(&g_mic_active, 0, 0) == 0) return 0;
+    if (InterlockedCompareExchange(&g_mic_paused, 0, 0) == 0) return 0;
+    AcquireSRWLockExclusive(&g_mic_lock);
+    if (!g_mic_wavein) {
+        ReleaseSRWLockExclusive(&g_mic_lock);
+        return 0;
+    }
+    MMRESULT mr = waveInStart(g_mic_wavein);
+    if (mr == MMSYSERR_NOERROR) InterlockedExchange(&g_mic_paused, 0);
+    ReleaseSRWLockExclusive(&g_mic_lock);
+    return mr == MMSYSERR_NOERROR ? 1 : 0;
 }
 
 static void wf_put_u16_le(uint8_t *out, uint16_t v) {
@@ -3077,12 +3295,7 @@ int32_t wf_win_mic_stop_wav(const uint8_t *path, uint64_t len) {
 /* system tray icon via Shell_NotifyIconW                                    */
 /* ------------------------------------------------------------------------- */
 
-#define WF_SYSTRAY_ICON_ID 1u
-#define WF_SYSTRAY_CALLBACK (WM_APP + 1)
-#define WF_SYSTRAY_QUEUE_CAP 32
-
-static HWND g_systray_hwnd = NULL;
-static int g_systray_icon_added = 0;
+/* Tray constants and shared state live above the notification section. */
 static SRWLOCK g_systray_lock = SRWLOCK_INIT;
 static int32_t g_systray_queue[WF_SYSTRAY_QUEUE_CAP];
 static int g_systray_q_head = 0;
@@ -3103,11 +3316,13 @@ static LRESULT CALLBACK wf_systray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
         UINT ev = (UINT)lp;
         if (ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK) {
             wf_systray_enqueue(1);
+        } else if (ev == NIN_BALLOONUSERCLICK) {
+            wf_systray_enqueue(1);
         } else if (ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU) {
             HMENU menu = CreatePopupMenu();
             if (menu) {
-                AppendMenuW(menu, MF_STRING, 1u, L"Open Whatfast");
-                AppendMenuW(menu, MF_STRING, 2u, L"Quit");
+                AppendMenuW(menu, MF_STRING, 1u, g_systray_open_label);
+                AppendMenuW(menu, MF_STRING, 2u, g_systray_quit_label);
                 POINT pt;
                 GetCursorPos(&pt);
                 SetForegroundWindow(hwnd);
@@ -3119,6 +3334,10 @@ static LRESULT CALLBACK wf_systray_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARA
                 else if (cmd == 2) wf_systray_enqueue(2);
             }
         }
+        return 0;
+    }
+    if (msg == WM_CLOSE && hwnd == g_systray_hwnd && g_systray_close_to_tray && !g_systray_quitting) {
+        ShowWindow(hwnd, SW_HIDE);
         return 0;
     }
     WNDPROC old = wf_subclass_old_proc(hwnd, WF_SUBCLASS_TRAY);
@@ -3151,6 +3370,7 @@ int32_t wf_win_tray_init(int64_t hwnd_val, const uint8_t *tooltip, uint64_t len)
     }
     g_systray_hwnd = hwnd;
     g_systray_icon_added = 1;
+    wf_notify_cleanup_temp();
     return 1;
 }
 
@@ -3173,6 +3393,41 @@ int32_t wf_win_tray_update(const uint8_t *tooltip, uint64_t len, int32_t unread)
     free(wt);
     if (suf_len > 0) lstrcatW(nid.szTip, suffix);
     return Shell_NotifyIconW(NIM_MODIFY, &nid) ? 1 : 0;
+}
+
+/* When enabled, WM_CLOSE hides the main window instead of exiting. */
+int32_t wf_win_tray_set_close_to_tray(int32_t enabled) {
+    g_systray_close_to_tray = enabled ? 1 : 0;
+    return 1;
+}
+
+/* Sets the context-menu labels; empty labels restore the English defaults. */
+int32_t wf_win_tray_set_labels(const uint8_t *open_label, uint64_t olen,
+                               const uint8_t *quit_label, uint64_t qlen) {
+    wchar_t *wo = (open_label && olen) ? wf_w_from_utf8(open_label, olen) : NULL;
+    if (wo && wo[0]) lstrcpynW(g_systray_open_label, wo, (int)(sizeof(g_systray_open_label) / sizeof(wchar_t)));
+    else lstrcpynW(g_systray_open_label, L"Open Whatfast", (int)(sizeof(g_systray_open_label) / sizeof(wchar_t)));
+    free(wo);
+    wchar_t *wq = (quit_label && qlen) ? wf_w_from_utf8(quit_label, qlen) : NULL;
+    if (wq && wq[0]) lstrcpynW(g_systray_quit_label, wq, (int)(sizeof(g_systray_quit_label) / sizeof(wchar_t)));
+    else lstrcpynW(g_systray_quit_label, L"Quit", (int)(sizeof(g_systray_quit_label) / sizeof(wchar_t)));
+    free(wq);
+    return 1;
+}
+
+/* Shows and focuses the main window directly on g_systray_hwnd. */
+int32_t wf_win_tray_show_main(void) {
+    if (!g_systray_hwnd || !IsWindow(g_systray_hwnd)) return 0;
+    ShowWindow(g_systray_hwnd, SW_RESTORE);
+    ShowWindow(g_systray_hwnd, SW_SHOW);
+    SetForegroundWindow(g_systray_hwnd);
+    return 1;
+}
+
+/* Allows WM_CLOSE to reach the real close path when quitting. */
+int32_t wf_win_tray_set_quitting(int32_t quitting) {
+    g_systray_quitting = quitting ? 1 : 0;
+    return 1;
 }
 
 /* Pops one queued tray action: 0 none, 1 show/focus, 2 quit. */
@@ -3369,11 +3624,19 @@ int32_t wf_win_vposter_poll(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0;
 
 int32_t wf_win_mic_start(void) { return 0; }
 int32_t wf_win_mic_level(void) { return 0; }
+int32_t wf_win_mic_pause(void) { return 0; }
+int32_t wf_win_mic_resume(void) { return 0; }
 int32_t wf_win_mic_stop_wav(const uint8_t *p, uint64_t l) { (void)p;(void)l; return 0; }
+int32_t wf_win_set_autostart(int32_t e, const uint8_t *p, uint64_t l) { (void)e;(void)p;(void)l; return 0; }
+int32_t wf_win_pick_folder_dialog(const uint8_t *t, uint64_t tl, uint8_t *o, uint64_t c) { (void)t;(void)tl;(void)o;(void)c; return 0; }
 int32_t wf_win_tray_init(int64_t h, const uint8_t *t, uint64_t l) { (void)h;(void)t;(void)l; return 0; }
 int32_t wf_win_tray_update(const uint8_t *t, uint64_t l, int32_t u) { (void)t;(void)l;(void)u; return 0; }
 int32_t wf_win_tray_poll(void) { return 0; }
 int32_t wf_win_tray_remove(void) { return 0; }
+int32_t wf_win_tray_set_close_to_tray(int32_t e) { (void)e; return 0; }
+int32_t wf_win_tray_set_labels(const uint8_t *o, uint64_t ol, const uint8_t *q, uint64_t ql) { (void)o;(void)ol;(void)q;(void)ql; return 0; }
+int32_t wf_win_tray_show_main(void) { return 0; }
+int32_t wf_win_tray_set_quitting(int32_t q) { (void)q; return 0; }
 int32_t wf_win_drop_enable(int64_t h) { (void)h; return 0; }
 int32_t wf_win_drop_poll(uint8_t *o, uint64_t c) { (void)o;(void)c; return 0; }
 

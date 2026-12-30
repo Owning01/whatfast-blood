@@ -141,23 +141,50 @@ priv fn chat_kind_from_id(jid: str) -> wf.protocol.ChatKind {
 // --- request dispatch -------------------------------------------------------
 
 pub fn Server.handle(mut srv: Server, envelope: wf.protocol.Envelope) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
+    let request_id: u64 = envelope.request_id
+    let inner: wf.protocol.RpcRequest_Request = match envelope.body.clone() {
+        .Some(.Request(request)) => match request.request {
+            .Some(inner) => inner,
+            .None => return srv_fail(request_id, "invalid_argument", "empty request"),
+        },
+        _ => return srv_fail(request_id, "invalid_argument", "empty request"),
+    }
+    let is_hello: bool = match inner.clone() {
+        .Hello(_) => true,
+        _ => false,
+    }
+    if !srv.handshaken && !is_hello {
+        return srv_fail(request_id, "handshake_required", "Hello must be the first request")
+    }
+    if srv.handshaken && envelope.protocol_version != wf.protocol.PROTOCOL_VERSION {
+        return srv_fail(request_id, "unsupported_protocol", "envelope protocol version mismatch")
+    }
+    match inner.clone() {
+        .Hello(hello) => {
+            if hello.minimum_protocol_version > wf.protocol.PROTOCOL_VERSION
+                || hello.maximum_protocol_version < wf.protocol.PROTOCOL_VERSION {
+                return srv_fail(request_id, "unsupported_protocol", "protocol v${wf.protocol.PROTOCOL_VERSION} is not supported by desktop")
+            }
+        },
+        _ => (),
+    }
     if srv.fake_only {
+        if is_hello {
+            srv.handshaken = true
+        }
         return srv.fake.handle_envelope(envelope)
     }
-    let request_id: u64 = envelope.request_id
-    match envelope.body.clone() {
-        .Some(.Request(request)) => match request.request {
-            .Some(inner) => srv.dispatch_request(request_id, inner),
-            .None => [],
-        },
-        _ => [],
-    }
+    srv.dispatch_request(request_id, inner)
 }
 
 pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.protocol.RpcRequest_Request) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock, std.sys.Env } {
     // Handshake identifies the caller and is always answered.
     match request.clone() {
         .Hello(hello) => {
+            if hello.minimum_protocol_version > wf.protocol.PROTOCOL_VERSION
+                || hello.maximum_protocol_version < wf.protocol.PROTOCOL_VERSION {
+                return srv_fail(request_id, "unsupported_protocol", "protocol v${wf.protocol.PROTOCOL_VERSION} is not supported by desktop")
+            }
             srv.who = srv.guard.identify(hello.agent_id, hello.agent_token)
             srv.handshaken = true
             return srv_ok(request_id, wf.protocol.RpcResponse_Result.Hello(wf.protocol.HelloResponse {
@@ -168,7 +195,7 @@ pub fn Server.dispatch_request(mut srv: Server, request_id: u64, request: wf.pro
         _ => (),
     }
     let denied: Option<Denied> = try {
-        srv.guard.check(srv.who, request)?
+        srv.guard.check_with_chats(mut srv.db, srv.who, request)?
         .None
     } catch {
         d => .Some(d),
@@ -1053,7 +1080,7 @@ priv fn srv_list_newsletter_messages(mut srv: Server, request_id: u64, req: wf.p
 
 priv fn srv_draft_propose(mut srv: Server, request_id: u64, req: wf.protocol.DraftProposeRequest) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
     let result: Option<wf.protocol.RpcResponse> = try {
-        .Some(draft_propose(srv.guard, srv.who, req, now_ms())?)
+        .Some(draft_propose(srv.guard, mut srv.db, srv.who, req, now_ms())?)
     } catch {
         d => {
             let out: std.Vec<wf.protocol.Envelope> = []
@@ -1399,6 +1426,10 @@ priv fn srv_repair_reactions(mut srv: Server, request_id: u64, req: wf.protocol.
 
 /// Stores an incoming message, emits its events, and runs the autoreply service.
 pub fn Server.receive_message(mut srv: Server, message: wf.protocol.Message) -> std.Vec<wf.protocol.Envelope> needs { std.sys.Fs, std.sys.Clock } {
+    // Incoming traffic comes from the already-trusted backend pump, not from
+    // an RPC client: the profile is active, so client handshakes only gate
+    // envelopes that arrive over the wire.
+    srv.handshaken = true
     let _ = match try srv.db.upsert_message(message) { .Ok(value) => value, .Err(_) => return [] }
     let chat: Option<wf.protocol.Chat> = match try srv.db.get_chat(message.chat_id) { .Ok(value) => value, .Err(_) => .None }
     let out: std.Vec<wf.protocol.Envelope> = []

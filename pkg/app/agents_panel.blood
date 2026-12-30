@@ -18,11 +18,6 @@
 ///   con `v.scroll` y una columna de filas.
 /// - `config_path` se calcula al escanear los clientes (en el oraculo se
 ///   recalcula dentro de `render_agent_header`).
-/// - `wf.auto` no tiene `sends_since` (ni `Call.at_ms`): el contador de
-///   envios por hora queda en 0 y se documenta en el reporte.
-/// - `wf.auto.ChatFilter` no tiene la bandera `groups`: `ChatsMode.Direct` no
-///   se puede representar en disco; `chats_of(Direct)` cierra la puerta
-///   (`List { chats: [] }`) en vez de abrirla a los grupos.
 /// - `pick_config` dependia del dialogo de archivos de GPUI; se conserva la
 ///   parte posterior (registrar en el archivo elegido) como
 ///   `AgentsPanel.apply_picked_config`.
@@ -231,8 +226,8 @@ pub fn tick_size(scale: f32) -> f32 {
 /// El modo y los chats tildados de un permiso.
 pub fn mode_of(chats: wf.auto.ChatFilter) -> (ChatsMode, Vec<str>) {
     match chats {
-        .All => (ChatsMode.All, []),
-        .List { chats } => (ChatsMode.Chosen, sorted_unique(chats)),
+        .All { groups } => if groups { (ChatsMode.All, []) } else { (ChatsMode.Direct, []) },
+        .List { chats, .. } => (ChatsMode.Chosen, sorted_unique(chats)),
     }
 }
 
@@ -240,11 +235,10 @@ pub fn mode_of(chats: wf.auto.ChatFilter) -> (ChatsMode, Vec<str>) {
 pub fn chats_of(mode: ChatsMode, checked: Vec<str>) -> wf.auto.ChatFilter {
     match mode {
         .All => wf.auto.ChatFilter.All,
-        // El ChatFilter portado en wf.auto no guarda la bandera groups: no
-        // se puede escribir "todos menos los grupos". Se cierra la puerta en
-        // vez de abrirla a los grupos (ver reporte).
-        .Direct => wf.auto.ChatFilter.List { chats: [] },
-        .Chosen => wf.auto.ChatFilter.List { chats: sorted_unique(checked) },
+        .Direct => wf.auto.ChatFilter.All { groups: false },
+        // A tick of a group is a grant over that group, so the groups are part
+        // of the list the user picked.
+        .Chosen => wf.auto.ChatFilter.List { chats: sorted_unique(checked), groups: true },
     }
 }
 
@@ -759,7 +753,8 @@ pub fn AgentsPanel.reload(
     match selection {
         .Some(id) => {
             panel.select(id.clone())
-            panel.reload_audit(id)
+            // El shell llama a reload sin reloj; el instante sale de SQLite.
+            panel.reload_audit_with(id, Option<i64>.None)
         },
         .None => (),
     }
@@ -790,6 +785,15 @@ pub fn AgentsPanel.reload_drafts(
 pub fn AgentsPanel.reload_audit(
     mut panel: AgentsPanel,
     id: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    panel.reload_audit_with(id, Option.Some(now_ms()))
+}
+
+/// Lee las llamadas recientes; con `None` el instante sale de SQLite.
+priv fn AgentsPanel.reload_audit_with(
+    mut panel: AgentsPanel,
+    id: str,
+    current_ms: Option<i64>,
 ) needs { std.sys.Env, std.sys.Fs } {
     match open_database(database_path()) {
         .Ok(db) => {
@@ -798,10 +802,23 @@ pub fn AgentsPanel.reload_audit(
             } catch {
                 _ => []
             }
+            let now: i64 = match current_ms {
+                .Some(value) => value,
+                .None => try {
+                    wf.auto.current_time_ms(mut db)?
+                } catch {
+                    _ => 0i64
+                },
+            }
+            let hour_ago = std.i64.saturating_sub(now, 3_600_000i64)
+            let hourly: u32 = try {
+                wf.auto.sends_since(mut db, id.clone(), hour_ago)?
+            } catch {
+                _ => 0u32
+            }
             wf.auto.close(move db)
             panel.state.audit_calls = calls
-            // wf.auto no tiene sends_since: el contador queda en cero.
-            panel.state.audit_hourly_sends = 0u32
+            panel.state.audit_hourly_sends = hourly
         },
         .Err(_) => (),
     }

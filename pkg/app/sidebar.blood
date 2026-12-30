@@ -949,7 +949,8 @@ pub fn chat_list_thumb(state: SidebarState, content_h: f32) -> wf.app.scrollbar.
     wf.app.scrollbar.thumb_metrics(view_h, content_h, offset, wf.app.scrollbar.LANE)
 }
 
-pub const WHEEL_SCROLL_MULT: f32 = 3.5
+/// La rueda de la columna mueve la lista 1:1 con el delta del evento.
+pub const WHEEL_SCROLL_MULT: f32 = 1.0
 
 /// Rueda sobre la lista de chats: mueve el offset y lo acota al contenido.
 pub fn apply_chat_list_wheel(mut state: SidebarState, dy: f32, content_h: f32) -> bool {
@@ -1108,6 +1109,17 @@ pub struct SoundChoiceRow {
     pub active: bool = false
 }
 
+/// Operacion masiva que la columna ya aplico en el store local y que el
+/// shell debe replicar en el backend (RPC por chat). El shell la lee con
+/// [[take_pending_bulk_action]] y limpia el campo.
+pub enum BulkSidebarOp {
+    MarkRead { ids: Vec<str> }
+    Mute { ids: Vec<str> }
+    Archive { ids: Vec<str> }
+    Pin { ids: Vec<str> }
+    MarkAllRead { ids: Vec<str> }
+}
+
 /// El estado de la columna de chats.
 pub struct SidebarState {
     pub query: str = ""
@@ -1119,6 +1131,11 @@ pub struct SidebarState {
     pub density: wf.model.Density = wf.model.Density.Comfortable
     pub scale: f32 = 1.0
     pub selection: Option<ChatSelection> = Option<ChatSelection>.None
+    /// Operacion masiva pendiente de sincronizar por el shell (se limpia al leerla).
+    pub pending_bulk_action: Option<BulkSidebarOp> = Option<BulkSidebarOp>.None
+    /// Quedo pendiente para el shell limpiar seleccion/overlays tras cambiar
+    /// filtro o carpeta (solo se enciende si el cambio fue real).
+    pub filter_changed: bool = false
     pub list_menu_open: bool = false
     pub filter_menu_open: bool = false
     pub filter_menu_x: f32 = 0.0
@@ -1258,6 +1275,46 @@ pub fn selection_count(state: SidebarState) -> u64 {
         .Some(selection) => selection.ids.len(),
         .None => 0u64
     }
+}
+
+/// Los ids marcados en la seleccion multiple, sin apagarla.
+pub fn selection_ids(state: SidebarState) -> Vec<str> {
+    let ids: Vec<str> = []
+    match state.selection.clone() {
+        .Some(selection) => {
+            let items = selection.ids.items_view()
+            for i in 0..items.len() {
+                ids.push(items[i].clone())
+            }
+        },
+        .None => ()
+    }
+    ids
+}
+
+/// Los chats con mensajes sin leer, en el orden del store.
+pub fn unread_chat_ids(store: wf.model.Store) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..store.chats.len() {
+        if store.chats[i].unread_count > 0u32 {
+            ids.push(store.chats[i].id.clone())
+        }
+    }
+    ids
+}
+
+/// Lee y limpia la operacion masiva pendiente para el shell.
+pub fn take_pending_bulk_action(mut state: SidebarState) -> Option<BulkSidebarOp> {
+    let op = state.pending_bulk_action.clone()
+    state.pending_bulk_action = Option<BulkSidebarOp>.None
+    op
+}
+
+/// Lee y limpia el aviso de cambio de filtro/carpeta.
+pub fn take_filter_changed(mut state: SidebarState) -> bool {
+    let changed = state.filter_changed
+    state.filter_changed = false
+    changed
 }
 
 /// Si un chat esta marcado en la seleccion multiple.
@@ -1664,26 +1721,44 @@ pub fn update(
             SidebarAction.FocusSearch
         },
         .SetFilter { filter } => {
+            let changed = state.filter != filter
+                || state.active_folder.is_some()
+                || (filter == SidebarFilter.Archived
+                    && state.view != wf.app.navrail.SidebarView.Archived)
             state.active_folder = Option<str>.None
             state.filter = filter
             state.filter_menu_open = false
             if filter == SidebarFilter.Archived {
                 state.view = wf.app.navrail.SidebarView.Archived
             }
+            state.filter_changed = changed
             SidebarAction.None
         },
         .ChooseFilter { filter } => {
+            let changed = state.filter != filter
+                || (filter == SidebarFilter.Archived
+                    && state.view != wf.app.navrail.SidebarView.Archived)
             state.filter = filter
             state.filter_menu_open = false
             if filter == SidebarFilter.Archived {
                 state.view = wf.app.navrail.SidebarView.Archived
             }
+            state.filter_changed = changed
             SidebarAction.None
         },
         .SetFolder { folder } => {
+            let same_folder = match state.active_folder.clone() {
+                .Some(current) => match folder.clone() {
+                    .Some(next) => current == next,
+                    .None => false
+                },
+                .None => folder.is_none()
+            }
+            let changed = !same_folder || state.filter != SidebarFilter.All
             state.active_folder = folder
             state.filter = SidebarFilter.All
             state.filter_menu_open = false
+            state.filter_changed = changed
             SidebarAction.None
         },
         .AvatarPressed { key, at_ns } => {
@@ -1752,6 +1827,7 @@ pub fn update(
             for i in 0..ids.len() {
                 let _ = store.mark_chat_read(ids[i].clone())
             }
+            state.pending_bulk_action = Option<BulkSidebarOp>.Some(BulkSidebarOp.MarkRead { ids: ids })
             SidebarAction.None
         },
         .SelectionMute => {
@@ -1759,6 +1835,7 @@ pub fn update(
             for i in 0..ids.len() {
                 let _ = store.set_chat_muted(ids[i].clone(), true, MUTE_UNTIL_INDEFINITE)
             }
+            state.pending_bulk_action = Option<BulkSidebarOp>.Some(BulkSidebarOp.Mute { ids: ids })
             SidebarAction.None
         },
         .SelectionArchive => {
@@ -1766,6 +1843,7 @@ pub fn update(
             for i in 0..ids.len() {
                 let _ = store.set_chat_archived(ids[i].clone(), true)
             }
+            state.pending_bulk_action = Option<BulkSidebarOp>.Some(BulkSidebarOp.Archive { ids: ids })
             SidebarAction.None
         },
         .SelectionPin => {
@@ -1773,6 +1851,7 @@ pub fn update(
             for i in 0..ids.len() {
                 let _ = store.set_chat_pinned(ids[i].clone(), true)
             }
+            state.pending_bulk_action = Option<BulkSidebarOp>.Some(BulkSidebarOp.Pin { ids: ids })
             SidebarAction.None
         },
         .ToggleListMenu => {
@@ -1798,10 +1877,12 @@ pub fn update(
         },
         .ListMenuMarkAllRead => {
             state.list_menu_open = false
-            if unread_chat_count(store) == 0u64 {
+            let ids = unread_chat_ids(store.clone())
+            if ids.is_empty() {
                 return SidebarAction.Toast { message: catalog.t("All chats are read") }
             }
             store.mark_all_read()
+            state.pending_bulk_action = Option<BulkSidebarOp>.Some(BulkSidebarOp.MarkAllRead { ids: ids })
             SidebarAction.MarkAllRead
         },
         .ListMenuAppLock => {
@@ -2949,7 +3030,7 @@ priv fn draw_list_with_ids(
                 }
             })
             v.on_input(|move ev| match ev.kind {
-                .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
                 _ => .Pass,
             })
             v.row("chat-list-bar-lane", ui.Box {
@@ -2982,7 +3063,7 @@ priv fn draw_list_with_ids(
                     .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
                     .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
                     .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
-                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
                     _ => .Pass,
                 })
             })
@@ -3018,6 +3099,334 @@ priv fn draw_chat_id_row(
             }
         },
         .None => ()
+    }
+}
+
+/// Dibuja los resultados de la busqueda local (contactos, chats/grupos y
+/// mensajes) dentro de la columna. Cada fila con chat abre esa conversacion
+/// con [[SidebarMsg.RowClicked]]; los contactos sin chat quedan informativos.
+/// El shell lo usa cuando la busqueda RPC devuelve un SearchLocalResponse.
+pub fn draw_search_results(
+    mut v: ui.View<SidebarMsg>,
+    state: SidebarState,
+    results: wf.protocol.SearchLocalResponse,
+    avatars: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    catalog: wf.i18n.Catalog,
+) {
+    let scale = normalized_scale(state.scale)
+    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
+    let total = results.contacts.len() + results.groups.len() + results.messages.len()
+    v.col("sidebar-search-rpc", ui.Box {
+        w: .Fill
+        h: .Fill
+        style: root_st
+    }) { mut v =>
+        if total == 0u64 {
+            let query_len = std.text.char_count(state.query.trim())
+            let empty_text = if query_len < SEARCH_MESSAGES_CHARS {
+                catalog.t("No contacts or chats found")
+            } else {
+                catalog.t("No local results")
+            }
+            draw_empty_state(mut v, empty_text.clone(), pal, scale)
+        } else {
+            let header_st = v.style(wf.app.theme.semi_style(12.0 * scale, pal.fg_muted))
+            let title_st = v.style(wf.app.theme.semi_style(font_size(scale), pal.fg))
+            let preview_st = v.style(wf.app.theme.text_style(font_size(scale) * PREVIEW_FONT_RATIO, pal.fg_muted))
+            let time_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg_muted))
+            let avatar_size = 40.0 * scale
+            if !results.contacts.is_empty() {
+                v.row("search-heading-contacts", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 28.0 * scale }
+                    align: .End
+                    pad: ui.Insets { left: ROW_PAD_X * scale, top: 0.0, right: ROW_PAD_X * scale, bottom: 4.0 * scale }
+                }) { mut v =>
+                    v.text("title", catalog.t("Contacts"), header_st)
+                }
+                for i in 0..results.contacts.len() {
+                    let contact = results.contacts[i].clone()
+                    let name = if !contact.display_name.is_empty() {
+                        contact.display_name.clone()
+                    } else if !contact.secondary_name.is_empty() {
+                        contact.secondary_name.clone()
+                    } else if !contact.phone_number.is_empty() {
+                        contact.phone_number.clone()
+                    } else {
+                        contact.contact_jid.clone()
+                    }
+                    let secondary = if !contact.secondary_name.is_empty() && contact.secondary_name != name {
+                        contact.secondary_name.clone()
+                    } else if !contact.phone_number.is_empty() && contact.phone_number != name {
+                        contact.phone_number.clone()
+                    } else {
+                        "".clone()
+                    }
+                    let image_id = match avatars.lookup_str(contact.contact_jid.clone()) {
+                        .Some(id) => id,
+                        .None => match avatars.lookup_str(contact.phone_number.clone()) {
+                            .Some(id) => id,
+                            .None => match avatars.lookup_str(contact.chat_id.clone()) {
+                                .Some(id) => id,
+                                .None => ui.ImageId.none()
+                            }
+                        }
+                    }
+                    let row_st = v.style(ui.Style {
+                        bg: .None
+                        hover_bg: .Some(pal.bg_hover)
+                        pressed_bg: .Some(pal.bg_hover)
+                        radius: ROW_RADIUS * scale
+                    })
+                    v.row("search-contact-${i}", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 60.0 * scale }
+                        gap: ROW_GAP * scale
+                        align: .Center
+                        pad: ui.Insets.xy(ROW_PAD_X * scale, 4.0 * scale)
+                        style: row_st
+                    }) { mut v =>
+                        if !contact.chat_id.is_empty() {
+                            let chat_id = contact.chat_id.clone()
+                            v.on_click(SidebarMsg.RowClicked { chat_id: chat_id })
+                        }
+                        wf.app.helpers.avatar_element_of(
+                            mut v,
+                            "av",
+                            name.clone(),
+                            image_id,
+                            avatar_size,
+                            false,
+                            pal,
+                        )
+                        v.col("body", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            min_w: 0.0
+                            gap: ROW_LINE_GAP * scale
+                        }) { mut v =>
+                            wf.app.emoji_color.text_box_with_emoji(
+                                mut v,
+                                "name",
+                                wf.app.uix.ellipsize_chars(name.clone(), 34u64),
+                                ui.Sizing.Hug,
+                                ui.Sizing.Hug,
+                                title_st,
+                                font_size(scale),
+                                state.emoji.clone(),
+                            )
+                            if !secondary.is_empty() {
+                                wf.app.emoji_color.text_box_with_emoji(
+                                    mut v,
+                                    "secondary",
+                                    wf.app.helpers.one_line(secondary.clone()),
+                                    ui.Sizing.Hug,
+                                    ui.Sizing.Hug,
+                                    preview_st,
+                                    font_size(scale) * PREVIEW_FONT_RATIO,
+                                    state.emoji.clone(),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if !results.groups.is_empty() {
+                v.row("search-heading-chats", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 28.0 * scale }
+                    align: .End
+                    pad: ui.Insets { left: ROW_PAD_X * scale, top: 0.0, right: ROW_PAD_X * scale, bottom: 4.0 * scale }
+                }) { mut v =>
+                    v.text("title", catalog.t("Chats"), header_st)
+                }
+                for i in 0..results.groups.len() {
+                    let chat = results.groups[i].clone()
+                    let title = wf.app.helpers.one_line(chat.title.clone())
+                    let preview = chat_subtitle(chat.clone(), catalog.clone())
+                    let time = chat_time_label(
+                        chat.last_message_timestamp_ms,
+                        state.now_ms,
+                        state.tz_offset_min,
+                        date_locale(catalog.clone()),
+                    )
+                    let is_group = match chat.kind {
+                        .Group => true,
+                        _ => false
+                    }
+                    let image_id = match avatars.lookup_str(chat.id.clone()) {
+                        .Some(id) => id,
+                        .None => match avatars.lookup_str(chat.phone_number.clone()) {
+                            .Some(id) => id,
+                            .None => ui.ImageId.none()
+                        }
+                    }
+                    let row_st = v.style(ui.Style {
+                        bg: .None
+                        hover_bg: .Some(pal.bg_hover)
+                        pressed_bg: .Some(pal.bg_hover)
+                        radius: ROW_RADIUS * scale
+                    })
+                    v.row("search-chat-${i}", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 60.0 * scale }
+                        gap: ROW_GAP * scale
+                        align: .Center
+                        pad: ui.Insets.xy(ROW_PAD_X * scale, 4.0 * scale)
+                        style: row_st
+                    }) { mut v =>
+                        let chat_id = chat.id.clone()
+                        v.on_click(SidebarMsg.RowClicked { chat_id: chat_id })
+                        wf.app.helpers.avatar_element_of(
+                            mut v,
+                            "av",
+                            title.clone(),
+                            image_id,
+                            avatar_size,
+                            is_group,
+                            pal,
+                        )
+                        v.col("body", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            min_w: 0.0
+                            gap: ROW_LINE_GAP * scale
+                        }) { mut v =>
+                            v.row("top", ui.Box {
+                                w: .Fill
+                                h: .Hug
+                                align: .Center
+                                gap: 6.0 * scale
+                            }) { mut v =>
+                                wf.app.emoji_color.text_box_with_emoji(
+                                    mut v,
+                                    "title",
+                                    wf.app.uix.ellipsize_chars(title.clone(), 30u64),
+                                    ui.Sizing.Fill,
+                                    ui.Sizing.Hug,
+                                    title_st,
+                                    font_size(scale),
+                                    state.emoji.clone(),
+                                )
+                                v.text_box("time", time.clone(), ui.Sizing.Hug, ui.Sizing.Hug, time_st)
+                            }
+                            wf.app.emoji_color.text_box_with_emoji(
+                                mut v,
+                                "preview",
+                                wf.app.uix.ellipsize_chars(preview.clone(), 52u64),
+                                ui.Sizing.Hug,
+                                ui.Sizing.Hug,
+                                preview_st,
+                                font_size(scale) * PREVIEW_FONT_RATIO,
+                                state.emoji.clone(),
+                            )
+                        }
+                    }
+                }
+            }
+            if !results.messages.is_empty() {
+                v.row("search-heading-messages", ui.Box {
+                    w: .Fill
+                    h: .Fixed { pt: 28.0 * scale }
+                    align: .End
+                    pad: ui.Insets { left: ROW_PAD_X * scale, top: 0.0, right: ROW_PAD_X * scale, bottom: 4.0 * scale }
+                }) { mut v =>
+                    v.text("title", catalog.t("Messages"), header_st)
+                }
+                for i in 0..results.messages.len() {
+                    let message = results.messages[i].clone()
+                    let snippet = wf.app.helpers.one_line(message.snippet.clone())
+                    let preview = if message.sender_name.is_empty() {
+                        snippet.clone()
+                    } else if message.sender_name == "You" {
+                        catalog.t_args("You: {preview}", [("preview", snippet.clone())])
+                    } else {
+                        "${message.sender_name}: ${snippet}"
+                    }
+                    let time = chat_time_label(
+                        message.timestamp_ms,
+                        state.now_ms,
+                        state.tz_offset_min,
+                        date_locale(catalog.clone()),
+                    )
+                    let is_group = match message.chat.clone() {
+                        .Some(chat) => match chat.kind {
+                            .Group => true,
+                            _ => false
+                        },
+                        .None => false
+                    }
+                    let image_id = match avatars.lookup_str(message.chat_id.clone()) {
+                        .Some(id) => id,
+                        .None => ui.ImageId.none()
+                    }
+                    let row_st = v.style(ui.Style {
+                        bg: .None
+                        hover_bg: .Some(pal.bg_hover)
+                        pressed_bg: .Some(pal.bg_hover)
+                        radius: ROW_RADIUS * scale
+                    })
+                    v.row("search-message-${i}", ui.Box {
+                        w: .Fill
+                        h: .Fixed { pt: 60.0 * scale }
+                        gap: ROW_GAP * scale
+                        align: .Center
+                        pad: ui.Insets.xy(ROW_PAD_X * scale, 4.0 * scale)
+                        style: row_st
+                    }) { mut v =>
+                        if !message.chat_id.is_empty() {
+                            let chat_id = message.chat_id.clone()
+                            v.on_click(SidebarMsg.RowClicked { chat_id: chat_id })
+                        }
+                        wf.app.helpers.avatar_element_of(
+                            mut v,
+                            "av",
+                            message.chat_title.clone(),
+                            image_id,
+                            avatar_size,
+                            is_group,
+                            pal,
+                        )
+                        v.col("body", ui.Box {
+                            w: .Fill
+                            h: .Hug
+                            min_w: 0.0
+                            gap: ROW_LINE_GAP * scale
+                        }) { mut v =>
+                            v.row("top", ui.Box {
+                                w: .Fill
+                                h: .Hug
+                                align: .Center
+                                gap: 6.0 * scale
+                            }) { mut v =>
+                                wf.app.emoji_color.text_box_with_emoji(
+                                    mut v,
+                                    "title",
+                                    wf.app.uix.ellipsize_chars(message.chat_title.clone(), 30u64),
+                                    ui.Sizing.Fill,
+                                    ui.Sizing.Hug,
+                                    title_st,
+                                    font_size(scale),
+                                    state.emoji.clone(),
+                                )
+                                v.text_box("time", time.clone(), ui.Sizing.Hug, ui.Sizing.Hug, time_st)
+                            }
+                            wf.app.emoji_color.text_box_with_emoji(
+                                mut v,
+                                "preview",
+                                wf.app.uix.ellipsize_chars(preview.clone(), 52u64),
+                                ui.Sizing.Hug,
+                                ui.Sizing.Hug,
+                                preview_st,
+                                font_size(scale) * PREVIEW_FONT_RATIO,
+                                state.emoji.clone(),
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -3097,7 +3506,7 @@ pub fn draw_archived(
                     }
                 })
                 v.on_input(|move ev| match ev.kind {
-                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                    .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
                     _ => .Pass,
                 })
                 v.row("archived-chat-bar-lane", ui.Box {
@@ -3128,7 +3537,7 @@ pub fn draw_archived(
                         .Move => if dragging { .Send(SidebarMsg.ChatListBarMove { y: ev.y }) } else { .Pass },
                         .Up { button: _ } => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
                         .Cancel => if dragging { .Send(SidebarMsg.ChatListBarUp) } else { .Pass },
-                        .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy * WHEEL_SCROLL_MULT }),
+                        .Wheel { dy, .. } => .Send(SidebarMsg.ChatListWheel { dy: dy }),
                         _ => .Pass,
                     })
                 })

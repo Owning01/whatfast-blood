@@ -1,0 +1,1827 @@
+namespace wf.app.parity_settings_tests
+
+// Deep behavior tests for settings/theme effects, exports, recent emojis,
+// app lock, deeplinks, updates, shell uncovered Msg/CallHostOp variants and
+// uix helpers. Every test asserts state transitions or real files, never just
+// a last_effect string.
+
+priv const TEST_NOW_MS: i64 = 1_770_000_000_000i64
+
+priv fn isolate(dir: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("WHATFAST_CONFIG_DIR", dir.clone())
+    std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+    std.sys.Env.Test.set("USERPROFILE", dir.clone())
+    std.sys.Env.Test.set("HOME", dir.clone())
+    std.sys.Env.Test.unset("WHATFAST_PROFILE")
+    std.sys.Env.Test.unset("WHATFAST_NO_UPDATE")
+    std.sys.Env.Test.unset("WHATFAST_UPDATE_URL")
+}
+
+priv fn utf8(text: str) -> Vec<u8> {
+    let buffer = std.bytes.Bytes.with_capacity(text.len)
+    buffer.push_str(text)
+    std.bytes.Bytes.into_vec(move buffer)
+}
+
+priv fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.exists(path.clone())?
+    } catch {
+        _ => false
+    }
+}
+
+priv fn ensure_dir(path: str) needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.make_dir_all(path.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    assert ok || path_exists(path.clone())
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.write_text(path.clone(), text.clone())?
+        true
+    } catch {
+        _ => false
+    }
+    assert ok
+}
+
+priv fn write_bytes(path: str, data: Vec<u8>) needs { std.sys.Fs } {
+    let ok = try {
+        std.sys.Fs.write(path.clone(), data)?
+        true
+    } catch {
+        _ => false
+    }
+    assert ok
+}
+
+priv fn read_text_of(path: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.read_text(path.clone())?
+    } catch {
+        _ => ""
+    }
+}
+
+priv fn same_strs(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn make_app() -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: ""
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: TEST_NOW_MS
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), "", 0i32)
+}
+
+priv fn test_text_message(
+    chat_id: str,
+    id: str,
+    sender: str,
+    ts: i64,
+    text: str,
+    from_me: bool,
+) -> wf.protocol.Message {
+    wf.protocol.Message {
+        id: id.clone()
+        chat_id: chat_id.clone()
+        sender_id: sender.clone()
+        sender_name: sender.clone()
+        from_me: from_me
+        timestamp_ms: ts
+        content: Option.Some(wf.protocol.Message_Content.Text(wf.protocol.TextContent {
+            text: text.clone()
+        }))
+    }
+}
+
+priv fn sha_a() -> str {
+    "a".repeat(64u64)
+}
+
+priv fn sha_b() -> str {
+    "b".repeat(64u64)
+}
+
+priv fn manifest_for(version: str) -> wf.platform.update.Manifest {
+    wf.platform.update.Manifest {
+        version: version.clone()
+        app: wf.platform.update.Asset {
+            name: "whatfast-new.exe".clone()
+            sha256: sha_a()
+        }
+        backend: wf.platform.update.Asset {
+            name: "whatfast-backend-new.exe".clone()
+            sha256: sha_b()
+        }
+    }
+}
+
+priv fn manifest_json(
+    version: str,
+    app_name: str,
+    app_sha: str,
+    backend_name: str,
+    backend_sha: str,
+) -> str {
+    "{\"version\":\"${version}\",\"app\":{\"asset\":\"${app_name}\",\"sha256\":\"${app_sha}\"},\"backend\":{\"asset\":\"${backend_name}\",\"sha256\":\"${backend_sha}\"}}"
+}
+
+priv fn write_ready_folder(root: str, version: str, with_assets: bool) -> str needs { std.sys.Fs } {
+    let folder = wf.platform.path_join(root.clone(), version.clone())
+    ensure_dir(folder.clone())
+    let ready = wf.platform.path_join(folder.clone(), wf.platform.update.READY)
+    write_text(ready, manifest_json(
+        version.clone(),
+        "whatfast-new.exe".clone(),
+        sha_a(),
+        "whatfast-backend-new.exe".clone(),
+        sha_b(),
+    ))
+    if with_assets {
+        write_text(
+            wf.platform.path_join(folder.clone(), "whatfast-new.exe".clone()),
+            "app-${version}",
+        )
+        write_text(
+            wf.platform.path_join(folder.clone(), "whatfast-backend-new.exe".clone()),
+            "backend-${version}",
+        )
+    }
+    folder
+}
+
+priv fn dispatch_overlay_call(mut app: wf.app.shell.App, msg: wf.app.calls.CallMsg) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    app.apply(wf.app.shell.Msg.Overlay {
+        msg: wf.app.overlay_host.OverlayMsg.Call { msg: msg.clone() }
+    })
+}
+
+priv fn take_ops(mut app: wf.app.shell.App) -> Vec<wf.app.shell.CallHostOp> {
+    let ops = app.call_host_ops.clone()
+    app.call_host_ops = []
+    ops
+}
+
+// ---------------------------------------------------------------------------
+// 1. Settings: custom themes, DND sync/notifications and exact ui_scale 1.2
+// ---------------------------------------------------------------------------
+
+test "settings: custom theme JSON palette, corrupt fallback and panel selection" {
+    let theme = wf.core.theme.default_theme()
+    theme.id = "custom-ocean".clone()
+    theme.name = "Ocean".clone()
+    theme.appearance = wf.core.theme.ThemeAppearance.Light
+    theme.tokens.accent = "#123456".clone()
+    let raw = wf.core.theme.export_theme(theme)
+    let value = std.json.Value.parse(raw)?
+
+    let settings = wf.model.Settings.default()
+    settings.theme_id = "custom-ocean".clone()
+    settings.custom_themes_json.push(value)
+
+    let parsed_themes = wf.app.theme.custom_themes_from_settings(settings.clone())
+    assert parsed_themes.len() == 1u64
+    assert parsed_themes[0u64].id == "custom-ocean"
+    assert parsed_themes[0u64].name == "Ocean"
+    assert parsed_themes[0u64].appearance is wf.core.theme.ThemeAppearance.Light
+
+    let palette = wf.app.theme.palette_for_settings(settings.clone())
+    assert palette.accent == ui.Color.srgb(0x12u8, 0x34u8, 0x56u8, 1.0)
+    assert !palette.is_dark
+
+    // Unknown id / empty catalog / corrupt entries fall back to the dark app palette.
+    let fallback_theme = wf.app.tokens.app_theme(wf.core.theme.ThemeAppearance.Dark)
+    let fallback = wf.app.theme.palette_from_theme(fallback_theme)
+    let empty = wf.model.Settings.default()
+    empty.theme_id = "custom-ocean".clone()
+    let empty_palette = wf.app.theme.palette_for_settings(empty.clone())
+    assert empty_palette.accent == fallback.accent
+    assert empty_palette.bg_app == fallback.bg_app
+    assert empty_palette.is_dark
+
+    let broken = wf.model.Settings.default()
+    broken.theme_id = "custom-ocean".clone()
+    broken.custom_themes_json.push(std.json.Value.from_i64(7i64))
+    broken.custom_themes_json.push(std.json.Value.parse("\"not-a-theme\"")?)
+    assert wf.app.theme.custom_themes_from_settings(broken.clone()).is_empty()
+    let broken_palette = wf.app.theme.palette_for_settings(broken.clone())
+    assert broken_palette.accent == fallback.accent
+    assert broken_palette.bg_app == fallback.bg_app
+    assert !wf.app.settings_panel.has_theme(broken.clone(), "custom-ocean")
+
+    let unknown = wf.model.Settings.default()
+    unknown.theme_id = "theme-that-does-not-exist".clone()
+    let unknown_palette = wf.app.theme.palette_for_settings(unknown.clone())
+    assert unknown_palette.accent == fallback.accent
+    assert unknown_palette.is_dark
+
+    // Panel lists built-ins plus the custom theme and maps its index/id.
+    let options = wf.app.settings_panel.theme_options_for(settings.clone())
+    let builtin_count = wf.core.theme.builtin_themes().len()
+    assert options.len() == builtin_count + 1u64
+    assert options[builtin_count].id == "custom-ocean"
+    assert options[builtin_count].name == "Ocean"
+    assert options[builtin_count].light
+    let custom_only = wf.app.settings_panel.custom_theme_options(settings.clone())
+    assert custom_only.len() == 1u64
+    assert custom_only[0u64].id == "custom-ocean"
+    let labels = wf.app.settings_panel.theme_option_labels_for(settings.clone())
+    assert labels[builtin_count] == "Ocean"
+    assert wf.app.settings_panel.has_theme(settings.clone(), "custom-ocean")
+    assert !wf.app.settings_panel.has_theme(settings.clone(), "missing-theme")
+
+    let custom_index = match wf.app.settings_panel.theme_index_for(settings.clone(), "custom-ocean") {
+        .Some(index) => index,
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert custom_index == builtin_count
+    let mapped = match wf.app.settings_panel.theme_id_at_for(settings.clone(), custom_index) {
+        .Some(id) => id,
+        .None => {
+            assert false
+            return
+        }
+    }
+    assert mapped == "custom-ocean"
+    assert wf.app.settings_panel.theme_id_at_for(settings.clone(), 999u64).is_none()
+
+    let state = wf.app.settings_panel.state_with(settings.clone())
+    let catalog = wf.i18n.Catalog.fallback()
+    let selected = wf.app.settings_panel.update_with_catalog(
+        mut state,
+        wf.app.settings_panel.SettingsMsg.SelectTheme { id: "custom-ocean".clone() },
+        catalog.clone(),
+    )
+    assert selected.changed && selected.save && selected.appearance_changed
+    assert state.settings.theme_id == "custom-ocean"
+
+    state.settings.theme_id = "vercel-dark".clone()
+    let selected_index = wf.app.settings_panel.update_with_catalog(
+        mut state,
+        wf.app.settings_panel.SettingsMsg.SelectThemeIndex { index: custom_index },
+        catalog.clone(),
+    )
+    assert selected_index.changed && selected_index.save && selected_index.appearance_changed
+    assert state.settings.theme_id == "custom-ocean"
+
+    let rejected = wf.app.settings_panel.update_with_catalog(
+        mut state,
+        wf.app.settings_panel.SettingsMsg.SelectTheme { id: "missing-theme".clone() },
+        catalog.clone(),
+    )
+    assert !rejected.changed && !rejected.save && !rejected.appearance_changed
+    assert state.settings.theme_id == "custom-ocean"
+
+    let rejected_index = wf.app.settings_panel.update_with_catalog(
+        mut state,
+        wf.app.settings_panel.SettingsMsg.SelectThemeIndex { index: 999u64 },
+        catalog,
+    )
+    assert !rejected_index.changed && !rejected_index.save
+    assert state.settings.theme_id == "custom-ocean"
+}
+
+test "settings shell: DND persists, syncs calls state and suppresses notifications" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-dnd")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.apply_loaded_settings(wf.model.Settings.default())
+        assert !app.screens.settings.settings.do_not_disturb
+        assert !app.overlays.calls.do_not_disturb
+
+        let chat_id = "notify-chat@s.whatsapp.net"
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: chat_id.clone()
+            title: "Notify Chat".clone()
+            phone_number: "+54 9 11 5555-0100".clone()
+        })
+        app.sync_complete = true
+        app.window_active = false
+        app.now_ms = TEST_NOW_MS
+
+        let incoming = test_text_message(
+            chat_id.clone(),
+            "notify-1".clone(),
+            "Ana".clone(),
+            app.now_ms,
+            "hola".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 1u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(incoming.clone()) },
+            ))
+        })
+        assert app.store.message_by_id(chat_id.clone(), "notify-1".clone()).is_some()
+        assert app.pending_notices.len() == 1u64
+        assert app.pending_sounds.len() == 1u64
+        assert app.native_notifications == 0u64
+        assert app.native_sounds == 0u64
+        assert app.last_effect == "notification"
+
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.pending_notices.is_empty()
+        assert app.pending_sounds.is_empty()
+        assert app.native_notifications == 1u64
+        assert app.native_sounds == 1u64
+        assert app.last_native_action == "notify+flash"
+        assert !app.last_notification_title.is_empty()
+        assert !app.last_notification_body.is_empty()
+        let notifications_before = app.native_notifications
+        let sounds_before = app.native_sounds
+
+        app.apply(wf.app.shell.Msg.Settings {
+            msg: wf.app.settings_panel.SettingsMsg.SetDoNotDisturb { enabled: true }
+        })
+        assert app.screens.settings.settings.do_not_disturb
+        assert app.overlays.calls.do_not_disturb
+        assert app.last_effect == "dnd-on"
+        let saved = wf.model.load_settings()
+        assert saved.do_not_disturb
+
+        let quiet = test_text_message(
+            chat_id.clone(),
+            "notify-2".clone(),
+            "Ana".clone(),
+            app.now_ms,
+            "silencio".clone(),
+            false,
+        )
+        app.apply_real_event(wf.protocol.BackendEvent {
+            sequence: 2u64
+            event: Option.Some(wf.protocol.BackendEvent_Event.MessageUpserted(
+                wf.protocol.MessageUpserted { message: Option.Some(quiet.clone()) },
+            ))
+        })
+        assert app.store.message_by_id(chat_id.clone(), "notify-2".clone()).is_some()
+        assert app.pending_notices.is_empty()
+        assert app.pending_sounds.is_empty()
+        assert app.native_notifications == notifications_before
+        assert app.native_sounds == sounds_before
+        assert app.last_effect == "dnd-on"
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.native_notifications == notifications_before
+        assert app.native_sounds == sounds_before
+
+        // Call offers honor the same DND flag while calls are muted.
+        app.call_host_ops = []
+        app.toast_info = ""
+        app.overlays.calls.call = Option<wf.app.calls.CallState>.None
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallOffer {
+            offer: wf.protocol.CallOffer {
+                call_id: "call-dnd".clone()
+                chat_id: chat_id.clone()
+                video: false
+            }
+        })
+        assert app.overlays.calls.call.is_some()
+        assert app.pending_notices.is_empty()
+        assert app.native_notifications == notifications_before
+        assert app.toast_info.is_empty()
+        let ops_dnd = take_ops(mut app)
+        assert ops_dnd.len() == 1u64
+        match ops_dnd[0u64].clone() {
+            .Redraw => (),
+            _ => assert false
+        }
+
+        app.apply(wf.app.shell.Msg.Settings {
+            msg: wf.app.settings_panel.SettingsMsg.SetDoNotDisturb { enabled: false }
+        })
+        assert !app.screens.settings.settings.do_not_disturb
+        assert !app.overlays.calls.do_not_disturb
+        assert app.last_effect == "dnd-off"
+        assert !wf.model.load_settings().do_not_disturb
+
+        app.overlays.calls.call = Option<wf.app.calls.CallState>.None
+        app.call_host_ops = []
+        app.toast_info = ""
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallOffer {
+            offer: wf.protocol.CallOffer {
+                call_id: "call-loud".clone()
+                chat_id: chat_id.clone()
+                video: false
+            }
+        })
+        assert app.overlays.calls.call.is_some()
+        assert app.pending_notices.is_empty()
+        assert app.native_notifications == notifications_before + 1u64
+        assert app.toast_info == app.catalog.t(wf.app.calls.TEXT_INCOMING_CALL_NOTIFICATION)
+        let ops_loud = take_ops(mut app)
+        assert ops_loud.len() == 1u64
+        match ops_loud[0u64].clone() {
+            .Redraw => (),
+            _ => assert false
+        }
+        app.close()
+    }
+}
+
+test "settings shell: ui scale 1.2 normalizes, persists and reloads exactly" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-scale")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        assert wf.app.settings_panel.normalize_ui_scale(1.2f32) == 1.2f32
+        assert wf.app.settings_panel.normalize_ui_scale(1.24f32) == 1.2f32
+        assert wf.app.settings_panel.normalize_ui_scale(1.26f32) == 1.3f32
+
+        let app = make_app()
+        app.apply_loaded_settings(wf.model.Settings.default())
+        app.apply(wf.app.shell.Msg.Settings {
+            msg: wf.app.settings_panel.SettingsMsg.SetUiScale { scale: 1.2f32 }
+        })
+        assert app.screens.settings.settings.ui_scale == 1.2f32
+        assert app.last_effect == "heights-invalidated"
+        let loaded = wf.model.load_settings()
+        assert loaded.ui_scale == 1.2f32
+        assert app.conversation.ui_scale == wf.app.theme.normalize_scale(1.2f32)
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Export: no chat selected fails, TXT/JSON/HTML files exist and HTML escapes
+// ---------------------------------------------------------------------------
+
+test "export: no conversation fails and TXT/JSON/HTML write real escaped files" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Test, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-export")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let state = wf.app.state.new()
+        let failed = wf.app.settings_actions.export_active_chat_as(mut state, "txt")
+        assert failed.len() == 1u64
+        match failed[0u64].clone() {
+            .ExportFailed { error } => assert error == "Select a conversation first",
+            _ => assert false
+        }
+        assert state.nav.toast_error == Option<str>.Some("Select a conversation first")
+
+        let title = "Ana & <Bob>"
+        let msg1 = test_text_message(
+            "chat-export".clone(),
+            "m1".clone(),
+            "Ana & <Bob>".clone(),
+            1_700_000_000_000i64,
+            "Hello <script> & \"quoted\"".clone(),
+            false,
+        )
+        let msg2 = test_text_message(
+            "chat-export".clone(),
+            "m2".clone(),
+            "Me".clone(),
+            1_700_000_060_000i64,
+            "My reply".clone(),
+            true,
+        )
+        let messages: Vec<wf.protocol.Message> = [msg1.clone(), msg2.clone()]
+
+        let txt_path = match wf.app.export.export_chat_file(title.clone(), messages.clone(), "txt".clone()) {
+            .Ok(path) => path,
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert std.text.contains(txt_path.clone(), ".txt")
+        assert path_exists(txt_path.clone())
+        let txt = read_text_of(txt_path.clone())
+        assert txt.len > 0u64
+        assert std.text.contains(txt.clone(), "# Whatfast Export: Ana & <Bob>")
+        assert std.text.contains(txt.clone(), "Ana & <Bob>: Hello <script> & \"quoted\"")
+        assert std.text.contains(txt.clone(), "Me: My reply")
+
+        let json_path = match wf.app.export.export_chat_file(title.clone(), messages.clone(), "json".clone()) {
+            .Ok(path) => path,
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert std.text.contains(json_path.clone(), ".json")
+        assert path_exists(json_path.clone())
+        let json_text = read_text_of(json_path)
+        assert json_text.len > 0u64
+        let json = std.json.Value.parse(json_text)?
+        assert json.is_array()
+        assert json.len() == 2u64
+        let .Some(item0) = json.at_view(0u64) else {
+            assert false
+            return
+        }
+        let .Some(id_value) = item0.get_view("id") else {
+            assert false
+            return
+        }
+        let .Some(id_text) = id_value.as_str() else {
+            assert false
+            return
+        }
+        assert id_text == "m1"
+        let .Some(sender_value) = item0.get_view("sender_name") else {
+            assert false
+            return
+        }
+        let .Some(sender_text) = sender_value.as_str() else {
+            assert false
+            return
+        }
+        assert sender_text == "Ana & <Bob>"
+        let .Some(body_value) = item0.get_view("body") else {
+            assert false
+            return
+        }
+        let .Some(body_text) = body_value.as_str() else {
+            assert false
+            return
+        }
+        assert body_text == "Hello <script> & \"quoted\""
+        let .Some(item1) = json.at_view(1u64) else {
+            assert false
+            return
+        }
+        let .Some(own_value) = item1.get_view("from_me") else {
+            assert false
+            return
+        }
+        let .Some(own) = own_value.as_bool() else {
+            assert false
+            return
+        }
+        assert own
+
+        let html_path = match wf.app.export.export_chat_file(title, messages, "html".clone()) {
+            .Ok(path) => path,
+            .Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert std.text.contains(html_path.clone(), ".html")
+        assert path_exists(html_path.clone())
+        let html = read_text_of(html_path)
+        assert html.len > 0u64
+        assert std.text.contains(html.clone(), "<h1>Ana &amp; &lt;Bob&gt;</h1>")
+        assert std.text.contains(html.clone(), "Ana &amp; &lt;Bob&gt;")
+        assert std.text.contains(html.clone(), "Hello &lt;script&gt; &amp; &quot;quoted&quot;")
+        assert !std.text.contains(html.clone(), "<script>")
+        assert std.text.contains(html.clone(), "msg me")
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Recent emojis: file round-trip, MRU dedupe, cap 16, corrupt/missing, hold
+// ---------------------------------------------------------------------------
+
+test "emoji recent: round-trip, MRU dedupe, cap 16, corrupt/missing and hold/release" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-emoji")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+        let file = wf.model.join_path(dir.clone(), "recent-emojis.json")
+
+        // Missing file -> empty and no file created.
+        assert !path_exists(file.clone())
+        assert wf.app.emoji_recent.load_recent(dir.clone()).is_empty()
+        let missing_state = wf.app.emoji_recent.RecentEmojis.new()
+        assert missing_state.recent_emojis().is_empty()
+
+        // Explicit save/load round-trip (creates the parent directory too).
+        let nested = wf.model.join_path(dir.clone(), "nested/deep")
+        assert wf.app.emoji_recent.save_recent(nested.clone(), ["fire", "star"])
+        let nested_file = wf.model.join_path(nested.clone(), "recent-emojis.json")
+        assert path_exists(nested_file.clone())
+        assert same_strs(wf.app.emoji_recent.load_recent(nested.clone()), ["fire", "star"])
+        assert same_strs(wf.app.emoji_recent.load_recent(dir.clone()), [])
+
+        let state = wf.app.emoji_recent.RecentEmojis.new()
+        state.remember_emoji("a".clone())
+        state.remember_emoji("b".clone())
+        assert same_strs(state.recent_emojis(), ["b", "a"])
+        assert path_exists(file.clone())
+        assert same_strs(wf.app.emoji_recent.load_recent(dir.clone()), ["b", "a"])
+
+        // Repeating an emoji moves it to the head without duplicates.
+        state.remember_emoji("a".clone())
+        assert same_strs(state.recent_emojis(), ["a", "b"])
+        state.remember_emoji("   ".clone())
+        state.remember_emoji("".clone())
+        assert same_strs(state.recent_emojis(), ["a", "b"])
+
+        // A fresh state reads the persisted file on first query.
+        let reloaded = wf.app.emoji_recent.RecentEmojis.new()
+        assert same_strs(reloaded.recent_emojis(), ["a", "b"])
+
+        // Hold freezes the visible order while remember still persists MRU order.
+        state.hold()
+        state.remember_emoji("c".clone())
+        assert same_strs(state.recent_emojis(), ["a", "b"])
+        assert same_strs(wf.app.emoji_recent.load_recent(dir.clone()), ["c", "a", "b"])
+        state.hold()
+        assert same_strs(state.recent_emojis(), ["a", "b"])
+        state.release()
+        assert same_strs(state.recent_emojis(), ["c", "a", "b"])
+
+        // Cap at 16 entries, newest first, no duplicates.
+        let _ = try {
+            std.sys.Fs.remove(file.clone())?
+            true
+        } catch {
+            _ => false
+        }
+        let capped = wf.app.emoji_recent.RecentEmojis.new()
+        let i: u64 = 0u64
+        while i < 20u64 {
+            capped.remember_emoji("e${i}")
+            i += 1u64
+        }
+        let list = capped.recent_emojis()
+        assert list.len() == wf.app.emoji_recent.MAX_RECENT
+        assert wf.app.emoji_recent.MAX_RECENT == 16u64
+        assert list[0u64] == "e19"
+        assert list[15u64] == "e4"
+        let seen: Vec<str> = []
+        for j in 0..list.len() {
+            let item = list[j].clone()
+            for k in 0..seen.len() {
+                assert seen[k] != item
+            }
+            seen.push(item)
+        }
+        assert same_strs(wf.app.emoji_recent.load_recent(dir.clone()), list)
+
+        // load_recent also caps an oversized handwritten file and tolerates corruption.
+        let big: Vec<str> = []
+        for j in 0..25u64 {
+            big.push("x${j}")
+        }
+        assert wf.app.emoji_recent.save_recent(dir.clone(), big)
+        let capped_disk = wf.app.emoji_recent.load_recent(dir.clone())
+        assert capped_disk.len() == 16u64
+        assert capped_disk[0u64] == "x0"
+        assert capped_disk[15u64] == "x15"
+
+        write_text(file.clone(), "[bad".clone())
+        let broken = wf.app.emoji_recent.RecentEmojis.new()
+        assert broken.recent_emojis().is_empty()
+        write_text(file.clone(), "{\"unexpected\":true}".clone())
+        assert wf.app.emoji_recent.load_recent(dir.clone()).is_empty()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 4. App Lock: PIN hash/verify, fail-closed empty salt, auto-lock/unlock timing
+// ---------------------------------------------------------------------------
+
+test "app lock: PIN hash/verify round-trip, wrong PIN and empty salt fail closed" {
+    assert wf.platform.app_lock.is_valid_pin("1234")
+    assert wf.platform.app_lock.is_valid_pin("12345678")
+    assert !wf.platform.app_lock.is_valid_pin("123")
+    assert !wf.platform.app_lock.is_valid_pin("123456789")
+    assert !wf.platform.app_lock.is_valid_pin("12a4")
+
+    let salt = "0123456789abcdef0123456789abcdef"
+    let hash = wf.platform.app_lock.hash_pin("246810".clone(), salt.clone())
+    assert hash.len == 64u64
+    assert wf.platform.app_lock.verify("246810".clone(), salt.clone(), hash.clone())
+    assert !wf.platform.app_lock.verify("246811".clone(), salt.clone(), hash.clone())
+    assert !wf.platform.app_lock.verify("1234".clone(), salt.clone(), hash.clone())
+    assert !wf.platform.app_lock.verify("not-pin".clone(), salt.clone(), hash.clone())
+
+    // Empty salt/hash or a degenerate hash length always rejects, even when
+    // the attacker can compute hash_pin_with(pin, "", 2).
+    let empty_salt_hash = wf.platform.app_lock.hash_pin_with("246810".clone(), "".clone(), 2u32)
+    assert !empty_salt_hash.is_empty()
+    assert !wf.platform.app_lock.verify_with("246810".clone(), "".clone(), empty_salt_hash, 2u32)
+    assert !wf.platform.app_lock.verify("246810".clone(), "".clone(), hash.clone())
+    assert !wf.platform.app_lock.verify("246810".clone(), salt.clone(), "")
+    assert !wf.platform.app_lock.verify("246810".clone(), salt.clone(), "abc")
+    assert wf.platform.app_lock.hash_pin_with("246810".clone(), salt.clone(), 0u32) == ""
+    assert !wf.platform.app_lock.verify_with("246810".clone(), salt.clone(), hash.clone(), 0u32)
+
+    let small = wf.platform.app_lock.hash_pin_with("246810".clone(), salt.clone(), 2u32)
+    assert small.len == 64u64
+    assert wf.platform.app_lock.verify_with("246810".clone(), salt.clone(), small, 2u32)
+    assert !wf.platform.app_lock.verify_with("246811".clone(), salt.clone(), small, 2u32)
+
+    assert !wf.platform.app_lock.should_auto_lock(0u64, 299_999u64, 5u32)
+    assert wf.platform.app_lock.should_auto_lock(0u64, 300_000u64, 5u32)
+    assert !wf.platform.app_lock.should_auto_lock(0u64, 9_999_999u64, 0u32)
+    assert !wf.platform.app_lock.should_auto_lock(500u64, 100u64, 1u32)
+}
+
+test "shell app lock: wrong PIN, unlock stamps activity and auto-lock waits full idle" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-lock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let salt = "0123456789abcdef0123456789abcdef"
+        let hash = wf.platform.app_lock.hash_pin("246810".clone(), salt.clone())
+        let settings = wf.model.Settings.default()
+        settings.app_lock_salt = salt
+        settings.app_lock_hash = hash
+        settings.auto_lock_minutes = 1u32
+
+        let app = make_app()
+        app.apply_loaded_settings(settings)
+        assert app.overlays.overlays.locked
+        assert app.overlays.overlays.lock_salt == "0123456789abcdef0123456789abcdef"
+        assert app.overlays.overlays.lock_hash.len == 64u64
+        app.now_ms = TEST_NOW_MS
+        app.last_activity_ms = TEST_NOW_MS
+
+        // Wrong PIN clears the buffer, keeps the lock and surfaces the error.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "9".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "9".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "9".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "9".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "enter".clone() }
+            }
+        })
+        assert app.overlays.overlays.locked
+        assert app.overlays.overlays.pin_buffer.is_empty()
+        assert app.overlays.overlays.lock_error == Option<str>.Some("Wrong PIN. Try again.".clone())
+        assert app.last_effect == "lock-key"
+        assert app.last_activity_ms == TEST_NOW_MS
+
+        // Correct PIN unlocks and the key messages remain user activity.
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "2".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "4".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "6".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "8".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "1".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "0".clone() }
+            }
+        })
+        app.apply(wf.app.shell.Msg.Overlay {
+            msg: wf.app.overlay_host.OverlayMsg.Overlays {
+                msg: wf.app.overlays.OverlaysMsg.LockKey { key: "enter".clone() }
+            }
+        })
+        assert !app.overlays.overlays.locked
+        assert app.overlays.overlays.lock_error.is_none()
+        assert app.overlays.overlays.pin_buffer.is_empty()
+        assert app.last_effect == "lock-key"
+        assert app.last_activity_ms == TEST_NOW_MS
+
+        // A pump right after unlock must not immediately re-lock (activity stamped).
+        app.apply(wf.app.shell.Msg.Pump)
+        assert !app.overlays.overlays.locked
+
+        // Just under one idle minute still stays unlocked; reaching it locks.
+        app.now_ms = TEST_NOW_MS + 59_999i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert !app.overlays.overlays.locked
+        app.now_ms = TEST_NOW_MS + 60_000i64
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.overlays.overlays.locked
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Overlays)
+
+        // Empty credentials (no salt/hash) never lock on idle.
+        let unlocked = make_app()
+        unlocked.apply_loaded_settings(wf.model.Settings.default())
+        unlocked.now_ms = TEST_NOW_MS + 90_000_000i64
+        unlocked.last_activity_ms = TEST_NOW_MS
+        unlocked.apply(wf.app.shell.Msg.Pump)
+        assert !unlocked.overlays.overlays.locked
+        unlocked.close()
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Deeplinks: atomic queue/take, args parsing, shell draft + Resolve toast
+// ---------------------------------------------------------------------------
+
+test "deeplink: queue_in/take_pending_in atomic single consumption and residual part" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-deeplink")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let pending = wf.platform.deeplink.pending_path(dir.clone())
+        let part = "${pending}.part"
+
+        assert wf.platform.deeplink.take_pending_in(dir.clone()).is_none()
+        wf.platform.deeplink.queue_in(dir.clone(), "   ".clone())
+        assert !path_exists(pending.clone())
+
+        wf.platform.deeplink.queue_in(dir.clone(), "  https://wa.me/5491122334455?text=hola  ".clone())
+        assert path_exists(pending.clone())
+        assert !path_exists(part.clone())
+        assert read_text_of(pending.clone()) == "https://wa.me/5491122334455?text=hola"
+        match wf.platform.deeplink.take_pending_in(dir.clone()) {
+            .Some(value) => assert value == "https://wa.me/5491122334455?text=hola",
+            .None => assert false
+        }
+        assert !path_exists(pending.clone())
+        // Single consumption: a second call yields None.
+        assert wf.platform.deeplink.take_pending_in(dir.clone()).is_none()
+
+        // Writing again replaces the pending link atomically.
+        wf.platform.deeplink.queue_in(dir.clone(), "https://wa.me/5491100000001".clone())
+        wf.platform.deeplink.queue_in(dir.clone(), "https://wa.me/message/ABCDEF123456".clone())
+        assert !path_exists(part.clone())
+        assert read_text_of(pending.clone()) == "https://wa.me/message/ABCDEF123456"
+        match wf.platform.deeplink.take_pending_in(dir.clone()) {
+            .Some(value) => assert value == "https://wa.me/message/ABCDEF123456",
+            .None => assert false
+        }
+
+        // A residual .part file is ignored and not consumed/deleted.
+        write_text(part.clone(), "https://wa.me/5491122334455".clone())
+        assert !path_exists(pending.clone())
+        assert wf.platform.deeplink.take_pending_in(dir.clone()).is_none()
+        assert path_exists(part.clone())
+        assert read_text_of(part.clone()) == "https://wa.me/5491122334455"
+        let _ = try {
+            std.sys.Fs.remove(part.clone())?
+            true
+        } catch {
+            _ => false
+        }
+
+        // Empty/whitespace pending content is consumed and returns None.
+        write_text(pending.clone(), "   \n ".clone())
+        assert wf.platform.deeplink.take_pending_in(dir.clone()).is_none()
+        assert !path_exists(pending.clone())
+
+        // Corrupt UTF-8 is handled as None.
+        write_bytes(pending.clone(), [0xffu8, 0xfeu8, 0xfdu8])
+        assert wf.platform.deeplink.take_pending_in(dir.clone()).is_none()
+    }
+}
+
+test "deeplink: url_from_args --url valid/missing/invalid and positional URLs" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.clear_args()
+        assert wf.platform.deeplink.url_from_args().is_none()
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--url".clone())
+        std.sys.Env.Test.push_arg("https://wa.me/5491122334455?text=hola".clone())
+        match wf.platform.deeplink.url_from_args() {
+            .Some(value) => assert value == "https://wa.me/5491122334455?text=hola",
+            .None => assert false
+        }
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--url".clone())
+        assert wf.platform.deeplink.url_from_args().is_none()
+
+        // A present --url with an invalid value wins over a valid positional.
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--url".clone())
+        std.sys.Env.Test.push_arg("not-a-whatsapp-link".clone())
+        std.sys.Env.Test.push_arg("https://wa.me/5491122334455".clone())
+        assert wf.platform.deeplink.url_from_args().is_none()
+
+        // Valid positional link is picked after skipping non-links.
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("whatfast.exe".clone())
+        std.sys.Env.Test.push_arg("--profile".clone())
+        std.sys.Env.Test.push_arg("work".clone())
+        std.sys.Env.Test.push_arg("https://wa.me/5491100000002?text=pos".clone())
+        match wf.platform.deeplink.url_from_args() {
+            .Some(value) => assert value == "https://wa.me/5491100000002?text=pos",
+            .None => assert false
+        }
+
+        // --url is preferred even when a positional link appears before it.
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("https://wa.me/5491100000002".clone())
+        std.sys.Env.Test.push_arg("--url".clone())
+        std.sys.Env.Test.push_arg("whatsapp://send?phone=5491122334455&text=hi".clone())
+        match wf.platform.deeplink.url_from_args() {
+            .Some(value) => assert value == "whatsapp://send?phone=5491122334455&text=hi",
+            .None => assert false
+        }
+
+        // Scheme links: Resolve/groups/channels are recognized and classified.
+        match wf.platform.deeplink.parse("https://wa.me/message/ABCDEFGHIJ".clone()) {
+            .Some(link) => {
+                assert link.kind is wf.platform.deeplink.LinkKind.Resolve
+                assert link.code == "ABCDEFGHIJ"
+            },
+            .None => assert false
+        }
+        match wf.platform.deeplink.parse("https://chat.whatsapp.com/ABCDEFGHIJ".clone()) {
+            .Some(link) => {
+                assert link.kind is wf.platform.deeplink.LinkKind.GroupInvite
+                assert link.code == "ABCDEFGHIJ"
+            },
+            .None => assert false
+        }
+        match wf.platform.deeplink.parse("https://www.whatsapp.com/channel/ABC123".clone()) {
+            .Some(link) => {
+                assert link.kind is wf.platform.deeplink.LinkKind.Channel
+                assert link.code == "ABC123"
+            },
+            .None => assert false
+        }
+    }
+}
+
+test "shell deeplink: preserves existing draft, fills empty draft, single use and Resolve toast" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-shell-link")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        let chat_id = "5491122334455@s.whatsapp.net"
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: chat_id.clone()
+            title: "Link Chat".clone()
+            phone_number: "5491122334455".clone()
+            transport_jid: chat_id.clone()
+        })
+        app.store.upsert_message(test_text_message(
+            chat_id.clone(),
+            "seed-1".clone(),
+            "Ana".clone(),
+            app.now_ms,
+            "seed".clone(),
+            false,
+        ))
+        app.store.select_chat(chat_id.clone())
+        app.loaded_chat = chat_id.clone()
+        app.draft = "borrador existente".clone()
+        app.conversation.text = "borrador existente".clone()
+        app.conversation.cursor = app.draft.len
+
+        let pending_file = wf.platform.deeplink.pending_path(dir.clone())
+        let url = "https://wa.me/5491122334455?text=hola%20desde%20link"
+        wf.platform.deeplink.queue_in(dir.clone(), url.clone())
+        assert path_exists(pending_file.clone())
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.draft == "borrador existente"
+        assert app.conversation.text == "borrador existente"
+        assert app.last_effect == "deeplink:${url}"
+        assert !path_exists(pending_file.clone())
+
+        // Second pump does not re-apply the same link (single consumption).
+        app.last_effect = "sentinel".clone()
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.last_effect == "sentinel"
+        assert app.draft == "borrador existente"
+
+        // With an empty draft a startup link fills the composer.
+        app.draft = ""
+        app.conversation.text = ""
+        app.conversation.cursor = 0u64
+        app.draft_saved_text = ""
+        let startup = "https://wa.me/5491122334455?text=nuevo%20texto"
+        app.startup_link = startup.clone()
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.startup_link.is_empty()
+        assert app.last_effect == "deeplink:${startup}"
+        assert app.draft == "nuevo texto"
+        assert app.conversation.text == "nuevo texto"
+        assert app.conversation.cursor == "nuevo texto".len
+
+        // Resolve links surface the unsupported-link error toast and keep draft.
+        app.toast_error = ""
+        let resolve = "https://wa.me/message/RESOLVE12345"
+        wf.platform.deeplink.queue_in(dir.clone(), resolve.clone())
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.last_effect == "deeplink:${resolve}"
+        assert app.toast_error == "This WhatsApp link cannot be opened yet"
+        assert app.draft == "nuevo texto"
+        assert !path_exists(pending_file)
+
+        app.last_effect = "idle".clone()
+        app.apply(wf.app.shell.Msg.Pump)
+        assert app.last_effect == "idle"
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Updates: manifest validation, ready_in, install, rollback, cleanup/prune
+// ---------------------------------------------------------------------------
+
+test "platform.update: manifest validation and ready_in scans newest valid staging" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-update-ready")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let valid_json = manifest_json(
+            " v0.4.0 ".clone(),
+            "whatfast-new.exe".clone(),
+            "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".clone(),
+            "whatfast-backend-new.exe".clone(),
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".clone(),
+        )
+        let manifest = match wf.platform.update.parse_manifest(valid_json) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert manifest.version == "0.4.0"
+        assert manifest.app.sha256 == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        assert manifest.app.name == "whatfast-new.exe"
+        assert manifest.backend.sha256 == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+        let short_hash = manifest_json(
+            "0.4.0".clone(),
+            "whatfast-new.exe".clone(),
+            "a".repeat(63u64),
+            "whatfast-backend-new.exe".clone(),
+            sha_b(),
+        )
+        match wf.platform.update.parse_manifest(short_hash) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "app: missing or invalid sha256"
+        }
+        let non_hex = manifest_json(
+            "0.4.0".clone(),
+            "whatfast-new.exe".clone(),
+            "g".repeat(64u64),
+            "whatfast-backend-new.exe".clone(),
+            sha_b(),
+        )
+        match wf.platform.update.parse_manifest(non_hex) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "app: missing or invalid sha256"
+        }
+        let bad_name = manifest_json(
+            "0.4.0".clone(),
+            "../whatfast.exe".clone(),
+            sha_a(),
+            "whatfast-backend-new.exe".clone(),
+            sha_b(),
+        )
+        match wf.platform.update.parse_manifest(bad_name) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "app: missing or unsafe name"
+        }
+        let bad_version = manifest_json(
+            "0.4.0-beta".clone(),
+            "whatfast-new.exe".clone(),
+            sha_a(),
+            "whatfast-backend-new.exe".clone(),
+            sha_b(),
+        )
+        match wf.platform.update.parse_manifest(bad_version) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "the manifest has no version"
+        }
+        match wf.platform.update.parse_manifest("not json".clone()) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "the manifest is not JSON"
+        }
+
+        let missing_root = wf.platform.path_join(dir.clone(), "missing-root".clone())
+        assert wf.platform.update.ready_in(missing_root).is_none()
+
+        let root = wf.platform.path_join(dir.clone(), "update-scan".clone())
+        ensure_dir(root.clone())
+        assert wf.platform.update.ready_in(root.clone()).is_none()
+
+        let no_assets = write_ready_folder(root.clone(), "0.3.0".clone(), false)
+        assert wf.platform.update.ready_in(root.clone()).is_none()
+        let corrupt = write_ready_folder(root.clone(), "0.3.1".clone(), true)
+        write_text(
+            wf.platform.path_join(corrupt.clone(), wf.platform.update.READY),
+            "{bad".clone(),
+        )
+        assert wf.platform.update.ready_in(root.clone()).is_none()
+        let same_version = write_ready_folder(root.clone(), wf.platform.update.VERSION.clone(), true)
+        assert wf.platform.update.ready_in(root.clone()).is_none()
+        let older = write_ready_folder(root.clone(), "0.2.31".clone(), true)
+        assert wf.platform.update.ready_in(root.clone()).is_none()
+
+        let valid_030 = write_ready_folder(root.clone(), "0.3.0".clone(), true)
+        let found = match wf.platform.update.ready_in(root.clone()) {
+            .Some(pair) => pair,
+            .None => {
+                assert false
+                return
+            }
+        }
+        assert found.0.version == "0.3.0"
+        assert found.1 == valid_030
+
+        let valid_0100 = write_ready_folder(root.clone(), "0.10.0".clone(), true)
+        let newer = match wf.platform.update.ready_in(root.clone()) {
+            .Some(pair) => pair,
+            .None => {
+                assert false
+                return
+            }
+        }
+        assert newer.0.version == "0.10.0"
+        assert newer.1 == valid_0100
+
+        // If the newest version lost an asset it is skipped in favor of 0.3.0.
+        let missing_asset = wf.platform.path_join(valid_0100.clone(), "whatfast-new.exe".clone())
+        std.sys.Fs.remove(missing_asset)?
+        let fallback = match wf.platform.update.ready_in(root.clone()) {
+            .Some(pair) => pair,
+            .None => {
+                assert false
+                return
+            }
+        }
+        assert fallback.0.version == "0.3.0"
+        assert fallback.1 == valid_030
+        assert !same_version.is_empty() && !older.is_empty() && !no_assets.is_empty()
+    }
+}
+
+test "platform.update: install replaces targets, missing assets fail cleanly and rollback restores" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-update-install")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+        let manifest = manifest_for("0.9.0".clone())
+
+        // Happy path replaces both binaries and keeps timestamped backups.
+        let app_dir = wf.platform.path_join(dir.clone(), "happy".clone())
+        ensure_dir(app_dir.clone())
+        let exe = wf.platform.path_join(app_dir.clone(), "whatfast.exe".clone())
+        let backend = wf.platform.path_join(app_dir.clone(), "whatfast-backend.exe".clone())
+        write_text(exe.clone(), "old-app".clone())
+        write_text(backend.clone(), "old-backend".clone())
+        let staging = wf.platform.path_join(dir.clone(), "happy-staging".clone())
+        ensure_dir(staging.clone())
+        write_text(wf.platform.path_join(staging.clone(), "whatfast-new.exe".clone()), "new-app".clone())
+        write_text(wf.platform.path_join(staging.clone(), "whatfast-backend-new.exe".clone()), "new-backend".clone())
+        let now_ns = std.time.wall_ns()
+        let stamp = if now_ns < 0i64 { 0u64 } else { (now_ns / 1_000_000_000i64).to_u64() }
+        match wf.platform.update.install(manifest.clone(), staging.clone(), exe.clone()) {
+            Result.Ok(path) => assert path == exe,
+            Result.Err(_) => assert false
+        }
+        assert read_text_of(exe.clone()) == "new-app"
+        assert read_text_of(backend.clone()) == "new-backend"
+        let app_old = wf.platform.path_join(app_dir.clone(), "whatfast.exe.old-${stamp}")
+        let backend_old = wf.platform.path_join(app_dir.clone(), "whatfast-backend.exe.old-${stamp}")
+        assert read_text_of(app_old) == "old-app"
+        assert read_text_of(backend_old) == "old-backend"
+        assert !path_exists(wf.platform.path_join(app_dir.clone(), ".whatfast.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(app_dir.clone(), ".whatfast-backend.exe.new".clone()))
+
+        // Missing backend asset fails cleanly without touching existing targets.
+        let missing_dir = wf.platform.path_join(dir.clone(), "missing".clone())
+        ensure_dir(missing_dir.clone())
+        let missing_exe = wf.platform.path_join(missing_dir.clone(), "whatfast.exe".clone())
+        let missing_backend = wf.platform.path_join(missing_dir.clone(), "whatfast-backend.exe".clone())
+        write_text(missing_exe.clone(), "keep-app".clone())
+        write_text(missing_backend.clone(), "keep-backend".clone())
+        let missing_staging = wf.platform.path_join(dir.clone(), "missing-staging".clone())
+        ensure_dir(missing_staging.clone())
+        write_text(wf.platform.path_join(missing_staging.clone(), "whatfast-new.exe".clone()), "new".clone())
+        let expected_missing = wf.platform.path_join(missing_staging.clone(), "whatfast-backend-new.exe".clone())
+        match wf.platform.update.install(manifest.clone(), missing_staging.clone(), missing_exe.clone()) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "the update is missing ${expected_missing}"
+        }
+        assert read_text_of(missing_exe.clone()) == "keep-app"
+        assert read_text_of(missing_backend.clone()) == "keep-backend"
+        assert !path_exists(wf.platform.path_join(missing_dir.clone(), ".whatfast.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(missing_dir.clone(), ".whatfast-backend.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(missing_dir.clone(), "whatfast.exe.old-${stamp}"))
+
+        // Missing app asset also fails cleanly.
+        let empty_staging = wf.platform.path_join(dir.clone(), "empty-staging".clone())
+        ensure_dir(empty_staging.clone())
+        let expected_app = wf.platform.path_join(empty_staging.clone(), "whatfast-new.exe".clone())
+        match wf.platform.update.install(manifest.clone(), empty_staging.clone(), missing_exe.clone()) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => assert error == "the update is missing ${expected_app}"
+        }
+        assert read_text_of(missing_exe) == "keep-app"
+        assert read_text_of(missing_backend) == "keep-backend"
+
+        // Backend replacement failure rolls the already-replaced app back.
+        let rb_dir = wf.platform.path_join(dir.clone(), "rollback".clone())
+        ensure_dir(rb_dir.clone())
+        let rb_exe = wf.platform.path_join(rb_dir.clone(), "whatfast.exe".clone())
+        let rb_backend = wf.platform.path_join(rb_dir.clone(), "whatfast-backend.exe".clone())
+        write_text(rb_exe.clone(), "rb-app".clone())
+        write_text(rb_backend.clone(), "rb-backend".clone())
+        let blocker = wf.platform.path_join(rb_dir.clone(), "whatfast-backend.exe.old-${stamp}")
+        ensure_dir(blocker.clone())
+        write_text(wf.platform.path_join(blocker.clone(), "keep.txt".clone()), "block".clone())
+        let rb_staging = wf.platform.path_join(dir.clone(), "rollback-staging".clone())
+        ensure_dir(rb_staging.clone())
+        write_text(wf.platform.path_join(rb_staging.clone(), "whatfast-new.exe".clone()), "rb-new-app".clone())
+        write_text(wf.platform.path_join(rb_staging.clone(), "whatfast-backend-new.exe".clone()), "rb-new-backend".clone())
+        match wf.platform.update.install(manifest, rb_staging, rb_exe.clone()) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => {
+                assert std.text.contains(error.clone(), "moving")
+                assert std.text.contains(error.clone(), "whatfast-backend.exe")
+            }
+        }
+        assert read_text_of(rb_exe.clone()) == "rb-app"
+        assert read_text_of(rb_backend.clone()) == "rb-backend"
+        assert path_exists(blocker)
+        assert !path_exists(wf.platform.path_join(rb_dir.clone(), ".whatfast.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(rb_dir.clone(), "whatfast.exe.old-${stamp}"))
+    }
+}
+
+test "platform.update: prune_staging keeps only ready and cleanup removes old binaries" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.SystemProcess } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-update-cleanup")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let root = wf.platform.update.staging_root()
+        ensure_dir(root.clone())
+        let stale_only = wf.platform.path_join(root.clone(), "1.0.0".clone())
+        ensure_dir(stale_only.clone())
+        write_text(wf.platform.path_join(stale_only.clone(), "file".clone()), "stale".clone())
+        write_text(wf.platform.path_join(root.clone(), "junk.tmp".clone()), "junk".clone())
+        wf.platform.update.prune_staging()
+        assert !path_exists(stale_only)
+        assert !path_exists(wf.platform.path_join(root.clone(), "junk.tmp".clone()))
+
+        let exe_folder = match wf.platform.exe_dir() {
+            .Some(folder) => folder,
+            .None => {
+                assert false
+                return
+            }
+        }
+        let old_whatfast = wf.platform.path_join(exe_folder.clone(), "whatfast-parity-cleanup-8821.old-42".clone())
+        let keep_whatfast = wf.platform.path_join(exe_folder.clone(), "whatfast-parity-cleanup-8821.keep".clone())
+        let other_old = wf.platform.path_join(exe_folder.clone(), "other-parity-cleanup-8821.old-42".clone())
+        write_text(old_whatfast.clone(), "old".clone())
+        write_text(keep_whatfast.clone(), "keep".clone())
+        write_text(other_old.clone(), "other".clone())
+
+        let ready_version = "9.9.9"
+        let ready_folder = write_ready_folder(root.clone(), ready_version.clone(), true)
+        let stale_folder = wf.platform.path_join(root.clone(), "0.0.1".clone())
+        ensure_dir(stale_folder.clone())
+        write_text(wf.platform.path_join(stale_folder.clone(), "stale".clone()), "x".clone())
+        let stray_file = wf.platform.path_join(root.clone(), "stray.tmp".clone())
+        write_text(stray_file.clone(), "stray".clone())
+
+        wf.platform.update.cleanup()
+        assert !path_exists(old_whatfast)
+        assert path_exists(keep_whatfast.clone())
+        assert path_exists(other_old.clone())
+        assert path_exists(ready_folder.clone())
+        assert path_exists(wf.platform.path_join(ready_folder.clone(), "whatfast-new.exe".clone()))
+        assert path_exists(wf.platform.path_join(ready_folder.clone(), "whatfast-backend-new.exe".clone()))
+        assert !path_exists(stale_folder)
+        assert !path_exists(stray_file)
+
+        let _ = try {
+            std.sys.Fs.remove(keep_whatfast)?
+            true
+        } catch {
+            _ => false
+        }
+        let _ = try {
+            std.sys.Fs.remove(other_old)?
+            true
+        } catch {
+            _ => false
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Shell uncovered Msg / CallHostOp variants
+// ---------------------------------------------------------------------------
+
+test "shell: Members toggle/OpenParticipant and Back navigation" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-members")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        assert !app.members.open
+        assert !app.conversation.member_panel_open
+        app.apply(wf.app.shell.Msg.Members {
+            msg: wf.app.members.MemberMsg.Toggle
+        })
+        assert app.members.open
+        assert app.conversation.member_panel_open
+        app.apply(wf.app.shell.Msg.Members {
+            msg: wf.app.members.MemberMsg.Toggle
+        })
+        assert !app.members.open
+        assert !app.conversation.member_panel_open
+
+        let member_chat = "member-chat@s.whatsapp.net"
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: member_chat.clone()
+            title: "Member Chat".clone()
+            phone_number: "+54 9 11 5555-0001".clone()
+            transport_jid: member_chat.clone()
+        })
+        app.apply(wf.app.shell.Msg.Members {
+            msg: wf.app.members.MemberMsg.OpenParticipant {
+                participant_id: "+54 9 11 5555-0001".clone()
+            }
+        })
+        match app.store.selected_chat_id.clone() {
+            .Some(id) => assert id == member_chat,
+            .None => assert false
+        }
+
+        // Back closes the active non-chat screen and returns to Chats.
+        app.apply(wf.app.shell.Msg.NavClick { nav: wf.app.shell.Nav.Archive })
+        assert app.nav == wf.app.shell.Nav.Archive
+        assert app.screens.is_open(wf.app.screens.ScreenKind.Archive)
+        assert app.sidebar.filter == wf.app.sidebar.SidebarFilter.Archived
+        app.apply(wf.app.shell.Msg.Back)
+        assert app.nav == wf.app.shell.Nav.Chats
+        assert app.screens.active is .None
+        assert app.sidebar.filter == wf.app.sidebar.SidebarFilter.All
+        assert !app.screens.is_open(wf.app.screens.ScreenKind.Archive)
+        app.close()
+    }
+}
+
+test "shell: VideoKey gating, seek steps and fullscreen play/pause" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-video-key")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        let vp = wf.app.video.VideoPlayback.default()
+        vp.key = Option.Some(("chat-1".clone(), "msg-1".clone()))
+        vp.path = "clip.mp4".clone()
+        vp.active = true
+        vp.playing = true
+        vp.duration = 30.0f32
+        vp.position = 10.0f32
+        vp.seek_generation = 0u64
+        app.video = vp
+        let player = wf.app.video.VideoPlayer.new()
+        player.key = Option.Some(("chat-1".clone(), "msg-1".clone()))
+        player.path = "clip.mp4".clone()
+        app.video_player = player
+
+        // Default focus zone is the composer, so left/right are ignored.
+        app.last_effect = "sentinel".clone()
+        app.apply(wf.app.shell.Msg.VideoKey { key: "right".clone() })
+        assert app.video.position == 10.0f32
+        assert app.video.seek_generation == 0u64
+        assert app.last_effect == "sentinel"
+
+        // Search focus also blocks the seek keys.
+        app.focus_zone = wf.app.app_impl.FocusZone.MessageList
+        app.sidebar.focus_search = true
+        app.apply(wf.app.shell.Msg.VideoKey { key: "right".clone() })
+        assert app.video.position == 10.0f32
+        assert app.video.seek_generation == 0u64
+        assert app.last_effect == "sentinel"
+
+        app.sidebar.focus_search = false
+        app.apply(wf.app.shell.Msg.VideoKey { key: "right".clone() })
+        assert app.video.position == 15.0f32
+        assert app.video.seek_generation == 1u64
+        assert app.video_player.position == 15.0f32
+        assert app.video_player.generation == 1u64
+        assert app.video_player.frame_stale
+        assert app.video_player.buffering
+        assert app.video_pending
+        assert app.last_effect == "video-step-forward"
+
+        app.apply(wf.app.shell.Msg.VideoKey { key: "left".clone() })
+        assert app.video.position == 10.0f32
+        assert app.video.seek_generation == 2u64
+        assert app.video_player.position == 10.0f32
+        assert app.video_player.generation == 2u64
+        assert app.last_effect == "video-step-back"
+
+        // Fullscreen ignores focus/search gating and maps arrows/j/l/space.
+        app.overlays.viewers.video_fullscreen = true
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.apply(wf.app.shell.Msg.VideoKey { key: "right".clone() })
+        assert app.video.position == 15.0f32
+        assert app.last_effect == "video-step-forward"
+        app.apply(wf.app.shell.Msg.VideoKey { key: "j".clone() })
+        assert app.video.position == 5.0f32
+        assert app.last_effect == "video-step-back"
+        app.apply(wf.app.shell.Msg.VideoKey { key: "l".clone() })
+        assert app.video.position == 15.0f32
+        assert app.last_effect == "video-step-forward"
+        app.apply(wf.app.shell.Msg.VideoKey { key: "left".clone() })
+        assert app.video.position == 10.0f32
+        assert app.last_effect == "video-step-back"
+
+        app.apply(wf.app.shell.Msg.VideoKey { key: "space".clone() })
+        assert !app.video.playing
+        assert !app.video_player.playing
+        assert app.video_pending
+        assert app.last_effect == "video-pause"
+
+        app.video_pending = false
+        app.apply(wf.app.shell.Msg.VideoKey { key: "space".clone() })
+        assert app.video.playing
+        assert app.video_player.playing
+        assert app.video_pending
+        assert app.last_effect == "video-play"
+
+        app.last_effect = "sentinel".clone()
+        app.apply(wf.app.shell.Msg.VideoKey { key: "z".clone() })
+        assert app.last_effect == "sentinel"
+        app.close()
+    }
+}
+
+test "shell: Msg.Quit branch is exercised (currently a no-op, reported gap)" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-quit")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.quit_requested = false
+        app.last_effect = "sentinel".clone()
+        app.last_activity_ms = 0i64
+        app.apply(wf.app.shell.Msg.Quit)
+        // The apply wrapper records activity, but the Quit arm itself does
+        // not request termination (main only quits on quit_requested).
+        assert app.last_activity_ms == app.now_ms
+        assert !app.quit_requested
+        assert app.last_effect == "sentinel"
+        app.close()
+    }
+}
+
+test "shell: call host ops cover audio, camera, decoders, video pump and redraw" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-calls")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.apply_loaded_settings(wf.model.Settings.default())
+        app.call_host_ops = []
+
+        // Screen routing path: CallOffer(video) yields NotifyIncomingCall + Redraw.
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Call {
+                msg: wf.app.calls.CallMsg.CallOffer {
+                    offer: wf.protocol.CallOffer {
+                        call_id: "call-1".clone()
+                        chat_id: "chat-1".clone()
+                        video: true
+                    }
+                }
+            }
+        })
+        // Shell routes ScreenMsg.Call through the overlay host, so the call
+        // lives in overlays.calls (the host draws the call card itself).
+        assert app.overlays.calls.call.is_some()
+        match app.overlays.calls.call.clone() {
+            .Some(call) => {
+                assert call.call_id == "call-1"
+                assert call.phase == "incoming"
+                assert call.incoming
+                assert call.video
+            },
+            .None => assert false
+        }
+        assert app.native_notifications == 1u64
+        let offer_ops = take_ops(mut app)
+        assert offer_ops.len() == 1u64
+        match offer_ops[0u64].clone() {
+            .Redraw => (),
+            _ => assert false
+        }
+        assert app.call_pending
+
+        // Overlay routing path from here on. Active update opens audio/camera/decoders.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallUpdate {
+            update: wf.protocol.CallUpdate {
+                call_id: "call-1".clone()
+                phase: "active".clone()
+            }
+        })
+        match app.overlays.calls.call.clone() {
+            .Some(call) => {
+                assert call.call_id == "call-1"
+                assert call.phase == "active"
+            },
+            .None => assert false
+        }
+        assert app.overlays.calls.call_capture_open
+        assert app.overlays.calls.call_playback_open
+        assert !app.overlays.calls.call_capture_muted
+        assert app.overlays.calls.call_camera_open
+        assert app.overlays.calls.call_video.camera_on
+        assert app.overlays.calls.local_decoder_open
+        assert app.overlays.calls.call_video_generation == 1u64
+        assert app.overlays.calls.call_audio_id == Option<str>.Some("call-1".clone())
+        assert app.overlays.calls.call_video_id == Option<str>.Some("call-1".clone())
+        let active_ops = take_ops(mut app)
+        assert active_ops.len() == 5u64
+        match active_ops[0u64].clone() {
+            .OpenAudio { call_id, muted } => {
+                assert call_id == "call-1"
+                assert !muted
+            },
+            _ => assert false
+        }
+        match active_ops[1u64].clone() {
+            .OpenCamera => (),
+            _ => assert false
+        }
+        match active_ops[2u64].clone() {
+            .OpenLocalDecoder => (),
+            _ => assert false
+        }
+        match active_ops[3u64].clone() {
+            .StartVideoPump { generation } => assert generation == 1u64,
+            _ => assert false
+        }
+        match active_ops[4u64].clone() {
+            .Redraw => (),
+            _ => assert false
+        }
+
+        // ToggleMute -> SetCaptureMuted and state flag.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.ToggleMute)
+        match app.overlays.calls.call.clone() {
+            .Some(call) => assert call.muted,
+            .None => assert false
+        }
+        assert app.overlays.calls.call_capture_muted
+        let mute_ops = take_ops(mut app)
+        assert mute_ops.len() == 1u64
+        match mute_ops[0u64].clone() {
+            .SetCaptureMuted { muted } => assert muted,
+            _ => assert false
+        }
+
+        // CallAudioOut -> PlayAudio with little-endian i16 PCM.
+        let pcm_bytes: Vec<u8> = [1u8, 0u8, 2u8, 0u8, 0xffu8, 0xffu8]
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallAudioOut {
+            audio: wf.protocol.CallAudio {
+                call_id: "call-1".clone()
+                pcm: pcm_bytes
+            }
+        })
+        let play_ops = take_ops(mut app)
+        assert play_ops.len() == 1u64
+        match play_ops[0u64].clone() {
+            .PlayAudio { call_id, pcm } => {
+                assert call_id == "call-1"
+                assert pcm.len() == 3u64
+                assert pcm[0u64] == 1i16
+                assert pcm[1u64] == 2i16
+                assert pcm[2u64] == -1i16
+            },
+            _ => assert false
+        }
+
+        // CameraChunk + PumpCallVideo -> PushLocalDecoder.
+        let chunk: Vec<u8> = [7u8, 8u8]
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CameraChunk { data: chunk.clone() })
+        assert app.call_host_ops.is_empty()
+        assert app.overlays.calls.camera_chunks.len() == 1u64
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.PumpCallVideo)
+        assert app.overlays.calls.camera_chunks.is_empty()
+        let local_push_ops = take_ops(mut app)
+        assert local_push_ops.len() == 1u64
+        match local_push_ops[0u64].clone() {
+            .PushLocalDecoder { data } => {
+                assert data.len() == 2u64
+                assert data[0u64] == 7u8
+                assert data[1u64] == 8u8
+            },
+            _ => assert false
+        }
+
+        // Keyframe video out -> OpenDecoder + PushDecoder.
+        let au: Vec<u8> = [9u8, 10u8]
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallVideoOut {
+            video: wf.protocol.CallVideo {
+                call_id: "call-1".clone()
+                au: au.clone()
+                keyframe: true
+            }
+        })
+        assert app.overlays.calls.call_decoder_open
+        let decoder_open_ops = take_ops(mut app)
+        assert decoder_open_ops.len() == 2u64
+        match decoder_open_ops[0u64].clone() {
+            .OpenDecoder => (),
+            _ => assert false
+        }
+        match decoder_open_ops[1u64].clone() {
+            .PushDecoder { data } => {
+                assert data.len() == 2u64
+                assert data[0u64] == 9u8
+                assert data[1u64] == 10u8
+            },
+            _ => assert false
+        }
+
+        // Remote decoder died -> next pump pushes CloseDecoder.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.CallDecoderDied)
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.PumpCallVideo)
+        assert !app.overlays.calls.call_decoder_open
+        let close_remote = take_ops(mut app)
+        assert close_remote.len() == 1u64
+        match close_remote[0u64].clone() {
+            .CloseDecoder => (),
+            _ => assert false
+        }
+
+        // Local decoder died -> next pump pushes CloseLocalDecoder.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.LocalDecoderDied)
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.PumpCallVideo)
+        assert !app.overlays.calls.local_decoder_open
+        let close_local = take_ops(mut app)
+        assert close_local.len() == 1u64
+        match close_local[0u64].clone() {
+            .CloseLocalDecoder => (),
+            _ => assert false
+        }
+
+        // ToggleCamera closes camera + local decoder, then opens only camera.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.ToggleCamera)
+        assert !app.overlays.calls.call_video.camera_on
+        assert !app.overlays.calls.call_camera_open
+        let camera_close = take_ops(mut app)
+        assert camera_close.len() == 2u64
+        match camera_close[0u64].clone() {
+            .CloseCamera => (),
+            _ => assert false
+        }
+        match camera_close[1u64].clone() {
+            .CloseLocalDecoder => (),
+            _ => assert false
+        }
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.ToggleCamera)
+        assert app.overlays.calls.call_video.camera_on
+        assert app.overlays.calls.call_camera_open
+        let camera_open = take_ops(mut app)
+        assert camera_open.len() == 1u64
+        match camera_open[0u64].clone() {
+            .OpenCamera => (),
+            _ => assert false
+        }
+
+        // StopCallVideo closes camera and stops the current generation pump.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.StopCallVideo)
+        assert app.overlays.calls.call_video_id.is_none()
+        assert app.overlays.calls.call_video_generation == 2u64
+        assert !app.overlays.calls.call_camera_open
+        assert !app.overlays.calls.call_video.on
+        let stop_video = take_ops(mut app)
+        assert stop_video.len() == 2u64
+        match stop_video[0u64].clone() {
+            .CloseCamera => (),
+            _ => assert false
+        }
+        match stop_video[1u64].clone() {
+            .StopVideoPump { generation } => assert generation == 2u64,
+            _ => assert false
+        }
+
+        // StopCallAudio flushes playback and closes capture/playback.
+        dispatch_overlay_call(mut app, wf.app.calls.CallMsg.StopCallAudio)
+        assert !app.overlays.calls.call_capture_open
+        assert !app.overlays.calls.call_playback_open
+        assert !app.overlays.calls.call_capture_muted
+        assert app.overlays.calls.call_audio_id.is_none()
+        let stop_audio = take_ops(mut app)
+        assert stop_audio.len() == 2u64
+        match stop_audio[0u64].clone() {
+            .FlushPlayback => (),
+            _ => assert false
+        }
+        match stop_audio[1u64].clone() {
+            .CloseAudio => (),
+            _ => assert false
+        }
+        app.close()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. uix helpers: UTF-8 boundaries, ellipsis and initials
+// ---------------------------------------------------------------------------
+
+test "uix: boundary_before, ellipsize_chars and initials are UTF-8 safe" {
+    assert wf.app.uix.boundary_before("aébc".clone(), 0u64) == 0u64
+    assert wf.app.uix.boundary_before("aébc".clone(), 2u64) == 1u64
+    assert wf.app.uix.boundary_before("aébc".clone(), 3u64) == 3u64
+    assert wf.app.uix.boundary_before("aébc".clone(), 4u64) == 4u64
+    assert wf.app.uix.boundary_before("".clone(), 0u64) == 0u64
+    assert wf.app.uix.boundary_before("abcd".clone(), 2u64) == 2u64
+    assert wf.app.uix.boundary_before("🔥a".clone(), 1u64) == 0u64
+    assert wf.app.uix.boundary_before("🔥a".clone(), 4u64) == 4u64
+
+    assert wf.app.uix.ellipsize_chars("abcdef".clone(), 3u64) == "ab…"
+    assert wf.app.uix.ellipsize_chars("héllo".clone(), 2u64) == "h…"
+    assert wf.app.uix.ellipsize_chars("héllo".clone(), 9u64) == "héllo"
+    assert wf.app.uix.ellipsize_chars("abcdef".clone(), 0u64) == "…"
+    let emoji_short = wf.app.uix.ellipsize_chars("🔥🔥🔥".clone(), 2u64)
+    assert emoji_short == "🔥…"
+    assert emoji_short.len == 7u64
+
+    assert wf.app.uix.initials("Ana María Pérez".clone()) == "AM"
+    assert wf.app.uix.initials("  ".clone()) == "?"
+    assert wf.app.uix.initials("bob".clone()) == "B"
+    assert wf.app.uix.initials("élan vital".clone()) == "ÉV"
+}

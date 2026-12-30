@@ -807,7 +807,11 @@ pub fn update(
             }
         }
         .Settings { msg } => {
-            let change = wf.app.settings_panel.update(mut state.settings, msg)
+            let change = wf.app.settings_panel.update_with_catalog(
+                mut state.settings,
+                msg,
+                ctx.catalog.clone(),
+            )
             if change.close_requested {
                 let _ = state.close()
                 ScreenAction.CloseScreen

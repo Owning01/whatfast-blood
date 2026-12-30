@@ -35,7 +35,10 @@ pub fn RunError.message(error: RunError) -> str {
     match error {
         .NoHeadless => "this harness has no headless mode to ask it anything",
         .Start(detail) => "the harness did not start: $detail",
-        .Timeout(limit_ms) => "the harness ran past ${limit_ms} ms and was killed",
+        .Timeout(limit_ms) => {
+            let seconds = limit_ms / 1_000u64
+            "the harness ran past ${seconds} s and was killed"
+        },
         .Failed { code, detail } => {
             match code {
                 .Some(value) if detail.is_empty() => "the harness ended with code ${value}",
@@ -103,6 +106,9 @@ pub fn run_command(
         child.close()?
     } catch {
         e => fail RunError.Start("${e}"),
+    }
+    if output.timed_out {
+        fail RunError.Timeout(timeout_ms)
     }
     let code: Option<i32> = match output.status {
         .Code { code } => .Some(code.to_i32()),

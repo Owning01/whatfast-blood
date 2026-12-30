@@ -389,6 +389,9 @@ pub struct ChatDraftsState {
     pub ready: bool = false
     pub last_refresh_ms: i64 = 0i64
     pub toast_error: Option<str> = Option<str>.None
+    /// Borrador que el ultimo .Edit aplico y que falta marcar descartado
+    /// en agents.db; el shell lo toma con take_pending_discard.
+    pub pending_discard: Option<i64> = Option<i64>.None
 }
 
 pub fn ChatDraftsState.new() -> ChatDraftsState {
@@ -434,6 +437,7 @@ pub fn set_chat(mut state: ChatDraftsState, chat_id: Option<str>) {
     state.ready = false
     state.last_refresh_ms = 0i64
     state.toast_error = Option<str>.None
+    state.pending_discard = Option<i64>.None
 }
 
 /// Si toca volver a leer agents.db: la primera vez, o pasados 3 segundos.
@@ -533,6 +537,7 @@ pub fn update(
             match find_draft(state.clone(), draft_id) {
                 Option.Some(draft) => {
                     let _ = forget(mut state, draft_id)
+                    state.pending_discard = Option<i64>.Some(draft_id)
                     ChatDraftsAction.ApplyAnswer { draft_id: draft_id, text: draft.text.clone() }
                 },
                 Option.None => ChatDraftsAction.None,
@@ -552,6 +557,14 @@ pub fn update(
             ChatDraftsAction.None
         },
     }
+}
+
+/// Toma el borrador que el ultimo .Edit aplico y dejo pendiente de marcar
+/// descartado en agents.db (el oraculo hace apply_agent_answer y discard).
+pub fn take_pending_discard(mut state: ChatDraftsState) -> Option<i64> {
+    let out = state.pending_discard.clone()
+    state.pending_discard = Option<i64>.None
+    out
 }
 
 // ---------------------------------------------------------------------------

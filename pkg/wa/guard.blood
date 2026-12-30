@@ -34,6 +34,10 @@ priv fn internal_denied(what: str) -> Denied {
     Denied { code: "internal", message: "${what}: agents.db is not available" }
 }
 
+priv fn internal_error(what: str, detail: str) -> Denied {
+    Denied { code: "internal", message: "${what}: ${detail}" }
+}
+
 pub struct Guard {
     pub data_dir: str = "",
     pub offset_minutes: i32 = 0,
@@ -80,7 +84,7 @@ pub fn Guard.identify(guard: Guard, agent_id: str, token: str) -> Who needs { st
             defer wf.auto.close(move db)
             let row_opt: Option<wf.auto.AgentRow> = match try wf.auto.agent(mut db, id) {
                 .Ok(row) => row,
-                .Err(_) => return .Denied("agents.db is not available"),
+                .Err(e) => return .Denied("agents.db: ${e}"),
             }
             match row_opt {
                 .None => .Denied("the agent ${id} is not connected: connect it from Whatfast"),
@@ -90,7 +94,7 @@ pub fn Guard.identify(guard: Guard, agent_id: str, token: str) -> Who needs { st
                         .None => {
                             let ok: bool = match try wf.auto.authorize(mut db, id, token) {
                                 .Ok(ok) => ok,
-                                .Err(_) => false,
+                                .Err(e) => return .Denied("agents.db: ${e}"),
                             }
                             if ok {
                                 .Agent { id: id.clone(), grant: row.grant.clone() }
@@ -112,7 +116,7 @@ pub fn Guard.current_grant(guard: Guard, id: str) -> wf.auto.Grant needs { std.s
         .None => fail internal_denied("reading the grant"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            let row_opt: Option<wf.auto.AgentRow> = try { wf.auto.agent(mut db, id)?.clone() } catch { _ => fail internal_denied("reading the grant") }
+            let row_opt: Option<wf.auto.AgentRow> = try { wf.auto.agent(mut db, id)?.clone() } catch { e => fail internal_error("reading the grant", "${e}") }
             match row_opt {
                 .None => fail Denied { code: "unauthorized", message: "the agent ${id} is not connected: connect it from Whatfast" },
                 .Some(row) => {
@@ -218,7 +222,7 @@ pub fn Guard.add_draft(guard: Guard, draft: wf.auto.Draft) -> i64 needs { std.sy
             try {
                 wf.auto.add_draft(mut db, draft)?
             } catch {
-                _ => fail internal_denied("writing a draft"),
+                e => fail internal_error("writing a draft", "${e}"),
             }
         },
     }
@@ -230,7 +234,7 @@ pub fn Guard.draft(guard: Guard, id: i64) -> Option<wf.auto.Draft> needs { std.s
         .None => fail internal_denied("reading a draft"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            try { wf.auto.draft(mut db, id)?.clone() } catch { _ => fail internal_denied("reading a draft") }
+            try { wf.auto.draft(mut db, id)?.clone() } catch { e => fail internal_error("reading a draft", "${e}") }
         },
     }
 }
@@ -241,14 +245,11 @@ pub fn Guard.list_drafts(guard: Guard, state: wf.auto.DraftState, limit: u32) ->
         .None => fail internal_denied("listing drafts"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            let rows: Option<std.Vec<wf.auto.Draft>> = match try wf.auto.list_drafts(mut db, state, limit) {
-                .Ok(rows) => .Some(rows),
-                .Err(_) => .None,
+            let rows: std.Vec<wf.auto.Draft> = match try wf.auto.list_drafts(mut db, state, limit) {
+                .Ok(rows) => rows,
+                .Err(e) => fail internal_error("listing drafts", "${e}"),
             }
-            match rows {
-                .Some(out) => out,
-                .None => fail internal_denied("listing drafts"),
-            }
+            rows
         },
     }
 }
@@ -259,14 +260,11 @@ pub fn Guard.set_draft_state(guard: Guard, id: i64, state: wf.auto.DraftState) -
         .None => fail internal_denied("updating a draft"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            let changed: Option<bool> = match try wf.auto.set_draft_state(mut db, id, state) {
-                .Ok(changed) => .Some(changed),
-                .Err(_) => .None,
+            let changed: bool = match try wf.auto.set_draft_state(mut db, id, state) {
+                .Ok(changed) => changed,
+                .Err(e) => fail internal_error("updating a draft", "${e}"),
             }
-            match changed {
-                .Some(ok) => ok,
-                .None => fail internal_denied("updating a draft"),
-            }
+            changed
         },
     }
 }
@@ -277,14 +275,11 @@ pub fn Guard.schedules(guard: Guard) -> std.Vec<wf.auto.Schedule> needs { std.sy
         .None => fail internal_denied("listing schedules"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            let rows: Option<std.Vec<wf.auto.Schedule>> = match try wf.auto.list_schedules(mut db) {
-                .Ok(rows) => .Some(rows),
-                .Err(_) => .None,
+            let rows: std.Vec<wf.auto.Schedule> = match try wf.auto.list_schedules(mut db) {
+                .Ok(rows) => rows,
+                .Err(e) => fail internal_error("listing schedules", "${e}"),
             }
-            match rows {
-                .Some(out) => out,
-                .None => fail internal_denied("listing schedules"),
-            }
+            rows
         },
     }
 }
@@ -295,7 +290,7 @@ pub fn Guard.schedule(guard: Guard, id: i64) -> Option<wf.auto.Schedule> needs {
         .None => fail internal_denied("reading a schedule"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            try { wf.auto.schedule(mut db, id)?.clone() } catch { _ => fail internal_denied("reading a schedule") }
+            try { wf.auto.schedule(mut db, id)?.clone() } catch { e => fail internal_error("reading a schedule", "${e}") }
         },
     }
 }
@@ -309,7 +304,7 @@ pub fn Guard.upsert_schedule(guard: Guard, schedule: wf.auto.Schedule) -> i64 ne
             try {
                 wf.auto.upsert_schedule(mut db, schedule)?
             } catch {
-                _ => fail internal_denied("writing a schedule"),
+                e => fail internal_error("writing a schedule", "${e}"),
             }
         },
     }
@@ -321,7 +316,7 @@ pub fn Guard.remove_schedule(guard: Guard, id: i64) -> () needs { std.sys.Fs } f
         .None => fail internal_denied("removing a schedule"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            try { wf.auto.remove_schedule(mut db, id)? } catch { _ => fail internal_denied("removing a schedule") }
+            try { wf.auto.remove_schedule(mut db, id)? } catch { e => fail internal_error("removing a schedule", "${e}") }
         },
     }
 }
@@ -332,7 +327,7 @@ pub fn Guard.pause_schedule(guard: Guard, id: i64, paused: bool) -> () needs { s
         .None => fail internal_denied("pausing a schedule"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            try { wf.auto.pause_schedule(mut db, id, paused)? } catch { _ => fail internal_denied("pausing a schedule") }
+            try { wf.auto.pause_schedule(mut db, id, paused)? } catch { e => fail internal_error("pausing a schedule", "${e}") }
         },
     }
 }
@@ -343,7 +338,7 @@ pub fn Guard.set_schedule_next(guard: Guard, id: i64, next_at_ms: Option<i64>) -
         .None => fail internal_denied("updating a schedule"),
         .Some(db) => {
             defer wf.auto.close(move db)
-            try { wf.auto.set_schedule_next(mut db, id, next_at_ms)? } catch { _ => fail internal_denied("updating a schedule") }
+            try { wf.auto.set_schedule_next(mut db, id, next_at_ms)? } catch { e => fail internal_error("updating a schedule", "${e}") }
         },
     }
 }
@@ -381,9 +376,54 @@ pub fn local_minute(now_ms: i64, offset_minutes: i32) -> u16 {
     (sod / 60_000i64).to_u16()
 }
 
-priv fn Guard.readable(guard: Guard, agent_id: str, grant: wf.auto.Grant, chat_id: str, needed: wf.auto.Scope) -> () fails { Denied } {
-    let _ = agent_id
-    let is_group = is_group_jid(chat_id)
+/// Whether the chat of an id is a group: the stored row wins and the shape
+/// of the requested jid is the fallback.
+pub fn chat_is_group(mut chats: ChatDb, chat_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if chat_id.is_empty() { return false }
+    match try chats.get_chat(chat_id) {
+        .Ok(found) => match found {
+            .Some(row) => is_group_jid(row.transport_jid) || is_group_jid(row.id),
+            .None => is_group_jid(chat_id),
+        },
+        .Err(_) => is_group_jid(chat_id),
+    }
+}
+
+priv fn stored_chat_is_group(guard: Guard, chat_id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if chat_id.is_empty() { return false }
+    let path = std.path.join(guard.data_dir, "chats.db")
+    let present: bool = std.sys.Fs.exists(path.clone()) ?? false
+    if !present { return is_group_jid(chat_id) }
+    match try ChatDb.open(path) {
+        .Ok(db) => {
+            let flag = chat_is_group(mut db, chat_id)
+            ChatDb.close(move db)
+            flag
+        },
+        .Err(_) => is_group_jid(chat_id),
+    }
+}
+
+priv fn request_chat_id(request: wf.protocol.RpcRequest_Request) -> str {
+    match request {
+        .ListMessages(req) => req.chat_id.clone(),
+        .ListMessagesAfter(req) => req.chat_id.clone(),
+        .ListMessagesAround(req) => req.chat_id.clone(),
+        .OpenMessageWindow(req) => req.chat_id.clone(),
+        .GetChatInfo(req) => req.chat_id.clone(),
+        .GetMessageAttachment(req) => req.chat_id.clone(),
+        .ListPinnedMessages(req) => req.chat_id.clone(),
+        .SetTyping(req) => req.chat_id.clone(),
+        .SendText(req) => req.chat_id.clone(),
+        .SendImage(req) => req.chat_id.clone(),
+        .SendAttachment(req) => req.chat_id.clone(),
+        .SendReaction(req) => req.chat_id.clone(),
+        .DraftPropose(req) => req.chat_id.clone(),
+        _ => "",
+    }
+}
+
+priv fn readable(grant: wf.auto.Grant, chat_id: str, is_group: bool, needed: wf.auto.Scope) -> () fails { Denied } {
     if !grant.allows(chat_id, is_group, needed) {
         fail out_of_scope(chat_id, needed)
     }
@@ -455,57 +495,75 @@ fn Guard.within_limits(guard: Guard, agent_id: str, grant: wf.auto.Grant) -> () 
     }
 }
 
+priv fn check_agent_request(guard: Guard, id: str, grant: wf.auto.Grant, request: wf.protocol.RpcRequest_Request, is_group: bool) -> () needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
+    match request {
+        .ListMessages(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .ListMessagesAfter(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .ListMessagesAround(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .OpenMessageWindow(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .GetChatInfo(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .GetMessageAttachment(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .ListPinnedMessages(req) => readable(grant, req.chat_id, is_group, .Read)?,
+        .ListChats(_) | .SearchLocal(_) => {
+            if !grant.scope.covers(.Read) {
+                fail out_of_scope("*", .Read)
+            }
+        },
+        .SetTyping(req) => readable(grant, req.chat_id, is_group, .Send)?,
+        .SendText(req) => {
+            readable(grant, req.chat_id, is_group, .Send)?
+            guard.within_limits(id, grant)?
+        },
+        .SendImage(req) => {
+            readable(grant, req.chat_id, is_group, .Send)?
+            guard.within_limits(id, grant)?
+        },
+        .SendAttachment(req) => {
+            readable(grant, req.chat_id, is_group, .Send)?
+            guard.within_limits(id, grant)?
+        },
+        .SendReaction(req) => readable(grant, req.chat_id, is_group, .Send)?,
+        .DraftPropose(req) => {
+            readable(grant, req.chat_id, is_group, .Draft)?
+            if !req.agent_id.is_empty() && req.agent_id != id {
+                fail Denied { code: "forbidden", message: "${id} cannot write drafts of ${req.agent_id}" }
+            }
+        },
+        .DraftList(_) | .DraftDecide(_) => {
+            if !grant.scope.covers(.Read) {
+                fail out_of_scope("*", .Read)
+            }
+        },
+        .Hello(_) | .GetAuthState(_) | .Shutdown(_) | .Reconnect(_) => (),
+        other => fail Denied {
+            code: "forbidden",
+            message: "${tool_name(other)} is not a tool of an agent: an agent reads, drafts and sends, nothing else",
+        },
+    }
+}
+
 pub fn Guard.check(guard: Guard, who: Who, request: wf.protocol.RpcRequest_Request) -> () needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
     match who {
         .User => return,
         .Denied(reason) => fail Denied { code: "unauthorized", message: reason.clone() },
         .Agent { id, .. } => {
             let current = guard.current_grant(id)?
-            let grant = current
-            match request {
-                .ListMessages(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .ListMessagesAfter(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .ListMessagesAround(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .OpenMessageWindow(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .GetChatInfo(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .GetMessageAttachment(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .ListPinnedMessages(req) => guard.readable(id, grant, req.chat_id, .Read)?,
-                .ListChats(_) | .SearchLocal(_) => {
-                    if !grant.scope.covers(.Read) {
-                        fail out_of_scope("*", .Read)
-                    }
-                },
-                .SetTyping(req) => guard.readable(id, grant, req.chat_id, .Send)?,
-                .SendText(req) => {
-                    guard.readable(id, grant, req.chat_id, .Send)?
-                    guard.within_limits(id, grant)?
-                },
-                .SendImage(req) => {
-                    guard.readable(id, grant, req.chat_id, .Send)?
-                    guard.within_limits(id, grant)?
-                },
-                .SendAttachment(req) => {
-                    guard.readable(id, grant, req.chat_id, .Send)?
-                    guard.within_limits(id, grant)?
-                },
-                .SendReaction(req) => guard.readable(id, grant, req.chat_id, .Send)?,
-                .DraftPropose(req) => {
-                    guard.readable(id, grant, req.chat_id, .Draft)?
-                    if !req.agent_id.is_empty() && req.agent_id != id {
-                        fail Denied { code: "forbidden", message: "${id} cannot write drafts of ${req.agent_id}" }
-                    }
-                },
-                .DraftList(_) | .DraftDecide(_) => {
-                    if !grant.scope.covers(.Read) {
-                        fail out_of_scope("*", .Read)
-                    }
-                },
-                .Hello(_) | .GetAuthState(_) | .Shutdown(_) | .Reconnect(_) => (),
-                other => fail Denied {
-                    code: "forbidden",
-                    message: "${tool_name(other)} is not a tool of an agent: an agent reads, drafts and sends, nothing else",
-                },
-            }
+            let chat_id = request_chat_id(request.clone())
+            let is_group = stored_chat_is_group(guard, chat_id)
+            check_agent_request(guard, id, current, request, is_group)?
+        },
+    }
+}
+
+pub fn Guard.check_with_chats(guard: Guard, mut chats: ChatDb, who: Who, request: wf.protocol.RpcRequest_Request) -> () needs { std.sys.Fs, std.sys.Clock } fails { Denied } {
+    match who {
+        .User => return,
+        .Denied(reason) => fail Denied { code: "unauthorized", message: reason.clone() },
+        .Agent { id, .. } => {
+            let current = guard.current_grant(id)?
+            let chat_id = request_chat_id(request.clone())
+            let is_group = chat_is_group(mut chats, chat_id)
+            check_agent_request(guard, id, current, request, is_group)?
         },
     }
 }
@@ -518,12 +576,31 @@ priv fn chat_in_list(allow: std.Vec<str>, chat_id: str, fallback: str) -> bool {
     false
 }
 
-priv fn filter_result(result: Option<wf.protocol.RpcResponse_Result>, allow: std.Vec<str>) -> Option<wf.protocol.RpcResponse_Result> {
+priv fn chat_row_is_group(chat: wf.protocol.Chat) -> bool {
+    match chat.kind.clone() {
+        .Group => true,
+        _ => is_group_jid(chat.transport_jid) || is_group_jid(chat.id),
+    }
+}
+
+priv fn chat_matches_filter(allow: std.Vec<str>, unrestricted: bool, groups: bool, chat: wf.protocol.Chat) -> bool {
+    if chat_row_is_group(chat) && !groups { return false }
+    if unrestricted { return true }
+    chat_in_list(allow, chat.transport_jid, chat.id)
+}
+
+priv fn chat_id_matches_filter(allow: std.Vec<str>, unrestricted: bool, groups: bool, chat_id: str) -> bool {
+    if is_group_jid(chat_id) && !groups { return false }
+    if unrestricted { return true }
+    chat_in_list(allow, chat_id, chat_id)
+}
+
+priv fn filter_result(result: Option<wf.protocol.RpcResponse_Result>, allow: std.Vec<str>, unrestricted: bool, groups: bool) -> Option<wf.protocol.RpcResponse_Result> {
     match result.clone() {
         .Some(.ListChats(list)) => {
             let kept: std.Vec<wf.protocol.Chat> = []
             for chat in list.chats {
-                if chat_in_list(allow, chat.transport_jid, chat.id) { kept.push(chat.clone()) }
+                if chat_matches_filter(allow, unrestricted, groups, chat) { kept.push(chat.clone()) }
             }
             .Some(.ListChats(wf.protocol.ListChatsResponse {
                 chats: kept.clone(),
@@ -535,21 +612,21 @@ priv fn filter_result(result: Option<wf.protocol.RpcResponse_Result>, allow: std
         .Some(.SearchLocal(found)) => {
             let messages: std.Vec<wf.protocol.MessageSearchResult> = []
             for item in found.messages {
-                if chat_in_list(allow, item.chat_id, item.chat_id) { messages.push(item.clone()) }
+                if chat_id_matches_filter(allow, unrestricted, groups, item.chat_id) { messages.push(item.clone()) }
             }
-            let groups: std.Vec<wf.protocol.Chat> = []
+            let groups_kept: std.Vec<wf.protocol.Chat> = []
             for chat in found.groups {
-                if chat_in_list(allow, chat.transport_jid, chat.id) { groups.push(chat.clone()) }
+                if chat_matches_filter(allow, unrestricted, groups, chat) { groups_kept.push(chat.clone()) }
             }
             let contacts: std.Vec<wf.protocol.ContactSearchResult> = []
             for contact in found.contacts {
-                if !contact.chat_id.is_empty() && chat_in_list(allow, contact.chat_id, contact.chat_id) {
+                if chat_id_matches_filter(allow, unrestricted, groups, contact.chat_id) {
                     contacts.push(contact.clone())
                 }
             }
             .Some(.SearchLocal(wf.protocol.SearchLocalResponse {
                 contacts: contacts,
-                groups: groups,
+                groups: groups_kept,
                 messages: messages,
                 unknown: found.unknown.clone(),
             }))
@@ -570,9 +647,18 @@ pub fn Guard.filter(guard: Guard, who: Who, response: wf.protocol.RpcResponse) -
     }
     let filter = grant.chats.clone()
     match filter {
-        .All => response.clone(),
-        .List { chats } => wf.protocol.RpcResponse {
-            result: filter_result(response.result, chats),
+        .All { groups } => {
+            if groups {
+                response.clone()
+            } else {
+                wf.protocol.RpcResponse {
+                    result: filter_result(response.result, [], true, false),
+                    unknown: response.unknown.clone(),
+                }
+            }
+        },
+        .List { chats, groups } => wf.protocol.RpcResponse {
+            result: filter_result(response.result, chats, false, groups),
             unknown: response.unknown.clone(),
         },
     }

@@ -106,73 +106,163 @@ test "auto lock triggers only after the configured idle minutes" {
 }
 
 test "deeplink classifies wa.me and whatsapp scheme links" {
-    let chat = wf.platform.deeplink.parse("https://wa.me/5491122334455?text=hola%20mundo") ?? return
+    let chat = match wf.platform.deeplink.parse("https://wa.me/5491122334455?text=hola%20mundo") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert chat.kind == wf.platform.deeplink.LinkKind.Chat
     assert chat.phone == "5491122334455"
     assert chat.text == "hola mundo"
     assert chat.code == ""
 
-    let share = wf.platform.deeplink.parse("https://wa.me/?text=hello+there") ?? return
+    let share = match wf.platform.deeplink.parse("https://wa.me/?text=hello+there") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert share.kind == wf.platform.deeplink.LinkKind.Share
     assert share.phone == ""
     assert share.text == "hello there"
 
-    let send = wf.platform.deeplink.parse("whatsapp://send?phone=5491122334455&text=hi") ?? return
+    let send = match wf.platform.deeplink.parse("whatsapp://send?phone=5491122334455&text=hi") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert send.kind == wf.platform.deeplink.LinkKind.Chat
     assert send.phone == "5491122334455"
     assert send.text == "hi"
 
-    let send_share = wf.platform.deeplink.parse("whatsapp://send?text=hola") ?? return
+    let send_share = match wf.platform.deeplink.parse("whatsapp://send?text=hola") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert send_share.kind == wf.platform.deeplink.LinkKind.Share
     assert send_share.text == "hola"
 
-    let number_only = wf.platform.deeplink.parse("whatsapp://5491122334455?text=hey") ?? return
+    let number_only = match wf.platform.deeplink.parse("whatsapp://5491122334455?text=hey") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert number_only.kind == wf.platform.deeplink.LinkKind.Chat
     assert number_only.phone == "5491122334455"
     assert number_only.text == "hey"
 
-    let web_send = wf.platform.deeplink.parse("https://web.whatsapp.com/send?phone=5491122334455&text=web") ?? return
+    let web_send = match wf.platform.deeplink.parse("https://web.whatsapp.com/send?phone=5491122334455&text=web") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert web_send.kind == wf.platform.deeplink.LinkKind.Chat
     assert web_send.text == "web"
 
-    let api = wf.platform.deeplink.parse("https://api.whatsapp.com/send?phone=5491122334455&text=api%21") ?? return
+    let api = match wf.platform.deeplink.parse("https://api.whatsapp.com/send?phone=5491122334455&text=api%21") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert api.kind == wf.platform.deeplink.LinkKind.Chat
     assert api.text == "api!"
 }
 
 test "deeplink classifies groups, channels and resolve codes" {
-    let group = wf.platform.deeplink.parse("https://chat.whatsapp.com/ABCDEFGHIJK") ?? return
+    let group = match wf.platform.deeplink.parse("https://chat.whatsapp.com/ABCDEFGHIJK") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert group.kind == wf.platform.deeplink.LinkKind.GroupInvite
     assert group.code == "ABCDEFGHIJK"
 
     assert wf.platform.deeplink.parse("https://chat.whatsapp.com/short") is Option.None
 
-    let group_scheme = wf.platform.deeplink.parse("whatsapp://chat?code=ABCDEFGHIJK") ?? return
+    let group_scheme = match wf.platform.deeplink.parse("whatsapp://chat?code=ABCDEFGHIJK") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert group_scheme.kind == wf.platform.deeplink.LinkKind.GroupInvite
     assert group_scheme.code == "ABCDEFGHIJK"
     assert wf.platform.deeplink.parse("whatsapp://chat?code=abc") is Option.None
 
-    let channel = wf.platform.deeplink.parse("https://whatsapp.com/channel/0029Vabc") ?? return
+    let channel = match wf.platform.deeplink.parse("https://whatsapp.com/channel/0029Vabc") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert channel.kind == wf.platform.deeplink.LinkKind.Channel
     assert channel.code == "0029Vabc"
 
-    let wa_channel = wf.platform.deeplink.parse("https://wa.me/channel/xyz") ?? return
+    let wa_channel = match wf.platform.deeplink.parse("https://wa.me/channel/xyz") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert wa_channel.kind == wf.platform.deeplink.LinkKind.Channel
     assert wa_channel.code == "xyz"
 
-    let scheme_channel = wf.platform.deeplink.parse("whatsapp://channel/XYZ") ?? return
+    let scheme_channel = match wf.platform.deeplink.parse("whatsapp://channel/XYZ") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert scheme_channel.kind == wf.platform.deeplink.LinkKind.Channel
     assert scheme_channel.code == "XYZ"
 
-    let resolved = wf.platform.deeplink.parse("https://wa.me/message/CODE123") ?? return
+    let resolved = match wf.platform.deeplink.parse("https://wa.me/message/CODE123") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert resolved.kind == wf.platform.deeplink.LinkKind.Resolve
     assert resolved.code == "CODE123"
 
-    let qr = wf.platform.deeplink.parse("https://wa.me/qr/QRCODE") ?? return
+    let qr = match wf.platform.deeplink.parse("https://wa.me/qr/QRCODE") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert qr.kind == wf.platform.deeplink.LinkKind.Resolve
     assert qr.code == "QRCODE"
 
-    let scheme_message = wf.platform.deeplink.parse("whatsapp://message/XYZ") ?? return
+    let scheme_message = match wf.platform.deeplink.parse("whatsapp://message/XYZ") {
+        Option.Some(value) => value,
+        Option.None => {
+            assert false
+            return
+        }
+    }
     assert scheme_message.kind == wf.platform.deeplink.LinkKind.Resolve
     assert scheme_message.code == "XYZ"
 
@@ -391,6 +481,42 @@ test "mic stop idle writes a valid empty WAV on Windows" {
             assert std.bytes.load_u32_le(bytes, 40u64) == 0u32
         } else {
             assert !wf.platform.mic_stop_wav("")
+        }
+    }
+}
+
+test "mic pause and resume are safe when idle" {
+    provide { wf.platform.WinPlatform } {
+        assert wf.platform.mic_level() == 0
+        assert !wf.platform.mic_pause()
+        assert !wf.platform.mic_resume()
+        assert wf.platform.mic_level() == 0
+    }
+}
+
+test "tray labels close-to-tray and quitting are safe while inactive" {
+    provide { wf.platform.WinPlatform } {
+        wf.platform.tray_set_labels("Abrir Whatfast", "Salir")
+        wf.platform.tray_set_labels("", "")
+        wf.platform.tray_set_close_to_tray(true)
+        wf.platform.tray_set_close_to_tray(false)
+        wf.platform.tray_set_quitting(true)
+        wf.platform.tray_set_quitting(false)
+        assert !wf.platform.tray_show_main()
+        assert wf.platform.tray_poll() == wf.platform.TRAY_ACTION_NONE
+    }
+}
+
+test "pick folder and autostart keep safe API signatures" {
+    provide { wf.platform.WinPlatform } {
+        if std.os.target() is .Windows {
+            // Skipped at runtime: opening the folder picker is modal. The call
+            // below is still type-checked and autostart rejects an empty path
+            // without touching HKCU.
+            assert !wf.platform.set_autostart(true, "")
+        } else {
+            assert wf.platform.dialogs.pick_folder("Select folder") is Option.None
+            assert !wf.platform.set_autostart(true, "")
         }
     }
 }

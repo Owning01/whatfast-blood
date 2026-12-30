@@ -3,5 +3,6 @@ Package {
     version: "0.2.32"
     deps: [
         Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "wf.agents", source: .Path { path: "../agents" } }
     ]
 }

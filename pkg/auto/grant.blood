@@ -40,9 +40,14 @@ pub fn Scope.covers(scope: Scope, needed: Scope) -> bool {
 }
 
 /// Which chats a grant covers.
+///
+/// `groups` says whether groups are covered. The list of allowed chats is
+/// held by the variant: `All` is `allow: None` and `List` is
+/// `allow: Some(chats)`. The default field values keep old call sites
+/// working while letting every combination match the Rust oracle.
 pub enum ChatFilter {
-    All,
-    List { chats: Vec<str> },
+    All { groups: bool = true },
+    List { chats: Vec<str>, groups: bool = true },
 }
 
 /// Every chat, groups included.
@@ -50,17 +55,27 @@ pub fn ChatFilter.all() -> ChatFilter {
     ChatFilter.All
 }
 
-/// Only these chats.
+/// Only these chats, groups included when they are in the list.
 pub fn ChatFilter.only(move chats: Vec<str>) -> ChatFilter {
     ChatFilter.List { chats: chats }
 }
 
+/// Every direct chat, groups left out.
+pub fn ChatFilter.direct() -> ChatFilter {
+    ChatFilter.All { groups: false }
+}
+
+/// A filter that covers no chat at all.
+pub fn ChatFilter.closed() -> ChatFilter {
+    ChatFilter.List { chats: [], groups: false }
+}
+
 /// Whether the chat is inside the filter.
 pub fn ChatFilter.allows(filter: ChatFilter, chat_id: str, is_group: bool) -> bool {
-    let _ = is_group
     match filter {
-        .All => true,
-        .List { chats } => {
+        .All { groups } => !(is_group && !groups),
+        .List { chats, groups } => {
+            if is_group && !groups { return false }
             for allowed in chats {
                 if allowed == chat_id { return true }
             }
@@ -91,17 +106,16 @@ priv fn grant_json_quote(text: str) -> str {
     out
 }
 
-@derive(std.Json)
-priv struct GrantChatFilterWire {
-    allow: Option<Vec<str>> = .None,
-    groups: bool = false,
-}
-
 /// The filter as the column keeps it.
 pub fn ChatFilter.to_json(filter: ChatFilter) -> str {
     match filter {
-        .All => "{\"allow\":null,\"groups\":true}",
-        .List { chats } => {
+        .All { groups } => {
+            let out = "{\"allow\":null,\"groups\":"
+            out.push(if groups { "true" } else { "false" })
+            out.push("}")
+            out
+        },
+        .List { chats, groups } => {
             let out = "{\"allow\":["
             let first = true
             for chat in chats {
@@ -109,7 +123,9 @@ pub fn ChatFilter.to_json(filter: ChatFilter) -> str {
                 first = false
                 out.push(grant_json_quote(chat))
             }
-            out.push("],\"groups\":true}")
+            out.push("],\"groups\":")
+            out.push(if groups { "true" } else { "false" })
+            out.push("}")
             out
         },
     }
@@ -118,12 +134,39 @@ pub fn ChatFilter.to_json(filter: ChatFilter) -> str {
 /// The filter back from its column. A column that cannot be read covers
 /// nothing: the failure has to close the door, never open it.
 pub fn ChatFilter.from_json(text: str) -> ChatFilter {
-    let decoded = try { std.json.decode<GrantChatFilterWire>(text)? } catch {
-        std.json.Bad { .. } => return ChatFilter.List { chats: [] },
+    let closed = ChatFilter.List { chats: [], groups: false }
+    let root = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => return closed,
     }
-    match decoded.allow {
-        .Some(chats) => ChatFilter.List { chats: chats },
-        .None => ChatFilter.All,
+    if !root.is_object() { return closed }
+    let groups: bool = match root.get_view("groups") {
+        .Some(value) => value.as_bool() ?? false,
+        .None => false,
+    }
+    match root.get_view("allow") {
+        .None => closed,
+        .Some(allow) => {
+            if allow.is_null() {
+                return ChatFilter.All { groups: groups }
+            }
+            if allow.is_array() {
+                let chats: Vec<str> = []
+                for index in 0..allow.len() {
+                    match allow.at_view(index) {
+                        .Some(item) => {
+                            if item.as_str() is .Some(text_value) {
+                                chats.push(text_value.clone())
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+                return ChatFilter.List { chats: chats, groups: groups }
+            }
+            closed
+        },
     }
 }
 
@@ -205,7 +248,7 @@ pub struct Grant {
 pub fn Grant.default() -> Grant {
     Grant {
         scope: Scope.Read,
-        chats: ChatFilter.List { chats: [] },
+        chats: ChatFilter.List { chats: [], groups: false },
         per_hour: 20u16,
         window: .Some(Window.prudent()),
         humanize: true,

@@ -171,10 +171,10 @@ pub fn swap_rule_priority(
     second: wf.auto.AutoReplyRule,
     now_ms: i64,
 ) -> Result<(), str> needs { std.sys.Env, std.sys.Fs } {
+    let _ = now_ms
     let db = open_db()?
     let outcome: Result<(), str> = try {
-        let _ = wf.auto.upsert_autoreply_rule(mut db, first.clone(), now_ms)?
-        let _ = wf.auto.upsert_autoreply_rule(mut db, second.clone(), now_ms)?
+        wf.auto.swap_autoreply_rule_priority(mut db, first.id, second.id)?
         .Ok(())
     } catch {
         e => .Err("${e}"),
@@ -593,12 +593,26 @@ pub fn remove_harness_guide(id: str) -> Result<bool, str> needs { std.sys.Env, s
     removed
 }
 
-/// Conecta un harness: token, fila en agents.db con su permiso y servidor MCP.
-pub fn install_harness(
+/// El resultado de conectar un harness.
+///
+/// El token y la fila del perfil se guardan antes de registrar el servidor
+/// MCP. Si la configuracion del cliente no se puede escribir, el agente ya
+/// quedo conectado y el error de registro viaja aparte.
+pub struct HarnessInstall {
+    /// Si el token y la fila del perfil quedaron guardados.
+    pub connected: bool
+    /// El reporte del registro MCP, cuando se escribio.
+    pub report: Option<wf.agents.Report> = Option.None
+    /// El error de la configuracion del harness, cuando fallo.
+    pub error: Option<str> = Option.None
+}
+
+/// Conecta un harness y separa la fila del perfil del registro MCP.
+pub fn install_harness_detailed(
     id: str,
     grant: wf.auto.Grant,
     now_ms: i64,
-) -> Result<wf.agents.Report, str> needs {
+) -> Result<HarnessInstall, str> needs {
     std.sys.Env,
     std.sys.Fs,
     std.sys.Process,
@@ -638,11 +652,22 @@ pub fn install_harness(
     }
     wf.auto.close(move db)
     saved?
-    register_harness(spec.id.clone(), exe)
+    match register_harness(spec.id.clone(), exe) {
+        .Ok(report) => Result.Ok(HarnessInstall {
+            connected: true
+            report: Option.Some(report)
+            error: Option.None
+        }),
+        .Err(error) => Result.Ok(HarnessInstall {
+            connected: true
+            report: Option.None
+            error: Option.Some(error)
+        }),
+    }
 }
 
-/// Alias de install_harness con el nombre de la accion de la pantalla.
-pub fn connect_harness(
+/// Conecta un harness: token, fila en agents.db con su permiso y servidor MCP.
+pub fn install_harness(
     id: str,
     grant: wf.auto.Grant,
     now_ms: i64,
@@ -652,7 +677,28 @@ pub fn connect_harness(
     std.sys.Process,
     std.sys.Random,
 } {
-    install_harness(id, grant, now_ms)
+    let outcome = install_harness_detailed(id, grant, now_ms)?
+    match outcome.report {
+        .Some(report) => Result.Ok(report),
+        .None => Result.Err(outcome.error ?? "the MCP configuration could not be written"),
+    }
+}
+
+/// Alias de install_harness con el nombre de la accion de la pantalla.
+///
+/// Devuelve el resultado detallado para que la pantalla sepa que el agente
+/// quedo conectado aunque el registro MCP haya fallado.
+pub fn connect_harness(
+    id: str,
+    grant: wf.auto.Grant,
+    now_ms: i64,
+) -> Result<HarnessInstall, str> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} {
+    install_harness_detailed(id, grant, now_ms)
 }
 
 /// Desconecta un harness: revoca su fila, borra su token y limpia el servidor.

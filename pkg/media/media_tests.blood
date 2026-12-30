@@ -175,13 +175,14 @@ test "audio WAV containers parse back and playback plans route transcode" {
     assert plan_wav.wav_path == "C:/voz/nota.WAV"
 
     let args = wf.media.audio.transcode_args("in.webm", "out.wav")
-    assert args.len() == 14
+    assert args.len() == 16
     assert args[1] == "-loglevel" && args[2] == "error"
     assert args[4] == "-i" && args[5] == "in.webm"
     assert args[6] == "-vn" && args[7] == "-ac" && args[8] == "1"
     assert args[9] == "-ar" && args[10] == "44100"
     assert args[11] == "-c:a" && args[12] == "pcm_s16le"
-    assert args[13] == "out.wav"
+    assert args[13] == "-t" && args[14] == "4"
+    assert args[15] == "out.wav"
 }
 
 test "recording thresholds, ffmpeg args and Opus resampling" {

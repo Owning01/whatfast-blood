@@ -605,6 +605,97 @@ test "guard identifies agents enforces grants and filters lists" {
     }
 }
 
+test "direct grant lists direct chats but not groups" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-direct")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let direct_id = "ana@s.whatsapp.net"
+        let group_id = "equipo@g.us"
+        let grant = wf.auto.Grant {
+            scope: .Read,
+            chats: wf.auto.ChatFilter.All { groups: false },
+            per_hour: 0u16,
+            window: .None,
+            humanize: false,
+        }
+        {
+            let adb = wf.auto.open(std.path.join(dir, "agents.db"))?
+            defer wf.auto.close(move adb)
+            wf.auto.connect_agent(mut adb, "claude", "desktop", grant.clone(), "secret", 1_000i64)?
+        }
+
+        // Guard.filter cuts group chats out of a ListChats response for a Direct grant.
+        let all: std.Vec<wf.protocol.Chat> = []
+        all.push(sample_chat(direct_id, "Ana"))
+        all.push(wf.protocol.Chat {
+            id: group_id.clone(),
+            kind: .Group,
+            title: "Equipo".clone(),
+            transport_jid: group_id.clone(),
+        })
+        all.push(sample_chat("familia@g.us", "Familia"))
+        let response = wf.protocol.RpcResponse {
+            result: .Some(wf.protocol.RpcResponse_Result.ListChats(wf.protocol.ListChatsResponse {
+                chats: all.clone(),
+                total_count: all.len(),
+            })),
+        }
+        let guard = wf.wa.Guard.new(dir, 0i32)
+        let who = match guard.identify("claude", "secret") {
+            .Agent { id, .. } => wf.wa.Who.Agent { id: id.clone(), grant: grant.clone() },
+            _ => {
+                assert false
+                wf.wa.Who.Denied("unexpected".clone())
+            },
+        }
+        let filtered = guard.filter(who, response)
+        match filtered.result.clone() {
+            .Some(.ListChats(list)) => {
+                assert list.chats.len() == 1u64
+                assert list.chats[0].id == direct_id
+                assert list.total_count == 1u64
+            },
+            _ => assert false,
+        }
+
+        // The server's list_chats RPC applies the same filter end to end.
+        {
+            let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat(direct_id, "Ana"))?
+            db.upsert_chat(wf.protocol.Chat {
+                id: group_id.clone(),
+                kind: .Group,
+                title: "Equipo".clone(),
+                transport_jid: group_id.clone(),
+            })?
+        }
+        let srv = wf.wa.Server.open(dir, false)?
+        defer wf.wa.Server.close(move srv)
+        let hello = srv.handle(request_env(1u64, .Hello(wf.protocol.HelloRequest {
+            desktop_version: "test",
+            minimum_protocol_version: 1u32,
+            maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            agent_id: "claude",
+            agent_token: "secret",
+        })))
+        match result_of(hello) {
+            .Some(.Hello(_)) => (),
+            _ => assert false,
+        }
+        let listed = srv.handle(request_env(2u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        match result_of(listed) {
+            .Some(.ListChats(resp)) => {
+                assert resp.chats.len() == 1u64
+                assert resp.chats[0].id == direct_id
+                assert resp.total_count == 1u64
+            },
+            _ => assert false,
+        }
+    }
+}
+
 test "guides refuse agents and unknown harnesses" {
     provide { std.sys.Host } {
         let code = try {
@@ -2098,5 +2189,940 @@ test "server repair local cache returns an error on write failure and recovers" 
                 _ => assert false,
             }
         }
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// Handshake, status listing and schema version guard
+// ---------------------------------------------------------------------------
+
+test "server enforces handshake protocol version and non-empty envelopes" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-handshake")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let srv = wf.wa.Server.open(dir, false)?
+        defer wf.wa.Server.close(move srv)
+
+        let before = srv.handle(request_env(1u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        assert error_code_of(before) == "handshake_required"
+        match result_of(before) {
+            .Some(.Error(err)) => assert err.message == "Hello must be the first request",
+            _ => assert false,
+        }
+
+        // An envelope without a body and a request without an inner request
+        // are invalid before and after the handshake.
+        let empty_body = wf.protocol.Envelope {
+            protocol_version: wf.protocol.PROTOCOL_VERSION,
+            request_id: 2u64,
+            body: .None,
+        }
+        assert error_code_of(srv.handle(empty_body)) == "invalid_argument"
+
+        let empty_inner = wf.protocol.Envelope {
+            protocol_version: wf.protocol.PROTOCOL_VERSION,
+            request_id: 3u64,
+            body: .Some(wf.protocol.Envelope_Body.Request(wf.protocol.RpcRequest { request: .None })),
+        }
+        let inner_answer = srv.handle(empty_inner)
+        assert error_code_of(inner_answer) == "invalid_argument"
+        match result_of(inner_answer) {
+            .Some(.Error(err)) => assert err.message == "empty request",
+            _ => assert false,
+        }
+
+        // A Hello whose range excludes the desktop protocol is refused and
+        // does not leave the connection handshaken.
+        let too_new = srv.handle(request_env(4u64, .Hello(wf.protocol.HelloRequest {
+            desktop_version: "test",
+            minimum_protocol_version: wf.protocol.PROTOCOL_VERSION + 1u32,
+            maximum_protocol_version: wf.protocol.PROTOCOL_VERSION + 1u32,
+        })))
+        assert error_code_of(too_new) == "unsupported_protocol"
+        let too_old = srv.handle(request_env(5u64, .Hello(wf.protocol.HelloRequest {
+            desktop_version: "test",
+            minimum_protocol_version: 1u32,
+            maximum_protocol_version: wf.protocol.PROTOCOL_VERSION - 1u32,
+        })))
+        assert error_code_of(too_old) == "unsupported_protocol"
+        let still_unidentified = srv.handle(request_env(6u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        assert error_code_of(still_unidentified) == "handshake_required"
+
+        let hello = srv.handle(request_env(7u64, .Hello(wf.protocol.HelloRequest {
+            desktop_version: "test",
+            minimum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+            maximum_protocol_version: wf.protocol.PROTOCOL_VERSION,
+        })))
+        match result_of(hello) {
+            .Some(.Hello(resp)) => assert resp.protocol_version == wf.protocol.PROTOCOL_VERSION,
+            _ => assert false,
+        }
+
+        // After Hello, an envelope with the wrong protocol version fails.
+        let wrong_envelope = wf.protocol.Envelope {
+            protocol_version: wf.protocol.PROTOCOL_VERSION + 1u32,
+            request_id: 8u64,
+            body: .Some(wf.protocol.Envelope_Body.Request(wf.protocol.RpcRequest {
+                request: .Some(.ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })),
+            })),
+        }
+        let wrong_answer = srv.handle(wrong_envelope)
+        assert error_code_of(wrong_answer) == "unsupported_protocol"
+        match result_of(wrong_answer) {
+            .Some(.Error(err)) => assert err.message == "envelope protocol version mismatch",
+            _ => assert false,
+        }
+
+        let valid = srv.handle(request_env(9u64, .ListChats(wf.protocol.ListChatsRequest { limit: 10u32 })))
+        match result_of(valid) {
+            .Some(.ListChats(_)) => (),
+            _ => assert false,
+        }
+    }
+}
+
+test "list_statuses_since filters reactions and revoked rows by transport and orders newest first" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-status-since")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            let rows: Vec<wf.protocol.Message> = []
+            rows.push(wf.protocol.Message {
+                id: "a-old",
+                chat_id: "status@broadcast",
+                sender_id: "ana@s.whatsapp.net",
+                sender_name: "Ana",
+                timestamp_ms: 10_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "viejo estado" })),
+            })
+            rows.push(wf.protocol.Message {
+                id: "b-1",
+                chat_id: "status@broadcast",
+                sender_id: "bob@s.whatsapp.net",
+                sender_name: "Bob",
+                timestamp_ms: 20_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "de bob" })),
+            })
+            rows.push(wf.protocol.Message {
+                id: "a-new",
+                chat_id: "status@broadcast",
+                sender_id: "ana@s.whatsapp.net",
+                sender_name: "Ana",
+                timestamp_ms: 25_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "nuevo estado" })),
+            })
+            // A status stored under another chat id but carried by the
+            // status@broadcast transport address.
+            rows.push(wf.protocol.Message {
+                id: "t-1",
+                chat_id: "estado-trans@s.whatsapp.net",
+                sender_id: "trans@s.whatsapp.net",
+                sender_name: "Trans",
+                timestamp_ms: 30_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "por transport" })),
+            })
+            rows.push(wf.protocol.Message {
+                id: "react-row",
+                chat_id: "status@broadcast",
+                sender_id: "react@s.whatsapp.net",
+                timestamp_ms: 40_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "reaccion" })),
+            })
+            rows.push(wf.protocol.Message {
+                id: "old-status",
+                chat_id: "status@broadcast",
+                sender_id: "old@s.whatsapp.net",
+                timestamp_ms: 4_000i64,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "caducado" })),
+            })
+            rows.push(wf.protocol.Message {
+                id: "revoked-row",
+                chat_id: "status@broadcast",
+                sender_id: "revoked@s.whatsapp.net",
+                timestamp_ms: 35_000i64,
+                revoked: true,
+                status: .Sent,
+                content: .Some(.Text(wf.protocol.TextContent { text: "borrado" })),
+            })
+            for row in rows {
+                let _ = db.upsert_message(row)?
+            }
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("UPDATE messages SET transport_jid='status@broadcast' WHERE id='t-1'")?
+            let _ = raw.exec("UPDATE messages SET kind='reaction' WHERE id='react-row'")?
+        }
+        let db = wf.wa.ChatDb.open(path)?
+        defer wf.wa.ChatDb.close(move db)
+        let groups = db.list_statuses_since(5_000i64)?
+        assert groups.len() == 3u64
+        assert groups[0u64].sender_id == "trans@s.whatsapp.net"
+        assert groups[0u64].messages.len() == 1u64
+        assert groups[0u64].messages[0u64].id == "t-1"
+        assert groups[1u64].sender_id == "ana@s.whatsapp.net"
+        assert groups[1u64].sender_name == "Ana"
+        assert groups[1u64].messages.len() == 2u64
+        assert groups[1u64].messages[0u64].id == "a-new"
+        assert groups[1u64].messages[1u64].id == "a-old"
+        assert groups[2u64].sender_id == "bob@s.whatsapp.net"
+        assert groups[2u64].messages[0u64].id == "b-1"
+        let total: u64 = 0u64
+        for group in groups {
+            for message in group.messages {
+                assert message.id != "react-row"
+                assert message.id != "old-status"
+                assert message.id != "revoked-row"
+                total += 1u64
+            }
+        }
+        assert total == 4u64
+    }
+}
+
+test "list_statuses_since caps at 500 rows newest first and skips reactions" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-status-cap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+            db.upsert_chat(sample_chat("status@broadcast", "Estados"))?
+        }
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("BEGIN")?
+            for i in 0..520u64 {
+                let id = "bulk-${i}"
+                let text = "estado ${i}"
+                let ts: i64 = 10_000i64 + i.to_i64()
+                let _ = raw.exec_params(
+                    "INSERT INTO messages(id,chat_jid,transport_jid,sender_jid,text,timestamp,from_me,status,kind,revoked) VALUES(?,?,?,?,?,?,0,1,'text',0)",
+                    [
+                        bsqlite.OwnedVal.text(id),
+                        bsqlite.OwnedVal.text("status@broadcast"),
+                        bsqlite.OwnedVal.text("status@broadcast"),
+                        bsqlite.OwnedVal.text("bulk@s.whatsapp.net"),
+                        bsqlite.OwnedVal.text(text),
+                        bsqlite.OwnedVal.Int(ts),
+                    ],
+                )?
+            }
+            let _ = raw.exec_params(
+                "INSERT INTO messages(id,chat_jid,transport_jid,sender_jid,text,timestamp,from_me,status,kind,revoked) VALUES(?,?,?,?,?,?,0,1,'reaction',0)",
+                [
+                    bsqlite.OwnedVal.text("bulk-reaction"),
+                    bsqlite.OwnedVal.text("status@broadcast"),
+                    bsqlite.OwnedVal.text("status@broadcast"),
+                    bsqlite.OwnedVal.text("bulk@s.whatsapp.net"),
+                    bsqlite.OwnedVal.text("reaccion"),
+                    bsqlite.OwnedVal.Int(100_000i64),
+                ],
+            )?
+            let _ = raw.exec_params(
+                "INSERT INTO messages(id,chat_jid,transport_jid,sender_jid,text,timestamp,from_me,status,kind,revoked) VALUES(?,?,?,?,?,?,0,1,'text',0)",
+                [
+                    bsqlite.OwnedVal.text("bulk-top"),
+                    bsqlite.OwnedVal.text("status@broadcast"),
+                    bsqlite.OwnedVal.text("status@broadcast"),
+                    bsqlite.OwnedVal.text("bulk@s.whatsapp.net"),
+                    bsqlite.OwnedVal.text("mas nuevo"),
+                    bsqlite.OwnedVal.Int(100_001i64),
+                ],
+            )?
+            let _ = raw.exec("COMMIT")?
+        }
+        let db = wf.wa.ChatDb.open(path)?
+        defer wf.wa.ChatDb.close(move db)
+        let groups = db.list_statuses_since(0i64)?
+        assert groups.len() == 1u64
+        let messages = groups[0u64].messages.clone()
+        assert messages.len() == 500u64
+        assert messages[0u64].id == "bulk-top"
+        assert messages[1u64].id == "bulk-519"
+        assert messages[499u64].id == "bulk-21"
+    }
+}
+
+test "schema version never stamps 4 when messages_fts is missing" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-schema-guard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = std.path.join(std.r#test.TempDir.path(tmp), "chats.db")
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+        }
+        // Remove the FTS table and its triggers, if this engine created them,
+        // then poison schema_version with the newer value and reopen.
+        {
+            let raw = bsqlite.Database.open_rw(path)?
+            defer bsqlite.Database.close(move raw)
+            let _ = raw.exec("DROP TRIGGER IF EXISTS messages_fts_ai")?
+            let _ = raw.exec("DROP TRIGGER IF EXISTS messages_fts_ad")?
+            let _ = raw.exec("DROP TRIGGER IF EXISTS messages_fts_au")?
+            let _ = raw.exec("DROP TABLE IF EXISTS messages_fts")?
+            let _ = raw.exec("UPDATE schema_version SET version=4")?
+            let poisoned = raw.query("SELECT version FROM schema_version")?
+            assert rs_i64(poisoned, 0u64, 0u64) == 4i64
+        }
+        {
+            let db = wf.wa.ChatDb.open(path)?
+            defer wf.wa.ChatDb.close(move db)
+        }
+        let raw = bsqlite.Database.open_rw(path)?
+        defer bsqlite.Database.close(move raw)
+        let fts = raw.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_fts'")?
+        let version_rs = raw.query("SELECT version FROM schema_version")?
+        let version = rs_i64(version_rs, 0u64, 0u64)
+        if fts.len() == 0u64 {
+            assert version == 2i64
+        } else {
+            assert version == 4i64
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Direct schedule operations
+// ---------------------------------------------------------------------------
+
+priv fn schedule_put_user(
+    guard: wf.wa.Guard,
+    mut db: wf.wa.ChatDb,
+    request: wf.protocol.SchedulePutRequest,
+    now_ms: i64,
+) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } {
+    match try wf.wa.schedule_put(guard, mut db, .User, request, now_ms) {
+        .Ok(value) => value,
+        .Err(denied) => wf.protocol.RpcResponse {
+            result: .Some(.Error(wf.protocol.RpcError {
+                code: denied.code.clone(),
+                message: denied.message.clone(),
+                retryable: false,
+            })),
+        },
+    }
+}
+
+priv fn schedule_pause_user(
+    guard: wf.wa.Guard,
+    mut db: wf.wa.ChatDb,
+    id: i64,
+    paused: bool,
+    now_ms: i64,
+) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } {
+    match try wf.wa.schedule_pause(guard, mut db, .User, wf.protocol.SchedulePauseRequest { id: id, paused: paused }, now_ms) {
+        .Ok(value) => value,
+        .Err(denied) => wf.protocol.RpcResponse {
+            result: .Some(.Error(wf.protocol.RpcError {
+                code: denied.code.clone(),
+                message: denied.message.clone(),
+                retryable: false,
+            })),
+        },
+    }
+}
+
+priv fn schedule_remove_user(
+    guard: wf.wa.Guard,
+    id: i64,
+) -> wf.protocol.RpcResponse needs { std.sys.Fs } {
+    match try wf.wa.schedule_remove(guard, .User, wf.protocol.ScheduleRemoveRequest { id: id }) {
+        .Ok(value) => value,
+        .Err(denied) => wf.protocol.RpcResponse {
+            result: .Some(.Error(wf.protocol.RpcError {
+                code: denied.code.clone(),
+                message: denied.message.clone(),
+                retryable: false,
+            })),
+        },
+    }
+}
+
+priv fn schedule_put_error(resp: wf.protocol.RpcResponse) -> str {
+    match resp.result.clone() {
+        .Some(.SchedulePut(value)) => value.error.clone(),
+        .Some(.Error(err)) => "error:${err.code}:${err.message}",
+        _ => "unexpected schedule response",
+    }
+}
+
+priv fn schedule_put_value(resp: wf.protocol.RpcResponse) -> Option<wf.protocol.Schedule> {
+    match resp.result.clone() {
+        .Some(.SchedulePut(value)) => value.schedule.clone(),
+        _ => .None,
+    }
+}
+
+priv fn schedule_pause_value(resp: wf.protocol.RpcResponse) -> Option<wf.protocol.Schedule> {
+    match resp.result.clone() {
+        .Some(.SchedulePause(value)) => value.schedule.clone(),
+        _ => .None,
+    }
+}
+
+priv fn schedule_remove_value(resp: wf.protocol.RpcResponse) -> bool {
+    match resp.result.clone() {
+        .Some(.ScheduleRemove(value)) => value.removed,
+        _ => false,
+    }
+}
+
+priv fn schedule_list_user(
+    guard: wf.wa.Guard,
+    mut db: wf.wa.ChatDb,
+) -> wf.protocol.RpcResponse needs { std.sys.Fs, std.sys.Clock } {
+    match try wf.wa.schedule_list(guard, mut db, .User, wf.protocol.ScheduleListRequest {}) {
+        .Ok(value) => value,
+        .Err(denied) => wf.protocol.RpcResponse {
+            result: .Some(.Error(wf.protocol.RpcError {
+                code: denied.code.clone(),
+                message: denied.message.clone(),
+                retryable: false,
+            })),
+        },
+    }
+}
+
+test "wa schedules validate fields agents and update existing tasks" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-sched-validate")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
+        defer wf.wa.ChatDb.close(move db)
+        db.upsert_chat(sample_chat("ana@s.whatsapp.net", "Ana"))?
+        let guard = wf.wa.Guard.new(dir, 0)
+        let now = 1_700_000_000_000i64
+        let future = now + 3_600_000i64
+
+        let invalid_kind = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "weekly",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_kind = schedule_put_user(guard, mut db, invalid_kind, now)
+        assert schedule_put_error(r_kind.clone()) == "a task is either `once` or `cron`"
+
+        let invalid_output = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "email",
+        }
+        let r_output = schedule_put_user(guard, mut db, invalid_output, now)
+        assert schedule_put_error(r_output.clone()) == "a task answers with `read`, `draft` or `send`"
+
+        let bad_window = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+            window: "8am-5pm",
+        }
+        let r_window = schedule_put_user(guard, mut db, bad_window, now)
+        assert schedule_put_error(r_window.clone()) == "`8am-5pm` is not a window; it looks like 08:00-23:00"
+
+        let once_without_at = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: 0i64,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_once = schedule_put_user(guard, mut db, once_without_at, now)
+        assert schedule_put_error(r_once.clone()) == "a task that runs once needs an instant ahead"
+
+        let once_past = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: now,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_past = schedule_put_user(guard, mut db, once_past, now)
+        assert schedule_put_error(r_past.clone()) == "a task that runs once needs an instant ahead"
+
+        let bad_cron = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "cron",
+            cron: "not a cron",
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_cron = schedule_put_user(guard, mut db, bad_cron, now)
+        assert schedule_put_error(r_cron.clone()) == "`not a cron` is not a cron of five fields"
+
+        let unknown_agent = wf.protocol.SchedulePutRequest {
+            agent_id: "mystery-bot",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_agent = schedule_put_user(guard, mut db, unknown_agent, now)
+        assert schedule_put_error(r_agent.clone()) == "`mystery-bot` is not a harness this build knows"
+
+        let no_headless = wf.protocol.SchedulePutRequest {
+            agent_id: "cursor",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_cursor = schedule_put_user(guard, mut db, no_headless, now)
+        assert schedule_put_error(r_cursor.clone()) == "Cursor has no headless mode, so it cannot run a task"
+
+        // __direct__ is accepted and the saved row echoes its wire shape.
+        let valid_once = wf.protocol.SchedulePutRequest {
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_once_ok = schedule_put_user(guard, mut db, valid_once, now)
+        assert schedule_put_error(r_once_ok.clone()) == ""
+        let once_id: i64 = match schedule_put_value(r_once_ok) {
+            .Some(schedule) => {
+                assert schedule.id > 0i64
+                assert schedule.agent_id == "__direct__"
+                assert schedule.chat_id == "ana@s.whatsapp.net"
+                assert schedule.chat_title == "Ana"
+                assert schedule.kind == "once"
+                assert schedule.at_ms == future
+                assert schedule.next_at_ms == future
+                assert schedule.output == "draft"
+                assert schedule.window == ""
+                assert schedule.prompt == "Resumime el chat"
+                assert !schedule.paused
+                schedule.id
+            },
+            .None => {
+                assert false
+                0i64
+            },
+        }
+
+        // A known harness with headless mode runs cron tasks with a window.
+        let valid_cron = wf.protocol.SchedulePutRequest {
+            agent_id: "claude-code",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "cron",
+            cron: "0 9 * * *",
+            prompt: "Buen día",
+            output: "send",
+            window: "08:00-23:00",
+        }
+        let r_cron_ok = schedule_put_user(guard, mut db, valid_cron, now)
+        assert schedule_put_error(r_cron_ok.clone()) == ""
+        let cron_id: i64 = match schedule_put_value(r_cron_ok) {
+            .Some(schedule) => {
+                assert schedule.id > 0i64
+                assert schedule.agent_id == "claude-code"
+                assert schedule.kind == "cron"
+                assert schedule.cron == "0 9 * * *"
+                assert schedule.output == "send"
+                assert schedule.window == "08:00-23:00"
+                assert schedule.next_at_ms > now
+                schedule.id
+            },
+            .None => {
+                assert false
+                0i64
+            },
+        }
+
+        let missing_update = wf.protocol.SchedulePutRequest {
+            id: 999_999i64,
+            agent_id: "__direct__",
+            chat_id: "ana@s.whatsapp.net",
+            kind: "once",
+            at_ms: future,
+            prompt: "Resumime el chat",
+            output: "draft",
+        }
+        let r_missing = schedule_put_user(guard, mut db, missing_update, now)
+        assert schedule_put_error(r_missing.clone()) == "the task 999999 does not exist"
+
+        let listed = schedule_list_user(guard, mut db)
+        match listed.result.clone() {
+            .Some(.ScheduleList(value)) => {
+                assert value.schedules.len() == 2u64
+                for row in value.schedules {
+                    assert row.chat_title == "Ana"
+                }
+            },
+            _ => assert false,
+        }
+
+        // Agents cannot edit the schedules of the profile.
+        let agent_who = wf.wa.Who.Agent { id: "claude", grant: wf.auto.Grant.default() }
+        let denied_code = try {
+            let _ = wf.wa.schedule_put(guard, mut db, agent_who, wf.protocol.SchedulePutRequest {
+                agent_id: "__direct__",
+                chat_id: "ana@s.whatsapp.net",
+                kind: "once",
+                at_ms: future,
+                prompt: "Resumime el chat",
+                output: "draft",
+            }, now)?
+            ""
+        } catch { d => d.code.clone() }
+        assert denied_code == "forbidden"
+
+        // Pausing keeps the row; resuming recalculates the next turn.
+        let paused_cron = schedule_pause_user(guard, mut db, cron_id, true, now)
+        match schedule_pause_value(paused_cron) {
+            .Some(schedule) => {
+                assert schedule.paused
+                assert schedule.next_at_ms > now
+            },
+            .None => assert false,
+        }
+        let stored_before = match try guard.schedule(cron_id) {
+            .Ok(found) => match found {
+                .Some(row) => row,
+                .None => {
+                    assert false
+                    wf.auto.Schedule {}
+                },
+            },
+            .Err(_) => {
+                assert false
+                wf.auto.Schedule {}
+            },
+        }
+        let old_next: i64 = match stored_before.next_at_ms {
+            .Some(value) => value,
+            .None => {
+                assert false
+                0i64
+            },
+        }
+        let resume_now = old_next + 1_000i64
+        let resumed_cron = schedule_pause_user(guard, mut db, cron_id, false, resume_now)
+        match schedule_pause_value(resumed_cron) {
+            .Some(schedule) => {
+                assert !schedule.paused
+                assert schedule.next_at_ms > resume_now
+                assert schedule.next_at_ms != old_next
+            },
+            .None => assert false,
+        }
+
+        // A once task resumed after its instant has no next turn.
+        let paused_once = schedule_pause_user(guard, mut db, once_id, true, now)
+        match schedule_pause_value(paused_once) {
+            .Some(schedule) => assert schedule.paused,
+            .None => assert false,
+        }
+        let resumed_once = schedule_pause_user(guard, mut db, once_id, false, future + 1_000i64)
+        match schedule_pause_value(resumed_once) {
+            .Some(schedule) => {
+                assert !schedule.paused
+                assert schedule.next_at_ms == 0i64
+            },
+            .None => assert false,
+        }
+
+        let missing_pause = try {
+            let _ = wf.wa.schedule_pause(guard, mut db, .User, wf.protocol.SchedulePauseRequest { id: 424_242i64, paused: true }, now)?
+            ""
+        } catch { d => d.code.clone() }
+        assert missing_pause == "not_found"
+
+        // Removing an unknown id reports false, existing ids true once.
+        let remove_unknown = schedule_remove_user(guard, 424_242i64)
+        assert !schedule_remove_value(remove_unknown)
+        let remove_once = schedule_remove_user(guard, once_id)
+        assert schedule_remove_value(remove_once)
+        let remove_again = schedule_remove_user(guard, once_id)
+        assert !schedule_remove_value(remove_again)
+        let left = schedule_list_user(guard, mut db)
+        match left.result.clone() {
+            .Some(.ScheduleList(value)) => assert value.schedules.len() == 1u64,
+            _ => assert false,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Auto-reply planning
+// ---------------------------------------------------------------------------
+
+test "autoreply_plan enforces freshness scopes delay clamps and cooldowns" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-wa-autoreply")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let now = 1_700_000_000_000i64
+
+        let agents_path = std.path.join(dir, "agents.db")
+        let rule_ids: Vec<i64> = []
+        {
+            let auto_db = wf.auto.open(agents_path)?
+            defer wf.auto.close(move auto_db)
+            wf.auto.save_autoreply_config(mut auto_db, wf.auto.AutoReplyConfig {
+                enabled: true,
+                scope: .Direct,
+                skip_archived: true,
+                skip_muted: true,
+                away_enabled: false,
+                delay_secs: 2u8,
+                quote_reply: true,
+            })?
+            let created_id = wf.auto.upsert_autoreply_rule(mut auto_db, wf.auto.AutoReplyRule {
+                enabled: true,
+                priority: 1i64,
+                name: "Precio",
+                triggers: "precio, cuánto",
+                match_mode: .Contains,
+                reply_text: "Hola {nombre}, sale 10",
+                cooldown_secs: 60i64,
+            }, now)?
+            assert created_id > 0i64
+            rule_ids.push(created_id)
+        }
+        let rule_id = rule_ids[0u64]
+
+        let guard = wf.wa.Guard.new(dir, 0)
+        let db = wf.wa.ChatDb.open(std.path.join(dir, "chats.db"))?
+        defer wf.wa.ChatDb.close(move db)
+
+        db.upsert_chat(sample_chat("ana@s.whatsapp.net", "Ana"))?
+        db.upsert_chat(sample_chat("edge@s.whatsapp.net", "Edge"))?
+        db.upsert_chat(sample_chat("cool@s.whatsapp.net", "Cool"))?
+        db.upsert_chat(sample_chat("d0@s.whatsapp.net", "Delay zero"))?
+        db.upsert_chat(sample_chat("d10@s.whatsapp.net", "Delay high"))?
+        db.upsert_chat(sample_chat("disabled@s.whatsapp.net", "Disabled"))?
+        db.upsert_chat(sample_chat("nomatch@s.whatsapp.net", "No match"))?
+        let archived_chat = sample_chat("arch@s.whatsapp.net", "Archivado")
+        archived_chat.archived = true
+        db.upsert_chat(archived_chat)?
+        let muted_chat = sample_chat("mute@s.whatsapp.net", "Silenciado")
+        muted_chat.muted = true
+        db.upsert_chat(muted_chat)?
+        let group_chat = sample_chat("grupo@g.us", "Grupo")
+        group_chat.kind = .Group
+        db.upsert_chat(group_chat)?
+        let chosen_chat = sample_chat("lid-123@lid", "Elegido")
+        chosen_chat.transport_jid = "5491100000000@s.whatsapp.net"
+        db.upsert_chat(chosen_chat)?
+        db.upsert_chat(sample_chat("otro@s.whatsapp.net", "Otro"))?
+
+        // Messages from this device and revoked messages never plan a reply.
+        let mine = text_message("ana@s.whatsapp.net", "m-own", "precio", now, true)
+        assert wf.wa.autoreply_plan(guard, mut db, mine, now).is_none()
+        let revoked = text_message("ana@s.whatsapp.net", "m-rev", "precio", now, false)
+        revoked.revoked = true
+        assert wf.wa.autoreply_plan(guard, mut db, revoked, now).is_none()
+
+        // Ignored chats are dropped before the chat lookup.
+        let status_msg = text_message("status@broadcast", "m-status", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, status_msg, now).is_none()
+        let newsletter_msg = text_message("canal@newsletter", "m-news", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, newsletter_msg, now).is_none()
+        let broadcast_msg = text_message("avisos@broadcast", "m-broadcast", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, broadcast_msg, now).is_none()
+        let empty_chat_msg = text_message("", "m-empty-chat", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, empty_chat_msg, now).is_none()
+
+        // Non-positive instants and stale messages are refused; the exact
+        // 120 second boundary still replies.
+        let zero_ts = text_message("ana@s.whatsapp.net", "m-zero", "precio", 0i64, false)
+        assert wf.wa.autoreply_plan(guard, mut db, zero_ts, now).is_none()
+        let stale = text_message("ana@s.whatsapp.net", "m-stale", "precio", now - 120_001i64, false)
+        assert wf.wa.autoreply_plan(guard, mut db, stale, now).is_none()
+        let edge = text_message("edge@s.whatsapp.net", "m-edge", "precio", now - 120_000i64, false)
+        match wf.wa.autoreply_plan(guard, mut db, edge, now) {
+            .Some(plan) => {
+                assert plan.text == "Hola Ana, sale 10"
+                assert plan.rule_key == "rule:${rule_id}"
+                assert !plan.is_away
+            },
+            .None => assert false,
+        }
+
+        // A message with no content cannot be answered.
+        let empty_content = text_message("ana@s.whatsapp.net", "m-none", "precio", now, false)
+        empty_content.content = .None
+        assert wf.wa.autoreply_plan(guard, mut db, empty_content, now).is_none()
+
+        // A disabled service skips everything.
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: false,
+            scope: .Direct,
+            skip_archived: true,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 2u8,
+            quote_reply: true,
+        })
+        let when_off = text_message("disabled@s.whatsapp.net", "m-off", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, when_off, now).is_none()
+
+        // Re-enable with the base configuration for the next checks.
+        let base_cfg = wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Direct,
+            skip_archived: true,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 2u8,
+            quote_reply: true,
+        }
+        assert guard.save_autoreply_config(base_cfg)
+
+        // Archived and muted chats follow the skip flags.
+        let arch_msg = text_message("arch@s.whatsapp.net", "m-arch", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, arch_msg, now).is_none()
+        let mute_msg = text_message("mute@s.whatsapp.net", "m-mute", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, mute_msg, now).is_none()
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Direct,
+            skip_archived: false,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 2u8,
+            quote_reply: true,
+        })
+        let arch_msg_ok = text_message("arch@s.whatsapp.net", "m-arch-ok", "precio", now, false)
+        match wf.wa.autoreply_plan(guard, mut db, arch_msg_ok, now) {
+            .Some(plan) => assert plan.rule_key == "rule:${rule_id}",
+            .None => assert false,
+        }
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Direct,
+            skip_archived: true,
+            skip_muted: false,
+            away_enabled: false,
+            delay_secs: 2u8,
+            quote_reply: true,
+        })
+        let mute_msg_ok = text_message("mute@s.whatsapp.net", "m-mute-ok", "precio", now, false)
+        match wf.wa.autoreply_plan(guard, mut db, mute_msg_ok, now) {
+            .Some(plan) => assert plan.rule_key == "rule:${rule_id}",
+            .None => assert false,
+        }
+        assert guard.save_autoreply_config(base_cfg)
+
+        // Direct scope skips groups, and a text without a trigger skips too.
+        let group_msg = text_message("grupo@g.us", "m-group", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, group_msg, now).is_none()
+        let nomatch_msg = text_message("nomatch@s.whatsapp.net", "m-nomatch", "hola", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, nomatch_msg, now).is_none()
+
+        // A direct chat that names the sender gets the filled rule reply.
+        let ana_msg = text_message("ana@s.whatsapp.net", "m-ana", "Cuanto sale el precio", now, false)
+        ana_msg.sender_name = "Beto"
+        match wf.wa.autoreply_plan(guard, mut db, ana_msg, now) {
+            .Some(plan) => {
+                assert plan.text == "Hola Beto, sale 10"
+                assert plan.quote_reply
+                assert plan.delay_secs == 2u8
+                assert plan.rule_key == "rule:${rule_id}"
+                assert plan.rule_id == rule_id
+                assert !plan.is_away
+            },
+            .None => assert false,
+        }
+
+        // Cooldown: the second message inside the window is dropped, and at
+        // the exact cooldown boundary it replies again.
+        let cool_first = text_message("cool@s.whatsapp.net", "m-cool-1", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, cool_first, now).is_some()
+        let cool_second = text_message("cool@s.whatsapp.net", "m-cool-2", "precio", now + 1_000i64, false)
+        assert wf.wa.autoreply_plan(guard, mut db, cool_second, now + 1_000i64).is_none()
+        let cool_boundary = text_message("cool@s.whatsapp.net", "m-cool-3", "precio", now + 60_000i64, false)
+        assert wf.wa.autoreply_plan(guard, mut db, cool_boundary, now + 60_000i64).is_some()
+
+        // Delay values are clamped into 1..10 seconds on the plan.
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Direct,
+            skip_archived: true,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 0u8,
+            quote_reply: false,
+        })
+        let d0_msg = text_message("d0@s.whatsapp.net", "m-d0", "precio", now, false)
+        match wf.wa.autoreply_plan(guard, mut db, d0_msg, now) {
+            .Some(plan) => {
+                assert plan.delay_secs == 1u8
+                assert !plan.quote_reply
+            },
+            .None => assert false,
+        }
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Direct,
+            skip_archived: true,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 255u8,
+            quote_reply: true,
+        })
+        let d10_msg = text_message("d10@s.whatsapp.net", "m-d10", "precio", now, false)
+        match wf.wa.autoreply_plan(guard, mut db, d10_msg, now) {
+            .Some(plan) => assert plan.delay_secs == 10u8,
+            .None => assert false,
+        }
+
+        // Chosen scope checks the transport address of the stored chat, not
+        // only the message chat_id.
+        let chosen: Vec<str> = []
+        chosen.push("5491100000000@s.whatsapp.net")
+        assert guard.save_autoreply_config(wf.auto.AutoReplyConfig {
+            enabled: true,
+            scope: .Chosen,
+            chosen_chats: chosen,
+            skip_archived: true,
+            skip_muted: true,
+            away_enabled: false,
+            delay_secs: 3u8,
+            quote_reply: true,
+        })
+        let chosen_msg = text_message("lid-123@lid", "m-chosen", "precio", now, false)
+        match wf.wa.autoreply_plan(guard, mut db, chosen_msg, now) {
+            .Some(plan) => {
+                assert plan.rule_key == "rule:${rule_id}"
+                assert plan.delay_secs == 3u8
+            },
+            .None => assert false,
+        }
+        let other_msg = text_message("otro@s.whatsapp.net", "m-other", "precio", now, false)
+        assert wf.wa.autoreply_plan(guard, mut db, other_msg, now).is_none()
     }
 }

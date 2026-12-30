@@ -331,6 +331,9 @@ pub struct ConversationState {
     /// Estado de la nota de voz activa (sincronizado por el shell con
     /// wf.app.audio.VoiceState/VoicePlayer).
     pub voice: wf.app.audio.VoiceState = wf.app.audio.VoiceState.default()
+    /// Velocidad preferida del chip de las notas de voz cuando ninguna suena
+    /// (1x, 1.5x o 2x); el shell la sincroniza con app.voice.
+    pub voice_preferred_speed: f32 = 1.0
     /// Transcripcion local de la nota de voz activa (whisper).
     pub voice_transcript: wf.app.audio.TranscriptionState = wf.app.audio.TranscriptionState.idle()
     /// Emojis a color ya subidos (snapshot que estampa el shell).
@@ -2595,6 +2598,26 @@ priv fn open_reaction_details_state(
 // Update
 // ---------------------------------------------------------------------------
 
+/// Rutea un evento del panel de emojis a la conversacion: en modo reaccion,
+/// elegir un emoji o quitar la reaccion propia va directo a la reaccion del
+/// mensaje (no al compositor); el resto sigue yendo al panel.
+pub fn emoji_panel_routed(move msg: wf.app.emoji_panel.EmojiMsg, reaction: bool) -> ConversationMsg {
+    match move msg {
+        .PickEmoji { emoji } if reaction => ConversationMsg.PickEmoji { emoji: emoji.clone() },
+        .RemoveReaction if reaction => ConversationMsg.RemoveReaction,
+        .SearchChanged { text } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.SearchChanged { text: text.clone() } },
+        .SelectCategory { category } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.SelectCategory { category: category } },
+        .PickEmoji { emoji } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.PickEmoji { emoji: emoji.clone() } },
+        .HoverEmoji { emoji } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.HoverEmoji { emoji: emoji.clone() } },
+        .ScrollChanged { offset } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.ScrollChanged { offset: offset } },
+        .SelectTab { tab } => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.SelectTab { tab: tab } },
+        .RemoveReaction => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.RemoveReaction },
+        .Open => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.Open },
+        .Toggle => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.Toggle },
+        .Close => ConversationMsg.OpenEmoji { msg: wf.app.emoji_panel.EmojiMsg.Close },
+    }
+}
+
 /// Procesa un evento de la conversacion y devuelve lo que debe hacer la app.
 pub fn update(
     mut state: ConversationState,
@@ -3528,10 +3551,22 @@ pub fn update(
                     Option.None => ConversationAction.None,
                 }
                 .VoiceSpeed => match voice_action_target(store, message_id.clone()) {
-                    Option.Some((chat_id, _path, _duration)) => ConversationAction.VoiceSpeed {
-                        chat_id: chat_id
-                        message_id: message_id
-                        speed: wf.app.audio.next_speed(state.voice.speed)
+                    Option.Some((chat_id, _path, _duration)) => {
+                        let active_voice = wf.app.audio.VoiceState.is_on(
+                            state.voice.clone(),
+                            (chat_id.clone(), message_id.clone()),
+                        )
+                        let current = if active_voice { state.voice.speed } else { state.voice_preferred_speed }
+                        let next = wf.app.audio.next_speed(current)
+                        state.voice_preferred_speed = next
+                        if active_voice {
+                            state.voice.speed = next
+                        }
+                        ConversationAction.VoiceSpeed {
+                            chat_id: chat_id
+                            message_id: message_id
+                            speed: next
+                        }
                     },
                     Option.None => ConversationAction.None,
                 }
@@ -3739,10 +3774,22 @@ pub fn update(
         },
         .VoiceSpeed { message_id } => {
             match voice_action_target(store, message_id.clone()) {
-                Option.Some((chat_id, _path, _duration)) => ConversationAction.VoiceSpeed {
-                    chat_id: chat_id
-                    message_id: message_id
-                    speed: wf.app.audio.next_speed(state.voice.speed)
+                Option.Some((chat_id, _path, _duration)) => {
+                    let active_voice = wf.app.audio.VoiceState.is_on(
+                        state.voice.clone(),
+                        (chat_id.clone(), message_id.clone()),
+                    )
+                    let current = if active_voice { state.voice.speed } else { state.voice_preferred_speed }
+                    let next = wf.app.audio.next_speed(current)
+                    state.voice_preferred_speed = next
+                    if active_voice {
+                        state.voice.speed = next
+                    }
+                    ConversationAction.VoiceSpeed {
+                        chat_id: chat_id
+                        message_id: message_id
+                        speed: next
+                    }
                 },
                 Option.None => ConversationAction.None,
             }
@@ -4606,9 +4653,14 @@ pub fn draw_footer_with_messages(
         if state.emoji_panel.open {
             let emoji_state = state.emoji_panel.clone()
             emoji_state.scrolls = state.scrolls.clone()
+            let reaction_routing = state.emoji_panel.reaction_mode
+                || match state.reaction_target.clone() {
+                    Option.Some(.Reaction { .. }) => true,
+                    _ => false,
+                }
             v.scope(
                 "emoji-panel-scope",
-                { move m => ConversationMsg.OpenEmoji { msg: move m } },
+                { move m => emoji_panel_routed(move m, reaction_routing) },
                 { mut child =>
                     wf.app.emoji_panel.draw(
                         mut child,
@@ -5928,6 +5980,15 @@ pub fn message_bubble_ctx_with_cluster(
     } else {
         store.chats.clone()
     }
+    let voice_key = (chat.id.clone(), message.id.clone())
+    let voice_on = wf.app.audio.VoiceState.is_on(state.voice.clone(), voice_key.clone())
+    let voice_view = if voice_on {
+        state.voice.clone()
+    } else {
+        let idle = wf.app.audio.VoiceState.default()
+        idle.speed = state.voice_preferred_speed
+        idle
+    }
     wf.app.message_view.BubbleCtx {
         pal: pal
         catalog: catalog.clone()
@@ -5964,18 +6025,14 @@ pub fn message_bubble_ctx_with_cluster(
         )
         bot_pictures: state.bot_pictures.clone()
         bot_picture_failures: state.bot_picture_failures.clone()
-        voice_active: wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone()))
-        voice_state: if wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone())) {
-            state.voice.clone()
-        } else {
-            wf.app.audio.VoiceState.default()
-        }
+        voice_active: voice_on
+        voice_state: voice_view
         voice_now_ms: if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
-        voice_wave: match wf.app.audio.VoiceState.wave_for(state.voice, (chat.id.clone(), message.id.clone())) {
+        voice_wave: match wf.app.audio.VoiceState.wave_for(state.voice, voice_key) {
             Option.Some(values) => values,
             Option.None => Vec<f32>.new(),
         }
-        voice_transcript: if wf.app.audio.VoiceState.is_on(state.voice, (chat.id.clone(), message.id.clone())) {
+        voice_transcript: if voice_on {
             state.voice_transcript.clone()
         } else {
             wf.app.audio.TranscriptionState.idle()
@@ -6043,7 +6100,9 @@ priv fn draw_voice_controls_for_message(
     let voice_view = if active {
         state.voice.clone()
     } else {
-        wf.app.audio.VoiceState.default()
+        let idle = wf.app.audio.VoiceState.default()
+        idle.speed = state.voice_preferred_speed
+        idle
     }
     let wave: Vec<f32> = match wf.app.audio.VoiceState.wave_for(state.voice.clone(), voice_key) {
         Option.Some(values) => values,

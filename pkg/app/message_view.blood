@@ -1221,6 +1221,15 @@ pub fn location_target(location: wf.protocol.LocationContent) -> str {
     "https://www.openstreetmap.org/?mlat=${coord_text(location.latitude)}&mlon=${coord_text(location.longitude)}"
 }
 
+/// El enlace que abre una tarjeta de ubicacion de un mensaje, o None si el
+/// mensaje no es una ubicacion. El shell lo usa al tocar la burbuja.
+pub fn location_open_target(m: wf.protocol.Message) -> Option<str> {
+    match m.content {
+        .Some(.Location(location)) => Option<str>.Some(location_target(location)),
+        _ => Option<str>.None,
+    }
+}
+
 /// El nombre y el telefono de la vCard de un contacto.
 pub struct ContactInfo {
     pub name: str = ""
@@ -1300,6 +1309,54 @@ pub fn contact_info(contact: wf.protocol.ContactContent) -> ContactInfo {
         contact.display_name.clone()
     }
     ContactInfo { name: final_name, phone: phone }
+}
+
+/// El telefono (waid o digitos) que abre la primera tarjeta de contacto con
+/// numero, o None. Para varias tarjetas usar contact_open_phone_at.
+pub fn contact_open_phone(m: wf.protocol.Message) -> Option<str> {
+    match m.content {
+        .Some(.Contacts(contacts)) => {
+            for i in 0..contacts.contacts.len() {
+                let info = contact_info(contacts.contacts[i].clone())
+                match info.phone {
+                    .Some(phone) => return Option<str>.Some(phone),
+                    .None => (),
+                }
+            }
+            Option<str>.None
+        }
+        _ => Option<str>.None,
+    }
+}
+
+/// El telefono de la tarjeta de contacto en index, o None.
+pub fn contact_open_phone_at(m: wf.protocol.Message, index: u64) -> Option<str> {
+    match m.content {
+        .Some(.Contacts(contacts)) => {
+            if index >= contacts.contacts.len() {
+                return Option<str>.None
+            }
+            match contact_info(contacts.contacts[index].clone()).phone {
+                .Some(phone) => Option<str>.Some(phone),
+                .None => Option<str>.None,
+            }
+        }
+        _ => Option<str>.None,
+    }
+}
+
+/// La vCard cruda de la tarjeta de contacto en index, o None (respaldo para
+/// copiarla cuando la vCard no trae telefono).
+pub fn contact_vcard_at(m: wf.protocol.Message, index: u64) -> Option<str> {
+    match m.content {
+        .Some(.Contacts(contacts)) => {
+            if index >= contacts.contacts.len() {
+                return Option<str>.None
+            }
+            Option<str>.Some(contacts.contacts[index].vcard.clone())
+        }
+        _ => Option<str>.None,
+    }
 }
 
 /// El titulo de la tarjeta de un contacto: su nombre o "Contact".

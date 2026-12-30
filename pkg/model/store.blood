@@ -718,14 +718,18 @@ pub fn Store.apply_reaction(mut store: Store, reaction: wf.protocol.Reaction, re
         let msg = list[i].clone()
         let stale = false
         for j in 0..msg.reactions.len() {
-            if msg.reactions[j].sender_id == reaction.sender_id && msg.reactions[j].timestamp_ms > reaction.timestamp_ms {
+            let same_owner = msg.reactions[j].sender_id == reaction.sender_id
+                || (reaction.from_me && msg.reactions[j].from_me)
+            if same_owner && msg.reactions[j].timestamp_ms > reaction.timestamp_ms {
                 stale = true
             }
         }
         if !stale {
             let kept: Vec<wf.protocol.Reaction> = []
             for j in 0..msg.reactions.len() {
-                if msg.reactions[j].sender_id != reaction.sender_id {
+                let same_owner = msg.reactions[j].sender_id == reaction.sender_id
+                    || (reaction.from_me && msg.reactions[j].from_me)
+                if !same_owner {
                     kept.push(msg.reactions[j].clone())
                 }
             }

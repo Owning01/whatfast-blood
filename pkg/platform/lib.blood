@@ -52,6 +52,7 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     fn wf_win_open_file_dialog(title: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_open_file_dialog";
     fn wf_win_open_files_dialog(title: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_open_files_dialog";
     fn wf_win_save_file_dialog(title: [u8], default_name: [u8], filter: [u8], mut out: [u8]) -> i32 = "wf_win_save_file_dialog";
+    fn wf_win_pick_folder_dialog(title: [u8], mut out: [u8]) -> i32 = "wf_win_pick_folder_dialog";
     fn wf_win_open_url(url: [u8]) -> i32 = "wf_win_open_url";
     fn wf_win_reveal_file(path: [u8]) -> i32 = "wf_win_reveal_file";
 
@@ -87,6 +88,8 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     // Microphone capture (winmm waveIn, 16 kHz mono 16-bit PCM).
     fn wf_win_mic_start() -> i32 = "wf_win_mic_start";
     fn wf_win_mic_level() -> i32 = "wf_win_mic_level";
+    fn wf_win_mic_pause() -> i32 = "wf_win_mic_pause";
+    fn wf_win_mic_resume() -> i32 = "wf_win_mic_resume";
     fn wf_win_mic_stop_wav(path: [u8]) -> i32 = "wf_win_mic_stop_wav";
 
     // System tray icon (Shell_NotifyIconW).
@@ -94,6 +97,13 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     fn wf_win_tray_update(tooltip: [u8], unread: i32) -> i32 = "wf_win_tray_update";
     fn wf_win_tray_poll() -> i32 = "wf_win_tray_poll";
     fn wf_win_tray_remove() -> i32 = "wf_win_tray_remove";
+    fn wf_win_tray_set_close_to_tray(enabled: i32) -> i32 = "wf_win_tray_set_close_to_tray";
+    fn wf_win_tray_set_labels(open_label: [u8], quit_label: [u8]) -> i32 = "wf_win_tray_set_labels";
+    fn wf_win_tray_show_main() -> i32 = "wf_win_tray_show_main";
+    fn wf_win_tray_set_quitting(quitting: i32) -> i32 = "wf_win_tray_set_quitting";
+
+    // Per-user autostart (HKCU\...\Run, value "Whatfast").
+    fn wf_win_set_autostart(enabled: i32, exe_path: [u8]) -> i32 = "wf_win_set_autostart";
 
     // File drag & drop (DragAcceptFiles + WM_DROPFILES subclass).
     fn wf_win_drop_enable(hwnd: i64) -> i32 = "wf_win_drop_enable";
@@ -522,9 +532,20 @@ pub fn mic_start() -> i32 needs { WinPlatform } {
 }
 
 /// Latest microphone input level from 0 to 100 (RMS of the last chunk);
-/// 0 when idle or not recording.
+/// 0 when idle, paused or not recording.
 pub fn mic_level() -> i32 needs { WinPlatform } {
     WinPlatform.wf_win_mic_level()
+}
+
+/// Pauses an active recording without dropping captured samples.
+/// While paused the level reports 0 and queued buffers are skipped.
+pub fn mic_pause() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_mic_pause() != 0
+}
+
+/// Resumes a recording paused by mic_pause. False when idle or not paused.
+pub fn mic_resume() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_mic_resume() != 0
 }
 
 /// Stops recording and writes a valid RIFF/WAVE PCM file to `out_path`.
@@ -558,6 +579,41 @@ pub fn tray_poll() -> i32 needs { WinPlatform } {
 /// Removes the tray icon and clears its pending actions.
 pub fn tray_remove() -> bool needs { WinPlatform } {
     WinPlatform.wf_win_tray_remove() != 0
+}
+
+/// When enabled, closing the main window hides it to the tray instead of
+/// exiting; tray_set_quitting(true) lets the real close pass through.
+pub fn tray_set_close_to_tray(enabled: bool) needs { WinPlatform } {
+    let flag: i32 = if enabled { 1 } else { 0 }
+    let _ = WinPlatform.wf_win_tray_set_close_to_tray(flag)
+}
+
+/// Sets the tray context-menu labels. Empty strings restore the defaults
+/// "Open Whatfast" and "Quit".
+pub fn tray_set_labels(open_label: str, quit_label: str) needs { WinPlatform } {
+    let ob = std.bytes.of_str(open_label)
+    let qb = std.bytes.of_str(quit_label)
+    let _ = WinPlatform.wf_win_tray_set_labels(ob.view_of(), qb.view_of())
+}
+
+/// Restores, shows and focuses the main window tracked by the tray.
+pub fn tray_show_main() -> bool needs { WinPlatform } {
+    WinPlatform.wf_win_tray_show_main() != 0
+}
+
+/// Marks the process as truly quitting so WM_CLOSE is not swallowed.
+pub fn tray_set_quitting(quitting: bool) needs { WinPlatform } {
+    let flag: i32 = if quitting { 1 } else { 0 }
+    let _ = WinPlatform.wf_win_tray_set_quitting(flag)
+}
+
+/// Enables or disables running Whatfast at sign-in for the current user
+/// (HKCU\Software\Microsoft\Windows\CurrentVersion\Run, value "Whatfast").
+/// An empty exe_path with enabled=true is rejected without touching the registry.
+pub fn set_autostart(enabled: bool, exe_path: str) -> bool needs { WinPlatform } {
+    let flag: i32 = if enabled { 1 } else { 0 }
+    let b = std.bytes.of_str(exe_path)
+    WinPlatform.wf_win_set_autostart(flag, b.view_of()) != 0
 }
 
 /// Enables file drag & drop on `hwnd` (a Win32 HWND as i64): calls

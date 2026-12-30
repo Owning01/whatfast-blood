@@ -31,7 +31,7 @@ pub fn Token.as_str(token: Token) -> str {
 pub fn write(agent: str, token: Token) -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     let folder = match wf.agents.paths.agents_dir() {
         .Some(path) => path,
-        .None => fail std.sys.io(.Other { code: 1 }, ""),
+        .None => fail std.sys.io(.Other { code: 1 }, "the data folder of Whatfast is unknown"),
     }
     std.sys.Fs.make_dir_all(folder)?
     let path = std.path.join(folder, "${agent}.token")
@@ -46,8 +46,11 @@ pub fn revoke(agent: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoEr
     match wf.agents.paths.agents_dir() {
         .Some(folder) => {
             let path = std.path.join(folder, "${agent}.token")
-            if wf.agents.detect.path_exists(path) {
+            try {
                 std.sys.Fs.remove(path)?
+            } catch {
+                std.sys.IoError { kind: .NotFound, .. } => (),
+                e => fail e,
             }
         }
         .None => {}

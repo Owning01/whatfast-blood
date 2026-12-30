@@ -665,7 +665,7 @@ test "autoreply_panel: loaded, reloaded, failed errors and error messages" {
         assert state.away_message == "Fuera de horario"
         assert state.away_hours == "08:00-09:00"
 
-        // Reloaded no toca los campos.
+        // Reloaded refreshes away_message and away_hours like apply_snapshot.
         state.away_message = "editado"
         state.away_hours = "01:00-02:00"
         state.trigger = "trig"
@@ -678,8 +678,8 @@ test "autoreply_panel: loaded, reloaded, failed errors and error messages" {
         )
         assert state.rules.len() == 1u64
         assert state.rules[0u64].id == 9i64
-        assert state.away_message == "editado"
-        assert state.away_hours == "01:00-02:00"
+        assert state.away_message == "Fuera de horario"
+        assert state.away_hours == "10:00-12:00"
         assert state.trigger == "trig"
 
         let kinds: [wf.app.autoreply_panel.AutoreplyErrorKind; 8] = [

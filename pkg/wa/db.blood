@@ -35,7 +35,7 @@ priv const SCHEMA: str = """
 PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS schema_version(version INTEGER NOT NULL);
-INSERT INTO schema_version(version) SELECT 4 WHERE NOT EXISTS(SELECT 1 FROM schema_version);
+INSERT INTO schema_version(version) SELECT 2 WHERE NOT EXISTS(SELECT 1 FROM schema_version);
 CREATE TABLE IF NOT EXISTS chats(
   jid TEXT PRIMARY KEY,
   preferred_jid TEXT NOT NULL,
@@ -319,11 +319,20 @@ priv fn db_init(mut raw: bsqlite.Database) -> () needs { std.sys.Fs } fails { bs
         std.Option<bsqlite.Error>.None
     } catch { e => std.Option<bsqlite.Error>.Some(e) }
     match index_error {
-        .None => (),
         .Some(err) => match err {
             .Unsupported => (),
             _ => fail err,
         },
+        .None => (),
+    }
+    // Only stamp schema_version=4 when the trigram FTS table really exists.
+    // Leaving v4 behind while messages_fts is absent makes the Rust sidecar
+    // skip its FTS rebuild on open and silently return no search results.
+    let fts_rs = raw.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='messages_fts'")?
+    if fts_rs.len() > 0u64 {
+        let _ = raw.exec("UPDATE schema_version SET version=4 WHERE version<4")?
+    } else {
+        let _ = raw.exec("UPDATE schema_version SET version=2 WHERE version>=4")?
     }
 }
 
@@ -1466,7 +1475,7 @@ pub fn ChatDb.list_statuses(mut db: ChatDb) -> std.Vec<wf.protocol.StatusGroup> 
 /// Indexed 24h status listing (hits `messages_page_idx` and skips revoked rows).
 pub fn ChatDb.list_statuses_since(mut db: ChatDb, cutoff_ms: i64) -> std.Vec<wf.protocol.StatusGroup> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rs = db.raw.query_params(
-        "${MESSAGE_SELECT} WHERE chat_jid='status@broadcast' AND timestamp >= ? AND revoked = 0 ORDER BY timestamp ASC, id ASC",
+        "${MESSAGE_SELECT} WHERE (transport_jid = 'status@broadcast' OR chat_jid = 'status@broadcast') AND timestamp >= ? AND kind <> 'reaction' AND revoked = 0 ORDER BY timestamp DESC, id DESC LIMIT 500",
         [bsqlite.OwnedVal.Int(cutoff_ms)],
     )?
     let groups: std.Vec<wf.protocol.StatusGroup> = []

@@ -455,6 +455,31 @@ pub fn draw_with_emoji(
     mut v: ui.View<CommandPaletteMsg>,
     emoji: wf.app.emoji_color.EmojiImages,
 ) {
+    draw_with_emoji_and_avatars(
+        state,
+        chats,
+        catalog,
+        pal,
+        scale,
+        mut v,
+        emoji,
+        Map<str, ui.ImageId>.new(),
+    )
+}
+
+/// Igual que [[draw_with_emoji]] pero pinta las fotos reales de los chats
+/// cuando el shell tiene sus imagenes subidas (cached_avatar_images). Si la
+/// clave no esta en el mapa cae al avatar de iniciales.
+pub fn draw_with_emoji_and_avatars(
+    state: CommandPaletteState,
+    chats: [wf.protocol.Chat],
+    catalog: wf.i18n.Catalog,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    mut v: ui.View<CommandPaletteMsg>,
+    emoji: wf.app.emoji_color.EmojiImages,
+    avatars: Map<str, ui.ImageId>,
+) {
     let matches = palette_matches(state.query.clone(), chats, catalog.clone())
     let commands = matches.commands.clone()
     let chat_results = matches.chats.clone()
@@ -586,7 +611,11 @@ pub fn draw_with_emoji(
                                 .Some(idx) => idx == cmd_count + i,
                                 .None => false,
                             }
-                            draw_chat_row(mut v, i, chat, selected, pal, scale, item_st, emoji.clone())
+                            let image_id = match avatars.lookup_str(chat.id.clone()) {
+                                .Some(id) => id,
+                                .None => ui.ImageId.none()
+                            }
+                            draw_chat_row(mut v, i, chat, selected, pal, scale, item_st, emoji.clone(), image_id)
                         }
                     }
                     if total == 0u64 {
@@ -657,6 +686,7 @@ priv fn draw_chat_row(
     scale: f32,
     item_st: ui.StyleId,
     emoji: wf.app.emoji_color.EmojiImages,
+    image_id: ui.ImageId,
 ) {
     let st = row_style(mut v, selected, pal, scale)
     let key = "palette-chat-${index}"
@@ -672,7 +702,7 @@ priv fn draw_chat_row(
         style: st
     }, { mut v =>
         v.on_click(CommandPaletteMsg.ExecuteChat { chat_id: id.clone() })
-        wf.app.uix.avatar_circle(mut v, "av", chat.id.clone(), title.clone(), 20.0 * scale, pal.is_dark, ui.ImageId.none())
+        wf.app.uix.avatar_circle(mut v, "av", chat.id.clone(), title.clone(), 20.0 * scale, pal.is_dark, image_id)
         v.col("title-wrap", ui.Box { w: .Fill, h: .Hug }, { mut v =>
             wf.app.emoji_color.text_box_with_emoji(
                 mut v,

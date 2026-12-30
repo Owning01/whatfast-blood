@@ -1,0 +1,1806 @@
+namespace wf.app.parity_auto_tests
+
+// Stage 3 parity tests: grants security, auto-reply DB, audit sends, Quick Ask,
+// agent draft band plus drafts.json, ask/runner, harness connect and shell
+// Schedules real responses. Every DB test opens a real agents.db in TempDir.
+
+priv fn seed_env(dir: str) needs { std.sys.Env.TestControl } {
+    std.sys.Env.Test.set("WHATFAST_DATA_DIR", dir.clone())
+    std.sys.Env.Test.set("WHATFAST_CONFIG_DIR", dir.clone())
+    std.sys.Env.Test.set("LOCALAPPDATA", dir.clone())
+    std.sys.Env.Test.set("APPDATA", dir.clone())
+    std.sys.Env.Test.set("HOME", dir.clone())
+    std.sys.Env.Test.set("USERPROFILE", dir.clone())
+    std.sys.Env.Test.set("XDG_DATA_HOME", dir.clone())
+    std.sys.Env.Test.set("XDG_CONFIG_HOME", dir.clone())
+    std.sys.Env.Test.set("PATH", dir.clone())
+    std.sys.Env.Test.set("PATHEXT", ".EXE;.CMD;.BAT".clone())
+}
+
+priv fn rule_of(
+    id: i64,
+    enabled: bool,
+    priority: i64,
+    name: str,
+    triggers: str,
+    mode: wf.auto.MatchMode,
+    reply: str,
+    cooldown: i64,
+) -> wf.auto.AutoReplyRule {
+    wf.auto.AutoReplyRule {
+        id: id
+        enabled: enabled
+        priority: priority
+        name: name.clone()
+        triggers: triggers.clone()
+        match_mode: mode
+        reply_text: reply.clone()
+        cooldown_secs: cooldown
+        created_ms: 0i64
+    }
+}
+
+priv fn draft_of(
+    id: i64,
+    agent: str,
+    chat: str,
+    text: str,
+    state: wf.auto.DraftState,
+) -> wf.auto.Draft {
+    wf.auto.Draft {
+        id: id
+        agent_id: agent.clone()
+        chat_id: chat.clone()
+        text: text.clone()
+        state: state
+    }
+}
+
+priv fn composer_base() -> wf.app.composer.ComposerState {
+    let state = wf.app.composer.ComposerState.new()
+    state.store.set_connection_state(wf.protocol.ConnectionState.Connected)
+    state
+}
+
+priv fn composer_add_chat(mut state: wf.app.composer.ComposerState, id: str, kind: wf.protocol.ChatKind) {
+    state.store.upsert_chat(wf.protocol.Chat { id: id.clone(), title: id.clone(), kind: kind.clone() })
+}
+
+priv fn composer_use_chat(mut state: wf.app.composer.ComposerState, id: str, kind: wf.protocol.ChatKind) {
+    composer_add_chat(mut state, id.clone(), kind.clone())
+    state.store.select_chat(id.clone())
+}
+
+priv fn two_agents() -> Vec<wf.app.quick_ask.AskAgent> {
+    let list: Vec<wf.app.quick_ask.AskAgent> = []
+    list.push(wf.app.quick_ask.AskAgent { id: "a1".clone(), name: "Agente 1".clone() })
+    list.push(wf.app.quick_ask.AskAgent { id: "a2".clone(), name: "Agente 2".clone() })
+    list
+}
+
+priv fn make_shell_app() -> wf.app.shell.App {
+    let backend = wf.protocol.FakeBackend.new(wf.protocol.FakeConfig {
+        profile_dir: "".clone()
+        pairing: false
+        performance_fixture: false
+        live_events: false
+        now_ms: 1_770_000_000_000i64
+    })
+    wf.app.shell.App.new(backend, wf.i18n.Catalog.fallback(), "".clone(), 0i32)
+}
+
+priv fn loaded_shell_app() -> wf.app.shell.App needs { std.sys.Fs, std.sys.Clock } {
+    let app = make_shell_app()
+    let _ = app.bootstrap()
+    app
+}
+
+priv fn list_ids(rules: Vec<wf.auto.AutoReplyRule>) -> Vec<i64> {
+    let ids: Vec<i64> = []
+    for i in 0..rules.len() {
+        ids.push(rules[i].id)
+    }
+    ids
+}
+
+priv fn find_rule_id(rules: Vec<wf.auto.AutoReplyRule>, id: i64) -> Option<wf.auto.AutoReplyRule> {
+    for i in 0..rules.len() {
+        if rules[i].id == id {
+            return Option.Some(rules[i].clone())
+        }
+    }
+    Option<wf.auto.AutoReplyRule>.None
+}
+
+priv fn seed_grant_first_phase(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let grant = wf.auto.Grant {
+        scope: .Draft
+        chats: wf.auto.ChatFilter.All { groups: false }
+        per_hour: 15u16
+        window: Option.Some(wf.auto.Window { start_min: 480u16, end_min: 1080u16 })
+        humanize: false
+    }
+    let db = wf.auto.open(path.clone())?
+    defer wf.auto.close(move db)
+    wf.auto.connect_agent(mut db, "agent-direct".clone(), "desktop".clone(), grant.clone(), "tok".clone(), 1_000i64)?
+    match wf.auto.agent(mut db, "agent-direct".clone())? {
+        Option.Some(before) => {
+            assert before.grant.scope == .Draft
+            assert before.grant.chats.to_json() == "{\"allow\":null,\"groups\":false}"
+            assert before.grant.chats.allows("c1@s.whatsapp.net", false)
+            assert !before.grant.chats.allows("g1@g.us", true)
+            assert before.grant.per_hour == 15u16
+            assert before.grant.humanize == false
+            match before.grant.window {
+                Option.Some(window) => {
+                    assert window.start_min == 480u16
+                    assert window.end_min == 1080u16
+                },
+                Option.None => assert false,
+            }
+            let (stored_mode, stored_checked) = wf.app.agents_panel.mode_of(before.grant.chats.clone())
+            assert stored_mode == .Direct
+            assert stored_checked.is_empty()
+        },
+        Option.None => assert false,
+    }
+
+    // Narrow to one direct chat without groups, then back to Direct.
+    let chosen_grant = grant.clone()
+    chosen_grant.chats = wf.auto.ChatFilter.List { chats: ["c1@s.whatsapp.net".clone()], groups: false }
+    wf.auto.set_grant(mut db, "agent-direct".clone(), chosen_grant)?
+    match wf.auto.agent(mut db, "agent-direct".clone())? {
+        Option.Some(chosen) => {
+            assert chosen.grant.chats.to_json() == "{\"allow\":[\"c1@s.whatsapp.net\"],\"groups\":false}"
+            assert chosen.grant.chats.allows("c1@s.whatsapp.net", false)
+            assert !chosen.grant.chats.allows("g1@g.us", true)
+        },
+        Option.None => assert false,
+    }
+    wf.auto.set_grant(mut db, "agent-direct".clone(), grant.clone())?
+}
+
+priv fn seed_swap_first_phase(path: str) -> (i64, i64, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = wf.auto.open(path.clone())?
+    defer wf.auto.close(move db)
+    let id1 = wf.auto.upsert_autoreply_rule(mut db, rule_of(0, true, 5i64, "A", "uno", .Contains, "uno", 60i64), 100i64)?
+    let id2 = wf.auto.upsert_autoreply_rule(mut db, rule_of(0, true, 5i64, "B", "dos", .Contains, "dos", 60i64), 200i64)?
+    let id3 = wf.auto.upsert_autoreply_rule(mut db, rule_of(0, true, 9i64, "C", "tres", .Contains, "tres", 60i64), 300i64)?
+    let initial = wf.auto.list_autoreply_rules(mut db)?
+    assert initial.len() == 3u64
+    assert list_ids(initial.clone()) == [id1, id2, id3]
+    assert initial[0].priority == 5i64
+    assert initial[1].priority == 5i64
+    assert initial[2].priority == 9i64
+
+    // Equal priorities: id1 moves below id2, giving distinct priorities.
+    wf.auto.swap_rule_priority(mut db, id1, id2)?
+    let swapped = wf.auto.list_autoreply_rules(mut db)?
+    assert list_ids(swapped.clone()) == [id2, id1, id3]
+    match find_rule_id(swapped.clone(), id1) {
+        Option.Some(rule) => assert rule.priority == 6i64,
+        Option.None => assert false,
+    }
+    match find_rule_id(swapped.clone(), id2) {
+        Option.Some(rule) => assert rule.priority == 5i64,
+        Option.None => assert false,
+    }
+    match find_rule_id(swapped.clone(), id3) {
+        Option.Some(rule) => assert rule.priority == 9i64,
+        Option.None => assert false,
+    }
+
+    // Swapping the same id or a missing id is a no-op.
+    wf.auto.swap_rule_priority(mut db, id2, id2)?
+    let same = wf.auto.list_autoreply_rules(mut db)?
+    assert list_ids(same) == [id2, id1, id3]
+    wf.auto.swap_rule_priority(mut db, id1, 9_999i64)?
+    let missing = wf.auto.list_autoreply_rules(mut db)?
+    assert list_ids(missing.clone()) == [id2, id1, id3]
+    match find_rule_id(missing, id1) {
+        Option.Some(rule) => assert rule.priority == 6i64,
+        Option.None => assert false,
+    }
+    wf.auto.swap_rule_priority(mut db, 9_999i64, id2)?
+    assert list_ids(wf.auto.list_autoreply_rules(mut db)?) == [id2, id1, id3]
+    (id1, id2, id3)
+}
+
+priv fn verify_swap_second_phase(path: str, id1: i64, id2: i64, id3: i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let reopened = wf.auto.open(path.clone())?
+    defer wf.auto.close(move reopened)
+    let persisted = wf.auto.list_autoreply_rules(mut reopened)?
+    assert list_ids(persisted.clone()) == [id2, id1, id3]
+    match find_rule_id(persisted.clone(), id1) {
+        Option.Some(rule) => assert rule.priority == 6i64,
+        Option.None => assert false,
+    }
+    // Now priorities differ (5 vs 6): plain exchange toggles them back.
+    wf.auto.swap_rule_priority(mut reopened, id2, id1)?
+    let exchanged = wf.auto.list_autoreply_rules(mut reopened)?
+    assert list_ids(exchanged.clone()) == [id1, id2, id3]
+    match find_rule_id(exchanged.clone(), id1) {
+        Option.Some(rule) => assert rule.priority == 5i64,
+        Option.None => assert false,
+    }
+    match find_rule_id(exchanged, id2) {
+        Option.Some(rule) => assert rule.priority == 6i64,
+        Option.None => assert false,
+    }
+}
+
+priv fn evaluate_autoreply_phase_one() needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let t0 = 10_000_000i64
+    let db = match wf.app.auto_host.open_db() {
+        Result.Ok(value) => value,
+        Result.Err(_) => {
+            assert false
+            return
+        },
+    }
+    defer wf.auto.close(move db)
+
+    // Own outgoing message is ignored and must not claim the cooldown.
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c1@s.whatsapp.net".clone(),
+        "Ana".clone(),
+        "precio".clone(),
+        t0,
+        true,
+        false,
+    ) is Option.None
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c1@s.whatsapp.net".clone(),
+        "Ana".clone(),
+        "¿Cuál es el PRECIO?".clone(),
+        t0,
+        false,
+        false,
+    ) == Option.Some("Cuesta Ana")
+
+    // Cooldown inside the window, and boundary allows again later.
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c1@s.whatsapp.net".clone(),
+        "Ana".clone(),
+        "precio".clone(),
+        t0 + 59_999i64,
+        false,
+        false,
+    ) is Option.None
+
+    // Exact match works only for the exact normalized text.
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c2@s.whatsapp.net".clone(),
+        "Beto".clone(),
+        "  HOLA  ".clone(),
+        t0,
+        false,
+        false,
+    ) == Option.Some("Buenas Beto")
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c3@s.whatsapp.net".clone(),
+        "Carla".clone(),
+        "hola mundo".clone(),
+        t0,
+        false,
+        false,
+    ) is Option.None
+
+    // A group is outside the Direct scope and does not consume c4's cooldown.
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c4@s.whatsapp.net".clone(),
+        "Dora".clone(),
+        "precio".clone(),
+        t0,
+        false,
+        true,
+    ) is Option.None
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c4@s.whatsapp.net".clone(),
+        "Dora".clone(),
+        "precio".clone(),
+        t0,
+        false,
+        false,
+    ) == Option.Some("Cuesta Dora")
+
+    // from_me does not consume c5's cooldown either; own message stays ignored.
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c5@s.whatsapp.net".clone(),
+        "Eva".clone(),
+        "precio".clone(),
+        t0,
+        true,
+        false,
+    ) is Option.None
+    assert wf.app.auto_host.evaluate_incoming_autoreply(
+        mut db,
+        "c5@s.whatsapp.net".clone(),
+        "Eva".clone(),
+        "precio".clone(),
+        t0,
+        false,
+        false,
+    ) == Option.Some("Cuesta Eva")
+}
+
+priv fn seed_calls_phase_one(path: str) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = wf.auto.open(path.clone())?
+    defer wf.auto.close(move db)
+    let now = 10_000_000i64
+    let cutoff = now - 3_600_000i64
+    // Old send (well over an hour old), using Call.at_ms as the timestamp.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 2_000_000i64
+        agent_id: "agent-a".clone()
+        tool: "send_text".clone()
+        chat_id: Option.Some("c1".clone())
+        ok: true
+        ms: 10i64
+        bytes: 100i64
+        detail: Option.Some("old".clone())
+    })?
+    // Just below cutoff: not counted yet.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: cutoff - 1i64
+        agent_id: "agent-a".clone()
+        tool: "send_attachment".clone()
+        ok: true
+        ms: 5i64
+        bytes: 50i64
+    })?
+    // Exactly at cutoff counts (>= since).
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: cutoff
+        agent_id: "agent-a".clone()
+        tool: "send_text".clone()
+        ok: true
+        ms: 7i64
+        bytes: 70i64
+    })?
+    // Recent image and attachment are each one send.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 7_000_000i64
+        agent_id: "agent-a".clone()
+        tool: "send_image".clone()
+        ok: true
+        ms: 8i64
+        bytes: 80i64
+    })?
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 8_000_000i64
+        agent_id: "agent-a".clone()
+        tool: "send_attachment".clone()
+        ok: true
+        ms: 9i64
+        bytes: 90i64
+    })?
+    // Failed send and non-send tools never count.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 9_000_000i64
+        agent_id: "agent-a".clone()
+        tool: "send_text".clone()
+        ok: false
+        ms: 1i64
+        bytes: 0i64
+        detail: Option.Some("forbidden".clone())
+    })?
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 9_100_000i64
+        agent_id: "agent-a".clone()
+        tool: "messages_read".clone()
+        ok: true
+        ms: 2i64
+        bytes: 20i64
+    })?
+    // Another agent's send is not counted for agent-a.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 9_200_000i64
+        agent_id: "agent-b".clone()
+        tool: "send_text".clone()
+        ok: true
+        ms: 2i64
+        bytes: 20i64
+    })?
+    // Explicit at_ms argument overrides Call.at_ms.
+    wf.auto.log_call(mut db, wf.auto.Call {
+        at_ms: 1i64
+        agent_id: "agent-a".clone()
+        tool: "send_text".clone()
+        ok: true
+        ms: 3i64
+        bytes: 30i64
+    }, 9_500_000i64)?
+
+    assert wf.auto.sends_since(mut db, "agent-a".clone(), cutoff)? == 4u32
+    assert wf.auto.sends_since(mut db, "agent-b".clone(), cutoff)? == 1u32
+    assert wf.auto.sends_since(mut db, "agent-a".clone(), 0i64)? == 6u32
+
+    let recent = wf.auto.list_calls(mut db, "agent-a".clone(), 3u32)?
+    assert recent.len() == 3u64
+    assert recent[0].at_ms == 9_500_000i64
+    assert recent[0].tool == "send_text"
+    assert recent[1].at_ms == 9_100_000i64
+    assert recent[1].tool == "messages_read"
+    assert recent[2].at_ms == 9_000_000i64
+    assert recent[2].tool == "send_text"
+    assert !recent[2].ok
+    assert recent[2].detail == Option.Some("forbidden".clone())
+    let all = wf.auto.list_calls(mut db, "agent-a".clone(), 50u32)?
+    assert all.len() == 8u64
+    let old = all[all.len() - 1u64].clone()
+    assert old.at_ms == 2_000_000i64
+    assert old.detail == Option.Some("old".clone())
+}
+
+priv fn seed_parity_drafts(path: str) -> (i64, i64, i64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = wf.auto.open(path.clone())?
+    defer wf.auto.close(move db)
+    let id1 = wf.auto.create_draft(mut db, wf.auto.Draft {
+        agent_id: "codex".clone()
+        chat_id: "c1".clone()
+        text: "texto propuesto".clone()
+        reason: Option.Some("porque si".clone())
+        confidence: Option.Some(0.8)
+        state: .Proposed
+    })?
+    let id2 = wf.auto.create_draft(mut db, wf.auto.Draft {
+        agent_id: "claude-code".clone()
+        chat_id: "c1".clone()
+        text: "otro propuesto".clone()
+        state: .Proposed
+    })?
+    let other_chat = wf.auto.create_draft(mut db, wf.auto.Draft {
+        agent_id: "codex".clone()
+        chat_id: "c2".clone()
+        text: "de otro chat".clone()
+        state: .Proposed
+    })?
+    (id1, id2, other_chat)
+}
+
+priv fn cursor_token_authorized(token: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { bsqlite.Error } {
+    let db = match wf.app.auto_host.open_db() {
+        Result.Ok(value) => value,
+        Result.Err(_) => {
+            assert false
+            return false
+        },
+    }
+    defer wf.auto.close(move db)
+    wf.auto.authorize(mut db, "cursor".clone(), token)?
+}
+
+test "parity: ChatFilter JSON shapes, fail-closed reads and groups guard" {
+    // Rust shapes: Direct is allow:null + groups:false, never a closed list.
+    let direct_text = "{\"allow\":null,\"groups\":false}"
+    let direct = wf.auto.ChatFilter.from_json(direct_text.clone())
+    assert direct.to_json() == direct_text
+    assert direct.allows("c1@s.whatsapp.net", false)
+    assert !direct.allows("c1@s.whatsapp.net", true)
+    assert !direct.allows("g1@g.us", true)
+
+    // A list with groups:false still rejects groups even when the id is listed.
+    let listed_text = "{\"allow\":[\"a@s.whatsapp.net\"],\"groups\":false}"
+    let listed = wf.auto.ChatFilter.from_json(listed_text.clone())
+    assert listed.to_json() == listed_text
+    assert listed.allows("a@s.whatsapp.net", false)
+    assert !listed.allows("b@s.whatsapp.net", false)
+    assert !listed.allows("a@s.whatsapp.net", true)
+
+    // Empty list is a closed door for direct chats and groups.
+    let empty_text = "{\"allow\":[],\"groups\":false}"
+    let empty = wf.auto.ChatFilter.from_json(empty_text.clone())
+    assert empty.to_json() == empty_text
+    assert !empty.allows("a@s.whatsapp.net", false)
+    assert !empty.allows("a@s.whatsapp.net", true)
+
+    // {} has no allow field at all: fail closed, never "everything".
+    let bare = wf.auto.ChatFilter.from_json("{}")
+    assert bare.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !bare.allows("a@s.whatsapp.net", false)
+    assert !bare.allows("g1@g.us", true)
+
+    // Missing groups defaults to false for both null and list allow.
+    let no_groups_all = wf.auto.ChatFilter.from_json("{\"allow\":null}")
+    assert no_groups_all.to_json() == "{\"allow\":null,\"groups\":false}"
+    assert no_groups_all.allows("x@s.whatsapp.net", false)
+    assert !no_groups_all.allows("x@s.whatsapp.net", true)
+    let no_groups_list = wf.auto.ChatFilter.from_json("{\"allow\":[\"a@s.whatsapp.net\"]}")
+    assert no_groups_list.to_json() == "{\"allow\":[\"a@s.whatsapp.net\"],\"groups\":false}"
+    assert no_groups_list.allows("a@s.whatsapp.net", false)
+    assert !no_groups_list.allows("a@s.whatsapp.net", true)
+
+    // Garbage, wrong root type, wrong allow type and non-bool groups fail closed.
+    let garbage = wf.auto.ChatFilter.from_json("not json")
+    assert garbage.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !garbage.allows("a", false) && !garbage.allows("g", true)
+    let array_root = wf.auto.ChatFilter.from_json("[1,2]")
+    assert array_root.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !array_root.allows("a", false)
+    let bad_allow = wf.auto.ChatFilter.from_json("{\"allow\":\"all\",\"groups\":true}")
+    assert bad_allow.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !bad_allow.allows("a", false) && !bad_allow.allows("a", true)
+    let bad_number = wf.auto.ChatFilter.from_json("{\"allow\":123,\"groups\":true}")
+    assert bad_number.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !bad_number.allows("a", false)
+    let bad_groups = wf.auto.ChatFilter.from_json("{\"allow\":null,\"groups\":\"yes\"}")
+    assert bad_groups.to_json() == "{\"allow\":null,\"groups\":false}"
+    assert bad_groups.allows("a", false) && !bad_groups.allows("a", true)
+
+    // Explicit groups:true permits groups; list still limits ids.
+    let all_groups = wf.auto.ChatFilter.from_json("{\"allow\":null,\"groups\":true}")
+    assert all_groups.to_json() == "{\"allow\":null,\"groups\":true}"
+    assert all_groups.allows("g1@g.us", true)
+    assert all_groups.allows("x@s.whatsapp.net", false)
+    let listed_groups = wf.auto.ChatFilter.from_json("{\"allow\":[\"g1@g.us\"],\"groups\":true}")
+    assert listed_groups.to_json() == "{\"allow\":[\"g1@g.us\"],\"groups\":true}"
+    assert listed_groups.allows("g1@g.us", true)
+    assert !listed_groups.allows("g2@g.us", true)
+    assert !listed_groups.allows("other@s.whatsapp.net", false)
+
+    // Constructors and the grant defaults follow the same closed-by-default rule.
+    assert wf.auto.ChatFilter.all().to_json() == "{\"allow\":null,\"groups\":true}"
+    assert wf.auto.ChatFilter.direct().to_json() == "{\"allow\":null,\"groups\":false}"
+    assert wf.auto.ChatFilter.closed().to_json() == "{\"allow\":[],\"groups\":false}"
+    let only_chats: Vec<str> = []
+    only_chats.push("a".clone())
+    only_chats.push("b".clone())
+    let only = wf.auto.ChatFilter.only(only_chats)
+    assert only.to_json() == "{\"allow\":[\"a\",\"b\"],\"groups\":true}"
+    assert only.allows("b", true)
+
+    let grant = wf.auto.Grant.default()
+    assert grant.chats.to_json() == "{\"allow\":[],\"groups\":false}"
+    assert !grant.allows("a@s.whatsapp.net", false, .Read)
+    assert grant.allows_scope(.Read)
+    assert !grant.allows_scope(.Draft)
+    assert grant.allows_at(480u16)
+    assert !grant.allows_at(1380u16)
+    let read_all = wf.auto.Grant.read_all()
+    assert read_all.chats.to_json() == "{\"allow\":null,\"groups\":true}"
+    assert read_all.allows("g1@g.us", true, .Read)
+    assert !read_all.allows("g1@g.us", true, .Send)
+    assert read_all.allows_chat("direct@s.whatsapp.net", false)
+}
+
+test "parity: Direct grant round-trips through agents_panel and real agents.db" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-grant")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir.clone(), "agents.db")
+
+        // agents_panel Direct mode is allow:null + groups:false and keeps direct chats.
+        let no_checked: Vec<str> = []
+        let direct_filter = wf.app.agents_panel.chats_of(.Direct, no_checked)
+        assert direct_filter.to_json() == "{\"allow\":null,\"groups\":false}"
+        assert direct_filter.allows("c1@s.whatsapp.net", false)
+        assert !direct_filter.allows("g1@g.us", true)
+        let (mode, checked) = wf.app.agents_panel.mode_of(direct_filter.clone())
+        assert mode == .Direct
+        assert checked.is_empty()
+        let reparsed = wf.auto.ChatFilter.from_json(direct_filter.to_json())
+        let (mode2, checked2) = wf.app.agents_panel.mode_of(reparsed)
+        assert mode2 == .Direct
+        assert checked2.is_empty()
+
+        seed_grant_first_phase(path.clone())?
+
+        // Reopen the file: the Direct grant is still Direct, not a blocked list.
+        let reopened = wf.auto.open(path.clone())?
+        defer wf.auto.close(move reopened)
+        match wf.auto.agent(mut reopened, "agent-direct".clone())? {
+            Option.Some(after) => {
+                assert after.grant.chats.to_json() == "{\"allow\":null,\"groups\":false}"
+                assert after.grant.chats.allows("any-direct@s.whatsapp.net", false)
+                assert !after.grant.chats.allows("any-group@g.us", true)
+                let (reopen_mode, reopen_checked) = wf.app.agents_panel.mode_of(after.grant.chats.clone())
+                assert reopen_mode == .Direct
+                assert reopen_checked.is_empty()
+            },
+            Option.None => assert false,
+        }
+        let all_grants = wf.auto.list_grants(mut reopened)?
+        assert all_grants.len() == 1u64
+        assert all_grants[0].grant.chats.to_json() == "{\"allow\":null,\"groups\":false}"
+    }
+}
+
+test "parity: swap_rule_priority breaks equal-priority ties and persists" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-swap")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir.clone(), "agents.db")
+
+        let (id1, id2, id3) = seed_swap_first_phase(path.clone())?
+        verify_swap_second_phase(path.clone(), id1, id2, id3)?
+
+        // The auto_host wrapper uses the same transactional DB path and equal-tie rule.
+        seed_env(dir.clone())
+        let w1 = match wf.app.auto_host.save_rule(rule_of(0, true, 3i64, "W1", "w1", .Contains, "w1", 60i64), 1_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let w2 = match wf.app.auto_host.save_rule(rule_of(0, true, 3i64, "W2", "w2", .Contains, "w2", 60i64), 1_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let before_wrap = match wf.app.auto_host.list_rules() {
+            Result.Ok(rows) => rows,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let first_w = match find_rule_id(before_wrap.clone(), w1) {
+            Option.Some(rule) => rule,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        let second_w = match find_rule_id(before_wrap.clone(), w2) {
+            Option.Some(rule) => rule,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert first_w.priority == 3i64
+        assert second_w.priority == 3i64
+        match wf.app.auto_host.swap_rule_priority(first_w, second_w, 1_100i64) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let after_wrap = match wf.app.auto_host.list_rules() {
+            Result.Ok(rows) => rows,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let moved_w1 = match find_rule_id(after_wrap.clone(), w1) {
+            Option.Some(rule) => rule,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        let moved_w2 = match find_rule_id(after_wrap, w2) {
+            Option.Some(rule) => rule,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert moved_w1.priority == 4i64
+        assert moved_w2.priority == 3i64
+        assert list_ids(match wf.app.auto_host.list_rules() {
+            Result.Ok(rows) => rows,
+            Result.Err(_) => [],
+        }) == [w2, w1, id1, id2, id3]
+    }
+}
+
+test "parity: apply_reload refreshes away_message and away_hours from real agents.db" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-reload")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        let cfg = wf.auto.AutoReplyConfig {
+            enabled: true
+            scope: .Chosen
+            chosen_chats: ["c1@s.whatsapp.net".clone()]
+            skip_archived: false
+            away_enabled: true
+            away_message: "Estoy fuera, {nombre}".clone()
+            away_schedule: .OutsideWindow
+            away_window: "08:30-17:45".clone()
+            away_cooldown_secs: 1_800i64
+            delay_secs: 5u8
+            quote_reply: false
+        }
+        match wf.app.auto_host.save_config(cfg) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let r1 = match wf.app.auto_host.save_rule(rule_of(0, true, 1i64, "Uno", "uno", .Contains, "Respuesta uno", 60i64), 1_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let r2 = match wf.app.auto_host.save_rule(rule_of(0, false, 2i64, "Dos", "dos", .Exact, "Respuesta dos", 120i64), 2_000i64) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+
+        let state = wf.app.autoreply_panel.AutoreplyState.new()
+        state.away_message = "editado viejo".clone()
+        state.away_hours = "01:00-02:00".clone()
+        state.trigger = "borrador sin guardar".clone()
+        state.reply = "respuesta sin guardar".clone()
+        state.form_open = true
+        state.error = Option.Some("error previo".clone())
+
+        let snapshot = match wf.app.autoreply_panel.load_snapshot() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        wf.app.autoreply_panel.apply_reload(mut state, snapshot)
+        assert state.config.enabled
+        assert state.config.scope == wf.auto.AutoReplyScope.Chosen
+        assert state.config.chosen_chats.len() == 1u64
+        assert state.config.away_message == "Estoy fuera, {nombre}"
+        assert state.config.away_window == "08:30-17:45"
+        assert state.config.away_schedule == wf.auto.AwaySchedule.OutsideWindow
+        assert state.config.away_cooldown_secs == 1_800i64
+        assert state.config.delay_secs == 5u8
+        assert !state.config.quote_reply
+        assert state.away_message == "Estoy fuera, {nombre}"
+        assert state.away_hours == "08:30-17:45"
+        assert state.rules.len() == 2u64
+        assert state.rules[0].id == r1
+        assert state.rules[0].priority == 1i64
+        assert state.rules[1].id == r2
+        assert state.rules[1].enabled == false
+        // Reload keeps the in-progress rule form untouched (it is not a fresh load).
+        assert state.trigger == "borrador sin guardar"
+        assert state.reply == "respuesta sin guardar"
+        assert state.form_open
+        assert state.error == Option.Some("error previo")
+
+        // A second committed config with a new message and window overwrites both fields.
+        let cfg2 = wf.auto.AutoReplyConfig {
+            enabled: true
+            scope: .Direct
+            away_message: "Fuera dos".clone()
+            away_window: "22:00-06:00".clone()
+            away_cooldown_secs: 900i64
+            delay_secs: 10u8
+        }
+        match wf.app.auto_host.save_config(cfg2) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        match wf.app.auto_host.delete_rule(r1) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let snapshot2 = match wf.app.autoreply_panel.load_snapshot() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        wf.app.autoreply_panel.apply_reload(mut state, snapshot2)
+        assert state.config.away_message == "Fuera dos"
+        assert state.config.away_window == "22:00-06:00"
+        assert state.config.away_cooldown_secs == 900i64
+        assert state.away_message == "Fuera dos"
+        assert state.away_hours == "22:00-06:00"
+        assert state.rules.len() == 1u64
+        assert state.rules[0].id == r2
+
+        // Empty away_message does not erase the field, but away_hours still refreshes.
+        let cfg3 = wf.auto.AutoReplyConfig {
+            enabled: true
+            scope: .Direct
+            away_message: "".clone()
+            away_window: "09:00-10:00".clone()
+        }
+        match wf.app.auto_host.save_config(cfg3) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let snapshot3 = match wf.app.autoreply_panel.load_snapshot() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert snapshot3.config.away_message == ""
+        wf.app.autoreply_panel.apply_reload(mut state, snapshot3)
+        assert state.config.away_message == ""
+        assert state.away_message == "Fuera dos"
+        assert state.away_hours == "09:00-10:00"
+    }
+}
+
+test "parity: evaluate_incoming_autoreply match, cooldown, from_me, group and reopen" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Clock.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-autoreply")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        let cfg = wf.auto.AutoReplyConfig {
+            enabled: true
+            scope: .Direct
+            skip_archived: false
+            skip_muted: false
+            away_enabled: false
+            away_window: "09:00-18:00".clone()
+            delay_secs: 2u8
+        }
+        match wf.app.auto_host.save_config(cfg.clone()) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        // Priority 0 wins over priority 1 when both could match.
+        let price_id = match wf.app.auto_host.save_rule(
+            rule_of(0, true, 0i64, "Precio", "precio,cuanto cuesta", .Contains, "Cuesta {nombre}", 60i64),
+            1_000i64,
+        ) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        let hello_id = match wf.app.auto_host.save_rule(
+            rule_of(0, true, 1i64, "Hola", "hola", .Exact, "Buenas {nombre}", 120i64),
+            2_000i64,
+        ) {
+            Result.Ok(id) => id,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert price_id > 0i64 && hello_id > price_id
+
+        let t0 = 10_000_000i64
+        evaluate_autoreply_phase_one()
+
+        // Reopen: the cooldown log lives in agents.db, so c1 is still blocked.
+        let reopened = match wf.app.auto_host.open_db() {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        defer wf.auto.close(move reopened)
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c1@s.whatsapp.net".clone(),
+            "Ana".clone(),
+            "precio".clone(),
+            t0 + 59_999i64,
+            false,
+            false,
+        ) is Option.None
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c1@s.whatsapp.net".clone(),
+            "Ana".clone(),
+            "precio".clone(),
+            t0 + 60_000i64,
+            false,
+            false,
+        ) == Option.Some("Cuesta Ana")
+
+        // Away fallback also persists its own cooldown (away_cooldown_secs=3600).
+        let with_away = wf.auto.AutoReplyConfig {
+            enabled: true
+            scope: .Direct
+            skip_archived: false
+            skip_muted: false
+            away_enabled: true
+            away_message: "Ausente, {nombre}".clone()
+            away_schedule: .Always
+            away_window: "09:00-18:00".clone()
+            away_cooldown_secs: 3_600i64
+            delay_secs: 2u8
+        }
+        wf.auto.save_autoreply_config(mut reopened, with_away)?
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c6@s.whatsapp.net".clone(),
+            "Fede".clone(),
+            "cualquier cosa".clone(),
+            t0,
+            false,
+            false,
+        ) == Option.Some("Ausente, Fede")
+        // A matching rule still wins over the away fallback even when away is due.
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c7@s.whatsapp.net".clone(),
+            "Gaby".clone(),
+            "precio".clone(),
+            t0,
+            false,
+            false,
+        ) == Option.Some("Cuesta Gaby")
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c6@s.whatsapp.net".clone(),
+            "Fede".clone(),
+            "otra cosa".clone(),
+            t0 + 3_599_999i64,
+            false,
+            false,
+        ) is Option.None
+        assert wf.app.auto_host.evaluate_incoming_autoreply(
+            mut reopened,
+            "c6@s.whatsapp.net".clone(),
+            "Fede".clone(),
+            "otra cosa".clone(),
+            t0 + 3_600_000i64,
+            false,
+            false,
+        ) == Option.Some("Ausente, Fede")
+    }
+}
+
+test "parity: Call.at_ms and sends_since count only recent successful sends" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-calls")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let path = std.path.join(dir.clone(), "agents.db")
+
+        seed_calls_phase_one(path.clone())?
+        let now = 10_000_000i64
+        let cutoff = now - 3_600_000i64
+
+        // Counts and timestamps survive closing and reopening the database.
+        let reopened = wf.auto.open(path.clone())?
+        defer wf.auto.close(move reopened)
+        assert wf.auto.sends_since(mut reopened, "agent-a".clone(), cutoff)? == 4u32
+        let again = wf.auto.list_calls(mut reopened, "agent-a".clone(), 50u32)?
+        assert again.len() == 8u64
+        assert again[again.len() - 1u64].at_ms == 2_000_000i64
+    }
+}
+
+test "parity: QuickAsk guards and AgentAsk answer merges without losing text" {
+    let cat = wf.i18n.Catalog.fallback()
+    let agents = two_agents()
+    let no_messages: Vec<wf.protocol.Message> = []
+
+    // Not on Chats: rejected, card stays closed.
+    let off = composer_base()
+    composer_use_chat(mut off, "c1".clone(), .Direct)
+    off.screen_is_chats = false
+    let off_actions = wf.app.composer.open_quick_ask(mut off, agents.clone())
+    assert off_actions.is_empty()
+    assert off.quick_ask.chat_id.is_none()
+    assert wf.app.quick_ask.is_open(off.quick_ask.clone()) == false
+
+    // No chat selected: also rejected.
+    let empty = composer_base()
+    let empty_actions = wf.app.composer.open_quick_ask(mut empty, agents.clone())
+    assert empty_actions.is_empty()
+    assert empty.quick_ask.chat_id.is_none()
+    empty.quick_ask.question = "no llega".clone()
+    assert wf.app.composer.submit_quick_ask(mut empty, no_messages.clone(), cat.clone()).is_empty()
+
+    // Selected chat + Chats screen opens and submits AgentAsk.
+    let open = composer_base()
+    composer_use_chat(mut open, "c1".clone(), .Direct)
+    let opened = wf.app.composer.open_quick_ask(mut open, agents.clone())
+    assert opened.len() == 1u64
+    match opened[0].clone() {
+        .QuickAskOpened { chat_id } => assert chat_id == "c1",
+        _ => assert false,
+    }
+    assert open.quick_ask.chat_id == Option.Some("c1".clone())
+    assert open.quick_ask.agent == Option.Some("a1".clone())
+    open.quick_ask.question = "  resumen  ".clone()
+    open.text = "borrador del usuario  ".clone()
+    wf.app.composer.update_active_draft_text(mut open, "borrador del usuario  ".clone())
+    let asked = wf.app.composer.submit_quick_ask(mut open, no_messages.clone(), cat.clone())
+    assert asked.len() == 1u64
+    match asked[0].clone() {
+        .AgentAsk { request } => {
+            assert request.agent_id == "a1"
+            assert request.chat_id == "c1"
+            assert request.question == "resumen"
+        },
+        _ => assert false,
+    }
+    let delivered = wf.app.composer.receive_agent_answer(mut open, "respuesta del agente".clone())
+    let .Some(answer_chat) = delivered else { assert false; return }
+    assert answer_chat == "c1"
+    // Existing composer text is kept and the answer sits below it, never replacing it.
+    assert open.text == "borrador del usuario\nrespuesta del agente"
+    assert open.cursor == open.text.len()
+    assert wf.app.composer.get_draft(open.clone(), "c1".clone()).text == "borrador del usuario\nrespuesta del agente"
+    assert open.quick_ask.chat_id.is_none()
+    assert open.quick_ask.pending.is_none()
+    // A late second answer has no pending question and changes nothing.
+    assert wf.app.composer.receive_agent_answer(mut open, "tarde".clone()).is_none()
+    assert open.text == "borrador del usuario\nrespuesta del agente"
+
+    // Applying directly reports the merged text to the field and keeps draft in sync.
+    let direct = composer_base()
+    composer_use_chat(mut direct, "c1".clone(), .Direct)
+    direct.text = "viejo  ".clone()
+    let apply_actions = wf.app.composer.apply_agent_answer(mut direct, "nuevo".clone())
+    assert direct.text == "viejo\nnuevo"
+    assert wf.app.composer.get_draft(direct.clone(), "c1".clone()).text == "viejo\nnuevo"
+    assert apply_actions.len() == 2u64
+    match apply_actions[0].clone() {
+        .SetText { text, cursor } => {
+            assert text == "viejo\nnuevo"
+            assert cursor == "viejo\nnuevo".len()
+        },
+        _ => assert false,
+    }
+    match apply_actions[1].clone() {
+        .FocusComposer => (),
+        _ => assert false,
+    }
+
+    // Whitespace-only composer receives just the answer, without a leading blank line.
+    let blank = composer_base()
+    composer_use_chat(mut blank, "c1".clone(), .Direct)
+    blank.text = "   ".clone()
+    let _ = wf.app.composer.apply_agent_answer(mut blank, "solo".clone())
+    assert blank.text == "solo"
+
+    // Background chat with an existing draft: merge into that draft, never overwrite it.
+    let bg = composer_base()
+    composer_use_chat(mut bg, "c1".clone(), .Direct)
+    composer_add_chat(mut bg, "c2".clone(), .Direct)
+    let _ = wf.app.composer.open_quick_ask(mut bg, agents.clone())
+    bg.quick_ask.question = "pregunta".clone()
+    let _ = wf.app.composer.submit_quick_ask(mut bg, no_messages.clone(), cat.clone())
+    bg.store.select_chat("c2".clone())
+    bg.text = "texto de c2".clone()
+    wf.app.composer.update_active_draft_text(mut bg, "texto de c2".clone())
+    let bg_draft = wf.app.composer.get_draft(bg.clone(), "c1".clone())
+    bg_draft.text = "previo en c1  ".clone()
+    bg.chat_drafts.insert("c1".clone(), bg_draft)
+    let bg_delivered = wf.app.composer.receive_agent_answer(mut bg, "respuesta para c1".clone())
+    let .Some(bg_chat) = bg_delivered else { assert false; return }
+    assert bg_chat == "c1"
+    assert bg.store.selected_chat_id == Option.Some("c2".clone())
+    assert bg.text == "texto de c2"
+    assert wf.app.composer.get_draft(bg.clone(), "c1".clone()).text == "previo en c1\nrespuesta para c1"
+    assert wf.app.composer.get_draft(bg.clone(), "c2".clone()).text == "texto de c2"
+    assert bg.drafts_dirty
+
+    // Background chat with no draft yet stores the answer in a fresh draft.
+    let fresh = composer_base()
+    composer_use_chat(mut fresh, "c1".clone(), .Direct)
+    composer_add_chat(mut fresh, "c2".clone(), .Direct)
+    let _ = wf.app.composer.open_quick_ask(mut fresh, agents.clone())
+    fresh.quick_ask.question = "pregunta".clone()
+    let _ = wf.app.composer.submit_quick_ask(mut fresh, no_messages.clone(), cat.clone())
+    fresh.store.select_chat("c2".clone())
+    fresh.text = "borrador de c2".clone()
+    let fresh_delivered = wf.app.composer.receive_agent_answer(mut fresh, "solo c1".clone())
+    let .Some(fresh_chat) = fresh_delivered else { assert false; return }
+    assert fresh_chat == "c1"
+    assert fresh.text == "borrador de c2"
+    assert wf.app.composer.get_draft(fresh.clone(), "c1".clone()).text == "solo c1"
+    assert fresh.drafts_dirty
+}
+
+test "parity: chat_drafts Edit sets pending_discard and discards in real agents.db" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-drafts")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+        let cat = wf.i18n.Catalog.fallback()
+
+        let path = wf.app.chat_drafts.database_path()
+        let (id1, id2, other_chat) = seed_parity_drafts(path.clone())?
+
+        let rows = wf.app.chat_drafts.drafts_of(Option.Some("c1".clone()))
+        assert rows.len() == 2u64
+        assert rows[0].id == id2
+        assert rows[1].id == id1
+        let state = wf.app.chat_drafts.ChatDraftsState.new()
+        wf.app.chat_drafts.set_chat(mut state, Option.Some("c1".clone()))
+        wf.app.chat_drafts.apply_loaded(mut state, "c1".clone(), rows)
+        assert state.drafts.len() == 2u64
+        assert state.pending_discard.is_none()
+
+        // .Edit returns ApplyAnswer with the draft text and marks it pending discard.
+        match wf.app.chat_drafts.update(
+            mut state,
+            wf.app.chat_drafts.ChatDraftsMsg.Edit { draft_id: id1 },
+            cat.clone(),
+        ) {
+            .ApplyAnswer { draft_id, text } => {
+                assert draft_id == id1
+                assert text == "texto propuesto"
+            },
+            _ => assert false,
+        }
+        assert state.drafts.len() == 1u64
+        assert state.drafts[0].id == id2
+        assert state.pending_discard == Option.Some(id1)
+        assert wf.app.chat_drafts.take_pending_discard(mut state) == Option.Some(id1)
+        assert state.pending_discard.is_none()
+        assert wf.app.chat_drafts.take_pending_discard(mut state).is_none()
+        match wf.app.chat_drafts.mark_discarded(id1) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+
+        // Editing an unknown draft does nothing and does not set a pending discard.
+        match wf.app.chat_drafts.update(
+            mut state,
+            wf.app.chat_drafts.ChatDraftsMsg.Edit { draft_id: 9_999i64 },
+            cat.clone(),
+        ) {
+            .None => (),
+            _ => assert false,
+        }
+        assert state.pending_discard.is_none()
+        assert state.drafts.len() == 1u64
+
+        // take_pending_discard feeds mark_discarded in the real DB: row becomes Discarded.
+        match wf.app.chat_drafts.update(
+            mut state,
+            wf.app.chat_drafts.ChatDraftsMsg.Edit { draft_id: id2 },
+            cat.clone(),
+        ) {
+            .ApplyAnswer { draft_id, text } => {
+                assert draft_id == id2
+                assert text == "otro propuesto"
+            },
+            _ => assert false,
+        }
+        let pending = match wf.app.chat_drafts.take_pending_discard(mut state) {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert pending == id2
+        match wf.app.chat_drafts.mark_discarded(pending) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        let visible = wf.app.chat_drafts.drafts_of(Option.Some("c1".clone()))
+        assert visible.is_empty()
+        let c2_rows = wf.app.chat_drafts.drafts_of(Option.Some("c2".clone()))
+        assert c2_rows.len() == 1u64
+        assert c2_rows[0].id == other_chat
+        let check = match wf.app.chat_drafts.open_database(path.clone()) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        defer wf.auto.close(move check)
+        match wf.auto.draft(mut check, id1)? {
+            Option.Some(row) => assert row.state == .Discarded,
+            Option.None => assert false,
+        }
+        match wf.auto.draft(mut check, id2)? {
+            Option.Some(row) => assert row.state == .Discarded,
+            Option.None => assert false,
+        }
+        match wf.auto.draft(mut check, other_chat)? {
+            Option.Some(row) => assert row.state == .Proposed,
+            Option.None => assert false,
+        }
+    }
+}
+
+test "parity: chat_drafts drafts.json empty, valid and corrupt round-trips" {
+    provide { std.sys.Env.Test, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-drafts-json")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        let profile = std.path.join(dir.clone(), "profile")
+        assert wf.app.chat_drafts.drafts_path(profile.clone()) == wf.model.join_path(profile.clone(), "drafts.json")
+
+        // Missing file reads as an empty map.
+        let missing = wf.app.chat_drafts.load_drafts(profile.clone())
+        assert missing.is_empty()
+
+        // Empty map persists as {} and reads back empty; parent folder is created.
+        let empty_map: Map<str, wf.app.navigation.ChatDraft> = Map.new()
+        assert wf.app.chat_drafts.save_drafts(profile.clone(), empty_map)
+        let file = wf.app.chat_drafts.drafts_path(profile.clone())
+        assert std.sys.Fs.exists(file.clone())?
+        let empty_text = std.sys.Fs.read_text(file.clone())?
+        assert empty_text == "{}"
+        let parsed_empty: Option<std.json.Value> = try {
+            Option.Some(std.json.Value.parse(empty_text.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        let .Some(empty_value) = parsed_empty else { assert false; return }
+        assert empty_value.is_object()
+        assert empty_value.len() == 0u64
+        assert wf.app.chat_drafts.load_drafts(profile.clone()).is_empty()
+
+        // Valid map with mentions, reply/edit ids and pending attachments.
+        let saved: Map<str, wf.app.navigation.ChatDraft> = Map.new()
+        let mentions: Vec<wf.app.text.MentionEntry> = []
+        mentions.push(wf.app.text.MentionEntry {
+            display_name: "Ana".clone()
+            jid: "a@s.whatsapp.net".clone()
+        })
+        mentions.push(wf.app.text.MentionEntry {
+            display_name: "Bruno".clone()
+            jid: "b@s.whatsapp.net".clone()
+        })
+        let c1 = wf.app.navigation.ChatDraft {
+            text: "hola\nmundo".clone()
+            reply_to_message_id: Option.Some("m1".clone())
+            mentions: mentions
+            editing_message_id: Option.Some("m0".clone())
+            pending_attachment_paths: ["C:/a.png".clone(), "C:/b.pdf".clone()]
+        }
+        let c2 = wf.app.navigation.ChatDraft {
+            text: "solo texto".clone()
+        }
+        saved.insert("c1@s.whatsapp.net".clone(), c1.clone())
+        saved.insert("c2@s.whatsapp.net".clone(), c2.clone())
+        assert wf.app.chat_drafts.save_drafts(profile.clone(), saved)
+        let raw = std.sys.Fs.read_text(file.clone())?
+        let parsed: Option<std.json.Value> = try {
+            Option.Some(std.json.Value.parse(raw.clone())?)
+        } catch {
+            _ => Option.None
+        }
+        let .Some(parsed_value) = parsed else { assert false; return }
+        assert parsed_value.is_object()
+        assert parsed_value.len() == 2u64
+        let loaded = wf.app.chat_drafts.load_drafts(profile.clone())
+        assert loaded.len() == 2u64
+        let back1 = match loaded.lookup_str("c1@s.whatsapp.net".clone()) {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert back1.text == "hola\nmundo"
+        assert back1.reply_to_message_id == Option.Some("m1".clone())
+        assert back1.editing_message_id == Option.Some("m0".clone())
+        assert back1.mentions.len() == 2u64
+        assert back1.mentions[0].display_name == "Ana"
+        assert back1.mentions[0].jid == "a@s.whatsapp.net"
+        assert back1.mentions[1].display_name == "Bruno"
+        assert back1.pending_attachment_paths.len() == 2u64
+        assert back1.pending_attachment_paths[0] == "C:/a.png"
+        assert back1.pending_attachment_paths[1] == "C:/b.pdf"
+        let back2 = match loaded.lookup_str("c2@s.whatsapp.net".clone()) {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert back2.text == "solo texto"
+        assert back2.reply_to_message_id.is_none()
+        assert back2.editing_message_id.is_none()
+        assert back2.mentions.is_empty()
+        assert back2.pending_attachment_paths.is_empty()
+
+        // Corrupt or wrong-shaped files read as empty, never as a crash.
+        std.sys.write_text(file.clone(), "not json".clone())?
+        assert wf.app.chat_drafts.load_drafts(profile.clone()).is_empty()
+        std.sys.write_text(file.clone(), "".clone())?
+        assert wf.app.chat_drafts.load_drafts(profile.clone()).is_empty()
+        std.sys.write_text(file.clone(), "[1,2,3]".clone())?
+        assert wf.app.chat_drafts.load_drafts(profile.clone()).is_empty()
+        std.sys.write_text(file.clone(), "{\"c1\":{\"text\":".clone())?
+        assert wf.app.chat_drafts.load_drafts(profile.clone()).is_empty()
+
+        // Saving again overwrites the corrupt file with valid JSON.
+        assert wf.app.chat_drafts.save_drafts(profile.clone(), saved)
+        let recovered = wf.app.chat_drafts.load_drafts(profile.clone())
+        assert recovered.len() == 2u64
+        let again = match recovered.lookup_str("c1@s.whatsapp.net".clone()) {
+            Option.Some(value) => value,
+            Option.None => {
+                assert false
+                return
+            }
+        }
+        assert again.text == "hola\nmundo"
+    }
+}
+
+test "parity: ask_by_agent_id rejects no-headless agents and runner formats timeout in seconds" {
+    provide { std.sys.Process.Test } {
+        assert wf.auto.RunError.message(wf.auto.RunError.NoHeadless) == "this harness has no headless mode to ask it anything"
+        assert wf.auto.RunError.message(wf.auto.RunError.Start("boom".clone())) == "the harness did not start: boom"
+        assert wf.auto.RunError.message(wf.auto.RunError.Timeout(90_000u64)) == "the harness ran past 90 s and was killed"
+        assert wf.auto.RunError.message(wf.auto.RunError.Timeout(120_000u64)) == "the harness ran past 120 s and was killed"
+        assert wf.auto.RunError.message(wf.auto.RunError.Timeout(1_500u64)) == "the harness ran past 1 s and was killed"
+        assert wf.auto.RunError.message(wf.auto.RunError.Timeout(999u64)) == "the harness ran past 0 s and was killed"
+        assert wf.auto.RunError.message(wf.auto.RunError.Timeout(0u64)) == "the harness ran past 0 s and was killed"
+        assert wf.auto.RunError.message(wf.auto.RunError.Failed {
+            code: Option.Some(3)
+            detail: "bad thing".clone()
+        }) == "the harness ended with code 3: bad thing"
+        assert wf.auto.RunError.message(wf.auto.RunError.Failed {
+            code: Option.Some(4)
+            detail: "".clone()
+        }) == "the harness ended with code 4"
+        assert wf.auto.RunError.message(wf.auto.RunError.Failed {
+            code: Option.None
+            detail: "signal".clone()
+        }) == "the harness ended without a code: signal"
+        assert wf.auto.RunError.message(wf.auto.RunError.Empty) == "the harness answered nothing"
+
+        let no_headless = "this harness has no headless mode to ask it anything"
+        let unknown = try {
+            let _answer = wf.auto.ask_by_agent_id("missing-agent".clone(), "hola".clone())?
+            "answered".clone()
+        } catch {
+            e => wf.auto.RunError.message(e)
+        }
+        assert unknown == no_headless
+        let no_run = try {
+            let _answer = wf.auto.ask_by_agent_id("cursor".clone(), "hola".clone())?
+            "answered".clone()
+        } catch {
+            e => wf.auto.RunError.message(e)
+        }
+        assert no_run == no_headless
+        let desktop = try {
+            let _answer = wf.auto.ask_by_agent_id("claude-desktop".clone(), "hola".clone())?
+            "answered".clone()
+        } catch {
+            e => wf.auto.RunError.message(e)
+        }
+        assert desktop == no_headless
+
+        // Every catalog entry without a headless mode answers NoHeadless; the ones
+        // with a run spec are accepted by the lookup and reach the runner path.
+        let headless_seen = false
+        for spec in wf.agents.all() {
+            if spec.run.is_none() {
+                let message = try {
+                    let _answer = wf.auto.ask_by_agent_id(spec.id.clone(), "hola".clone())?
+                    "answered".clone()
+                } catch {
+                    e => wf.auto.RunError.message(e)
+                }
+                assert message == no_headless
+            } else {
+                headless_seen = true
+            }
+        }
+        assert headless_seen
+        let headless_message = try {
+            let _answer = wf.auto.ask_by_agent_id("claude-code".clone(), "hola".clone(), 1_000u64)?
+            "answered".clone()
+        } catch {
+            e => wf.auto.RunError.message(e)
+        }
+        assert headless_message != no_headless
+
+        // run_command with an empty program fails Start before spawning anything.
+        let empty_args: Vec<str> = []
+        let empty_program = try {
+            let _answer = wf.auto.run_command("".clone(), empty_args, "hola".clone(), 5_000u64)?
+            "answered".clone()
+        } catch {
+            e => wf.auto.RunError.message(e)
+        }
+        assert empty_program == "the harness did not start: empty program"
+    }
+}
+
+test "parity: install_harness_detailed reports partial success when MCP config fails" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.SystemFs,
+        std.sys.Stdio.Capture,
+        std.sys.SystemProcess,
+        std.sys.Random.Live,
+        std.sys.Clock.Test
+    } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-harness")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        seed_env(dir.clone())
+
+        // A plain file where .cursor/ should be makes the MCP config write fail,
+        // while the token and the agents.db row can still be written.
+        let blocked_parent = std.path.join(dir.clone(), ".cursor")
+        std.sys.write_text(blocked_parent.clone(), "blocked".clone())?
+        let token_path = std.path.join(
+            std.path.join(std.path.join(dir.clone(), "Whatfast"), "agents"),
+            "cursor.token",
+        )
+        let config_path = std.path.join(blocked_parent.clone(), "mcp.json")
+
+        let grant = wf.auto.Grant {
+            scope: .Draft
+            chats: wf.auto.ChatFilter.List { chats: ["c1@s.whatsapp.net".clone()], groups: false }
+            per_hour: 9u16
+            window: Option.Some(wf.auto.Window { start_min: 540u16, end_min: 1020u16 })
+            humanize: false
+        }
+        let install = match wf.app.auto_host.install_harness_detailed("cursor".clone(), grant.clone(), 12_345i64) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert install.connected
+        assert install.report.is_none()
+        match install.error.clone() {
+            Option.Some(error) => assert !error.is_empty(),
+            Option.None => assert false,
+        }
+
+        // The agent is connected and its grant is persisted despite the MCP failure.
+        match wf.app.auto_host.harness_connected("cursor".clone()) {
+            Result.Ok(value) => assert value,
+            Result.Err(_) => assert false,
+        }
+        let stored = match wf.app.auto_host.harness_grant("cursor".clone()) {
+            Result.Ok(Option.Some(value)) => value,
+            _ => {
+                assert false
+                return
+            }
+        }
+        assert stored.scope == .Draft
+        assert stored.per_hour == 9u16
+        assert stored.humanize == false
+        assert stored.chats.to_json() == "{\"allow\":[\"c1@s.whatsapp.net\"],\"groups\":false}"
+        assert stored.chats.allows("c1@s.whatsapp.net", false)
+        assert !stored.chats.allows("c1@s.whatsapp.net", true)
+        match stored.window {
+            Option.Some(window) => {
+                assert window.start_min == 540u16
+                assert window.end_min == 1020u16
+            },
+            Option.None => assert false,
+        }
+        match wf.app.auto_host.harness_agent("cursor".clone()) {
+            Result.Ok(Option.Some(row)) => {
+                assert row.id == "cursor"
+                assert row.client == "cursor"
+                assert row.created_ms == 12_345i64
+                assert row.live()
+            },
+            _ => assert false,
+        }
+        match wf.app.auto_host.list_agents() {
+            Result.Ok(rows) => assert rows.len() == 1u64,
+            Result.Err(_) => assert false,
+        }
+
+        // The token file was written and matches the hash stored in agents.db.
+        assert std.sys.Fs.exists(token_path.clone())?
+        let token_text = std.sys.Fs.read_text(token_path.clone())?.trim().clone()
+        assert token_text.len() == 64u64
+        for i in 0..token_text.len() {
+            let byte = std.text.byte(token_text, i)
+            assert (byte >= 48u8 && byte <= 57u8) || (byte >= 97u8 && byte <= 102u8)
+        }
+        assert cursor_token_authorized(token_text.clone())?
+        assert !cursor_token_authorized("wrong-token".clone())?
+        assert !std.sys.Fs.exists(config_path.clone())?
+
+        // Full success on a writable config: report Some, error None, token replaced.
+        match wf.app.auto_host.disconnect_harness("cursor".clone(), 13_000i64) {
+            Result.Ok(_) => (),
+            Result.Err(_) => assert false,
+        }
+        std.sys.Fs.remove(blocked_parent.clone())?
+        std.sys.Fs.make_dir_all(blocked_parent.clone())?
+        let grant2 = wf.auto.Grant {
+            scope: .Send
+            chats: wf.auto.ChatFilter.All { groups: false }
+            per_hour: 30u16
+            window: Option.None
+            humanize: true
+        }
+        let full = match wf.app.auto_host.install_harness_detailed("cursor".clone(), grant2.clone(), 22_000i64) {
+            Result.Ok(value) => value,
+            Result.Err(_) => {
+                assert false
+                return
+            }
+        }
+        assert full.connected
+        assert full.error.is_none()
+        match full.report.clone() {
+            Option.Some(report) => {
+                assert report.target.ends_with("mcp.json")
+                assert report.target.contains(".cursor")
+            },
+            Option.None => assert false,
+        }
+        assert std.sys.Fs.exists(config_path.clone())?
+        let config_text = std.sys.Fs.read_text(config_path.clone())?
+        assert config_text.contains("whatfast")
+        match wf.app.auto_host.harness_grant("cursor".clone()) {
+            Result.Ok(Option.Some(value)) => {
+                assert value.scope == .Send
+                assert value.per_hour == 30u16
+                assert value.humanize
+                assert value.chats.to_json() == "{\"allow\":null,\"groups\":false}"
+                assert value.chats.allows("any-direct@s.whatsapp.net", false)
+                assert !value.chats.allows("any-group@g.us", true)
+                assert value.window.is_none()
+            },
+            _ => assert false,
+        }
+        let new_token = std.sys.Fs.read_text(token_path.clone())?.trim().clone()
+        assert new_token.len() == 64u64
+        assert cursor_token_authorized(new_token.clone())?
+        assert !cursor_token_authorized(token_text)?
+
+        // Unknown harness ids fail before creating any row or token.
+        match wf.app.auto_host.install_harness_detailed("ghost".clone(), grant.clone(), 30_000i64) {
+            Result.Ok(_) => assert false,
+            Result.Err(_) => (),
+        }
+        match wf.app.auto_host.list_agents() {
+            Result.Ok(rows) => assert rows.len() == 1u64,
+            Result.Err(_) => assert false,
+        }
+    }
+}
+
+test "parity: shell Schedules real responses update automations panel state" {
+    provide {
+        std.sys.Env.Test,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        std.sys.Clock.Test,
+        std.sys.Process.Test,
+        std.sys.Random.Fixed,
+        wf.platform.WinPlatform
+    } {
+        let app = loaded_shell_app()
+        let cat = app.catalog.clone()
+
+        // List success replaces schedules and clears the previous error.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Schedules,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleList(
+                    wf.protocol.ScheduleListResponse {
+                        schedules: [
+                            wf.protocol.Schedule { id: 5i64, prompt: "tarea".clone() },
+                            wf.protocol.Schedule { id: 6i64, prompt: "otra".clone(), paused: true },
+                        ]
+                    },
+                ))
+            },
+        )
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.schedules.len() == 2u64
+        assert app.screens.automations.schedules[0].id == 5i64
+        assert app.screens.automations.schedules[1].id == 6i64
+        assert app.screens.automations.schedules[1].paused
+
+        // List error sets the panel failure and toast, clearing the notice.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Schedules,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+                    code: "fail".clone()
+                    message: "boom".clone()
+                    retryable: false
+                }))
+            },
+        )
+        match app.screens.automations.error.clone() {
+            Option.Some(message) => assert message == "The automations could not be read: boom",
+            Option.None => assert false,
+        }
+        assert app.screens.automations.notice.is_none()
+        assert app.toast_error == "The automations could not be read: boom"
+
+        // A fresh list clears the error again.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.Schedules,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleList(
+                    wf.protocol.ScheduleListResponse {
+                        schedules: [wf.protocol.Schedule { id: 5i64, prompt: "tarea".clone() }]
+                    },
+                ))
+            },
+        )
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.schedules.len() == 1u64
+
+        // Put success clears saving/error and posts the saved notice.
+        app.screens.automations.saving = true
+        app.screens.automations.error = Option.Some("viejo".clone())
+        app.screens.automations.notice = Option.None
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePut,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePut(
+                    wf.protocol.SchedulePutResponse {
+                        schedule: Option.Some(wf.protocol.Schedule { id: 7i64, prompt: "nueva".clone() })
+                        error: "".clone()
+                    },
+                ))
+            },
+        )
+        assert app.screens.automations.saving == false
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.notice == Option.Some(cat.t("The task is saved."))
+
+        // Put payload error fails cleanly: saving cleared, notice gone, error+toast present.
+        app.screens.automations.saving = true
+        app.screens.automations.error = Option.None
+        app.screens.automations.notice = Option.Some("previo".clone())
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePut,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePut(
+                    wf.protocol.SchedulePutResponse { error: "duplicate".clone() }
+                ))
+            },
+        )
+        assert app.screens.automations.saving == false
+        assert app.screens.automations.notice.is_none()
+        match app.screens.automations.error.clone() {
+            Option.Some(message) => assert message.contains("duplicate"),
+            Option.None => assert false,
+        }
+        assert app.toast_error.contains("duplicate")
+
+        // Put RPC error clears saving and uses the per-pending toast text.
+        app.screens.automations.saving = true
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePut,
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+                    code: "fail".clone()
+                    message: "boom".clone()
+                    retryable: false
+                }))
+            },
+        )
+        assert app.screens.automations.saving == false
+        assert app.screens.automations.notice.is_none()
+        assert app.toast_error == "The task could not be saved: boom"
+        match app.screens.automations.error.clone() {
+            Option.Some(message) => assert message == "The task could not be saved: boom",
+            Option.None => assert false,
+        }
+
+        // Pause success reports paused vs resumed from the returned schedule.
+        app.screens.automations.error = Option.Some("viejo".clone())
+        app.screens.automations.notice = Option.None
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePause { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePause(
+                    wf.protocol.SchedulePauseResponse {
+                        schedule: Option.Some(wf.protocol.Schedule { id: 6i64, paused: true })
+                        error: "".clone()
+                    },
+                ))
+            },
+        )
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.notice == Option.Some(cat.t("The task is paused."))
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePause { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePause(
+                    wf.protocol.SchedulePauseResponse {
+                        schedule: Option.Some(wf.protocol.Schedule { id: 6i64, paused: false })
+                        error: "".clone()
+                    },
+                ))
+            },
+        )
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.notice == Option.Some(cat.t("The task runs again."))
+
+        // Pause payload error and RPC error both fail cleanly.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePause { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.SchedulePause(
+                    wf.protocol.SchedulePauseResponse { error: "no existe".clone() }
+                ))
+            },
+        )
+        assert app.screens.automations.notice.is_none()
+        match app.screens.automations.error.clone() {
+            Option.Some(message) => assert message.contains("no existe"),
+            Option.None => assert false,
+        }
+        assert app.toast_error.contains("no existe")
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.SchedulePause { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+                    code: "fail".clone()
+                    message: "boom".clone()
+                    retryable: false
+                }))
+            },
+        )
+        assert app.screens.automations.notice.is_none()
+        assert app.toast_error == "The task could not be paused: boom"
+
+        // Remove true posts removed notice and clears error.
+        app.screens.automations.error = Option.Some("viejo".clone())
+        app.screens.automations.notice = Option.None
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ScheduleRemove { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleRemove(
+                    wf.protocol.ScheduleRemoveResponse { removed: true }
+                ))
+            },
+        )
+        assert app.screens.automations.error.is_none()
+        assert app.screens.automations.notice == Option.Some(cat.t("The task is removed."))
+
+        // Remove false clears notice and sets the not-in-profile error.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ScheduleRemove { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.ScheduleRemove(
+                    wf.protocol.ScheduleRemoveResponse { removed: false }
+                ))
+            },
+        )
+        assert app.screens.automations.notice.is_none()
+        assert app.screens.automations.error == Option.Some(cat.t("That task is not in the profile anymore."))
+
+        // Remove RPC error fails cleanly with its own toast.
+        app.apply_real_response(
+            wf.app.rpc.PendingRequest.ScheduleRemove { id: 6i64 },
+            wf.protocol.RpcResponse {
+                result: Option.Some(wf.protocol.RpcResponse_Result.Error(wf.protocol.RpcError {
+                    code: "fail".clone()
+                    message: "boom".clone()
+                    retryable: false
+                }))
+            },
+        )
+        assert app.screens.automations.notice.is_none()
+        assert app.toast_error == "The task could not be removed: boom"
+        match app.screens.automations.error.clone() {
+            Option.Some(message) => assert message == "The task could not be removed: boom",
+            Option.None => assert false,
+        }
+        app.close()
+    }
+}

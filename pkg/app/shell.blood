@@ -24,6 +24,9 @@ pub const LOADED_CHATS: u32 = 60u32
 /// How many messages of the selected conversation are loaded at once.
 pub const MESSAGE_LIMIT: u32 = 50u32
 
+/// How many posts of one channel are loaded at once.
+pub const NEWSLETTER_PAGE_SIZE: i32 = 25i32
+
 /// The height of the pill that separates two days of the conversation.
 pub const DAY_SEPARATOR_HEIGHT: f32 = 22.0
 
@@ -49,6 +52,9 @@ pub const COMPACT_VIEWPORT_WIDTH: f32 = 800.0f32
 
 /// Debounce del guardado de borradores (ms).
 pub const DRAFT_SAVE_DEBOUNCE_MS: i64 = 400i64
+
+/// Debounce de la busqueda local del sidebar y del buscador (ms).
+pub const SEARCH_DEBOUNCE_MS: i64 = 200i64
 
 /// Tope de descargas de media en vuelo (oraculo media_downloads.rs: 4).
 pub const MEDIA_PENDING_LIMIT: u64 = 8u64
@@ -334,6 +340,10 @@ pub struct App {
     pub connection_detail: str = ""
     pub search_generation: u64 = 0u64
     pub search_results: Option<wf.protocol.SearchLocalResponse> = .None
+    pub search_debounce_due_ms: i64 = 0i64
+    pub search_debounce_query: str = ""
+    pub search_results_query: str = ""
+    pub pending_search_scroll_id: Option<str> = Option<str>.None
     pub last_send_error: str = ""
     pub pumping: bool = false
     /// Tamano real del viewport (lo fija draw con v.width()/v.height()).
@@ -439,9 +449,15 @@ pub struct App {
     pub recording_path: str = ""
     pub recording_chat_id: str = ""
     pub recording_paused: bool = false
+    pub recording_paused_at_ms: i64 = 0i64
+    pub recording_paused_total_ms: i64 = 0i64
     /// Bandeja del sistema y arrastrar/soltar nativos (solo ventana real).
     pub tray_ready: bool = false
     pub tray_last_unread: i32 = -1i32
+    pub window_hwnd: i64 = 0i64
+    pub tray_retry_at_ms: u64 = 0u64
+    /// El panel de agentes y sus horarios hay que releerlos al entrar.
+    pub agents_refresh_due: bool = false
     pub drop_ready: bool = false
     pub dropped_count: u64 = 0u64
     pub last_drop_path: str = ""
@@ -465,6 +481,10 @@ pub struct App {
     pub last_pin_generation: u64 = 0u64
     /// Generacion vigente por encuesta para descartar votos viejos.
     pub vote_generations: Map<str, u64> = Map.new()
+    /// Encuesta previa por clave para revertir un voto que el backend rechaza.
+    pub vote_previous: Map<str, wf.protocol.PollContent> = Map.new()
+    /// El backend se detuvo antes de salir (update install): close no lo toca.
+    pub backend_stopped: bool = false
     /// Debounce de la busqueda de GIFs (now_ms en que vence, secuencia y query).
     pub gif_debounce_due_ms: i64 = 0i64
     pub gif_debounce_seq: u64 = 0u64
@@ -670,6 +690,7 @@ pub fn App.start() -> App needs {
                 }
                 app.config_dir = wf.model.config_dir()
                 app.load_profile_state()
+                app.check_pending_update()
                 return app
             },
             .Err(_) => {
@@ -685,6 +706,7 @@ pub fn App.start() -> App needs {
                 }
                 app.config_dir = wf.model.config_dir()
                 app.load_profile_state()
+                app.check_pending_update()
                 return app
             },
         }
@@ -700,6 +722,7 @@ pub fn App.start() -> App needs {
     }
     app.config_dir = wf.model.config_dir()
     app.load_profile_state()
+    app.check_pending_update()
     app
 }
 
@@ -728,6 +751,7 @@ pub fn App.start_fake() -> App needs {
     }
     app.config_dir = wf.model.config_dir()
     app.load_profile_state()
+    app.check_pending_update()
     app
 }
 
@@ -768,6 +792,91 @@ pub fn App.new_real(
 
 /// Consumes the app and closes its backend: the real RpcClient sends
 /// Shutdown and reaps the sidecar process (the fake is a no-op).
+/// Prepara la salida ordenada antes de instalar un update: guarda drafts,
+/// corta microfono/audio/video y detiene el backend vivo.
+priv fn App.prepare_for_exit(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    app.flush_drafts()
+    if app.recording_active {
+        if app.native_shell {
+            let _ = wf.platform.mic_stop_wav("")
+        }
+        app.recording_active = false
+    }
+    if app.native_shell {
+        if app.tray_ready {
+            let _ = wf.platform.tray_remove()
+            app.tray_ready = false
+        }
+        let vp_close = app.video_player.clone()
+        wf.app.video.VideoPlayer.close_stream(mut vp_close)
+        let player = app.voice_player.clone()
+        wf.app.audio.VoicePlayer.stop(mut player)
+        let _ = wf.app.overlay_host.stop_video_audio()
+        let _ = wf.app.audio.stop_playback()
+    }
+    app.stop_backend_for_exit()
+}
+
+priv fn App.stop_backend_for_exit(mut app: App) needs { std.sys.Env, std.sys.Clock, std.sys.Process } {
+    if app.backend_stopped {
+        return
+    }
+    app.backend_stopped = true
+    match move app.backend {
+        .Fake(fake) => {
+            app.backend = .Fake(fake)
+        },
+        .Real(client) => {
+            wf.app.rpc.RpcClient.close(move client)
+            app.backend = .Fake(wf.protocol.FakeBackend.from_env(app.profile_dir.clone()))
+        },
+    }
+}
+
+priv fn App.init_tray(mut app: App, now_u64: u64) needs { wf.platform.WinPlatform } {
+    if !app.native_shell || app.tray_ready || app.window_hwnd == 0i64 {
+        return
+    }
+    if wf.platform.tray_init(app.window_hwnd, "Whatfast") {
+        app.tray_ready = true
+        app.tray_retry_at_ms = 0u64
+        let open_label = app.catalog.t("Open Whatfast")
+        let quit_label = app.catalog.t("Quit")
+        wf.platform.tray_set_labels(open_label, quit_label)
+        wf.platform.tray_set_close_to_tray(true)
+    } else {
+        app.tray_ready = false
+        app.tray_retry_at_ms = now_u64 + 5_000u64
+    }
+}
+
+priv fn App.check_pending_update(mut app: App) needs { std.sys.Env, std.sys.Fs, wf.platform.WinPlatform } {
+    if !app.native_shell || !wf.platform.update.enabled() {
+        return
+    }
+    match wf.platform.update.ready() {
+        .Some((manifest, folder)) => {
+            app.update_manifest = Option<wf.platform.update.Manifest>.Some(manifest.clone())
+            app.update_staging = folder
+            let st = app.screens.settings.clone()
+            st.update_phase = wf.app.state.UpdatePhase.Ready
+            st.update_version = manifest.version.clone()
+            st.update_error = ""
+            app.screens.settings = st
+            app.last_effect = "update-ready".clone()
+        },
+        .None => (),
+    }
+}
+
 pub fn App.close(move app: App) needs { std.sys.Process, wf.platform.WinPlatform } {
     // Si la ventana real cierra con audio sonando, corta WinMM antes de
     // soltar el backend (en pruebas/headless native_shell=false no toca nada).
@@ -3447,6 +3556,7 @@ pub fn App.refresh_active_messages(mut app: App) {
 
 priv fn App.sync_derived_impl(mut app: App) {
     let settings = app.screens.settings.settings.clone()
+    app.overlays.calls.do_not_disturb = settings.do_not_disturb
     let scale = wf.app.theme.normalize_scale(settings.ui_scale)
     let saver = settings.battery_saver
     if wf.app.image_cache.stats_snapshot(app.image_cache).battery_saver != saver {
@@ -4734,14 +4844,24 @@ pub fn App.apply_real_response(
             }
         },
         .Search { query, generation } => {
-            let _ = query
-            match response.result.clone() {
-                .Some(.SearchLocal(found)) => {
-                    if generation == app.search_generation {
-                        app.search_results = .Some(found)
-                    }
-                },
-                _ => (),
+            if generation == app.search_generation {
+                match response.result.clone() {
+                    .Some(.SearchLocal(found)) => {
+                        app.apply_search_success(query.clone(), found)
+                        app.sync_derived()
+                    },
+                    .Some(.Error(error)) => {
+                        let toast = wf.app.real_rpcs.error_toast_for_pending(
+                            pending.clone(),
+                            error.message.clone(),
+                        )
+                        app.apply_search_failure(query.clone(), toast.clone())
+                        app.last_effect = "search-failed".clone()
+                        app.push_error_toast(toast)
+                        app.sync_derived()
+                    },
+                    _ => (),
+                }
             }
         },
         .Reconnect => {
@@ -4812,6 +4932,15 @@ pub fn App.apply_real_response(
                     )
                     app.chat_info = panel
                 },
+                .Some(.Error(_)) => {
+                    let panel = app.chat_info.clone()
+                    let _ = wf.app.chat_info.update(
+                        mut panel,
+                        wf.app.chat_info.ChatInfoMsg.InfoFailed { chat_id: chat_id.clone() },
+                    )
+                    app.chat_info = panel
+                    app.sync_derived()
+                },
                 _ => (),
             }
         },
@@ -4831,21 +4960,53 @@ pub fn App.apply_real_response(
                     )
                     app.chat_info = panel
                 },
+                .Some(.Error(_)) => {
+                    let panel = app.chat_info.clone()
+                    let _ = wf.app.chat_info.update(
+                        mut panel,
+                        wf.app.chat_info.ChatInfoMsg.MediaFailed {
+                            chat_id: chat_id.clone()
+                            category: category.clone()
+                        },
+                    )
+                    app.chat_info = panel
+                    app.sync_derived()
+                },
                 _ => (),
             }
         },
         .Statuses => {
             match response.result.clone() {
                 .Some(.ListStatuses(resp)) => {
-                    app.screens.statuses.groups = resp.groups.clone()
-                    app.screens.statuses.statuses_chat = resp.chat_id.clone()
-                    app.screens.statuses.loading = false
-                    app.screens.statuses.error = Option<str>.None
-                    app.screens.statuses.layout_rev += 1u64
+                    let state = app.screens.statuses.clone()
+                    let _ = wf.app.statuses.update(
+                        mut state,
+                        wf.app.statuses.StatusMsg.StatusesLoaded { groups: resp.groups.clone() },
+                        app.now_ms,
+                    )
+                    state.statuses_chat = resp.chat_id.clone()
+                    state.layout_rev += 1u64
+                    app.screens.statuses = state
                     app.rebuild_status_thumb_index()
                     app.refresh_status_avatar_cache()
                     app.store.set_statuses(resp.groups)
                     app.statuses_loaded = true
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    let toast = wf.app.real_rpcs.error_toast_for_pending(
+                        pending.clone(),
+                        error.message.clone(),
+                    )
+                    let state = app.screens.statuses.clone()
+                    let _ = wf.app.statuses.update(
+                        mut state,
+                        wf.app.statuses.StatusMsg.LoadFailed { error: toast.clone() },
+                        app.now_ms,
+                    )
+                    app.screens.statuses = state
+                    app.last_effect = "statuses-load-failed".clone()
+                    app.push_error_toast(toast)
                     app.sync_derived()
                 },
                 _ => (),
@@ -4854,12 +5015,31 @@ pub fn App.apply_real_response(
         .Newsletters => {
             match response.result.clone() {
                 .Some(.ListNewsletters(resp)) => {
-                    app.screens.newsletters.newsletters = resp.newsletters.clone()
-                    app.screens.newsletters.requested = true
-                    app.screens.newsletters.loading = false
-                    app.screens.newsletters.error = Option<str>.None
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.Loaded { newsletters: resp.newsletters.clone() },
+                    )
+                    state.requested = true
+                    app.screens.newsletters = state
                     app.store.set_newsletters(resp.newsletters)
                     app.channels_loaded = true
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    let toast = wf.app.real_rpcs.error_toast_for_pending(
+                        pending.clone(),
+                        error.message.clone(),
+                    )
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.LoadFailed { error: toast.clone() },
+                    )
+                    state.requested = true
+                    app.screens.newsletters = state
+                    app.last_effect = "newsletters-load-failed".clone()
+                    app.push_error_toast(toast)
                     app.sync_derived()
                 },
                 _ => (),
@@ -4877,6 +5057,22 @@ pub fn App.apply_real_response(
                         },
                     )
                     app.screens.newsletters = state
+                    app.sync_derived()
+                },
+                .Some(.Error(error)) => {
+                    let toast = wf.app.real_rpcs.error_toast_for_pending(
+                        pending.clone(),
+                        error.message.clone(),
+                    )
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.LoadFailed { error: toast.clone() },
+                    )
+                    app.screens.newsletters = state
+                    app.last_effect = "newsletter-posts-failed".clone()
+                    app.push_error_toast(toast)
+                    app.sync_derived()
                 },
                 _ => (),
             }
@@ -4886,18 +5082,32 @@ pub fn App.apply_real_response(
                 .Some(.SubscribeNewsletter(resp)) => {
                     match resp.newsletter.clone() {
                         .Some(newsletter) => {
+                            let jid = newsletter.jid.clone()
                             let state = app.screens.newsletters.clone()
-                            let _ = wf.app.newsletters.update(
+                            let action = wf.app.newsletters.update(
                                 mut state,
                                 wf.app.newsletters.NewsletterMsg.SubscribeSucceeded {
                                     newsletter: newsletter
                                 },
                             )
                             app.screens.newsletters = state
-                            app.store.set_newsletters(app.screens.newsletters.newsletters)
+                            app.sync_newsletter_store()
+                            if action is .LoadPosts { jid: _ } {
+                                app.load_newsletter_posts_rpc(jid)
+                            }
+                            app.sync_derived()
                         },
                         .None => (),
                     }
+                },
+                .Some(.Error(error)) => {
+                    let toast = wf.app.real_rpcs.error_toast_for_pending(
+                        pending.clone(),
+                        error.message.clone(),
+                    )
+                    app.last_effect = "newsletter-subscribe-failed".clone()
+                    app.push_error_toast(toast)
+                    app.sync_derived()
                 },
                 _ => (),
             }
@@ -5598,6 +5808,11 @@ pub fn App.apply_real_response(
                             app.conversation.has_newer_messages = resp.has_newer
                         }
                         app.last_effect = "messages-around:${message_id}".clone()
+                        if app.pending_search_scroll_id == .Some(message_id.clone())
+                            && app.store.selected_chat_id == .Some(chat_id.clone())
+                        {
+                            app.scroll_to_message(message_id.clone())
+                        }
                         app.sync_derived()
                         app.pump_media_downloads()
                     }
@@ -6132,24 +6347,39 @@ pub fn App.apply_real_response(
         },
         .VotePoll { chat_id, poll_message_id, generation } => {
             let key = "${chat_id}:${poll_message_id}"
+            let latest = match app.vote_generations.lookup_str(key.clone()) {
+                .Some(value) => value,
+                .None => 0u64,
+            }
+            if generation != latest {
+                return
+            }
             match response.result.clone() {
                 .Some(.VotePoll(resp)) => {
-                    let latest = match app.vote_generations.lookup_str(key.clone()) {
-                        .Some(value) => value,
-                        .None => generation,
-                    }
-                    if generation == latest {
-                        match resp.message.clone() {
-                            .Some(message) => {
-                                app.store.upsert_message(message)
-                                app.last_effect = "poll-voted".clone()
-                            },
-                            .None => (),
-                        }
+                    let _ = app.vote_previous.remove(key.clone())
+                    match resp.message.clone() {
+                        .Some(message) => {
+                            app.store.upsert_message(message)
+                            app.last_effect = "poll-voted".clone()
+                        },
+                        .None => (),
                     }
                     app.sync_derived()
                 },
                 .Some(.Error(error)) => {
+                    match app.vote_previous.lookup_str(key.clone()) {
+                        .Some(previous) => {
+                            let _ = wf.app.composer.restore_poll_content(
+                                mut app.store,
+                                chat_id.clone(),
+                                poll_message_id.clone(),
+                                previous,
+                            )
+                            let _ = app.vote_previous.remove(key.clone())
+                        },
+                        .None => (),
+                    }
+                    let _ = app.vote_generations.remove(key.clone())
                     app.last_effect = "poll-vote-failed".clone()
                     let toast = wf.app.real_rpcs.error_toast_for_pending(
                         pending.clone(),
@@ -6164,6 +6394,13 @@ pub fn App.apply_real_response(
         .UnsubscribeNewsletter { jid } => {
             match response.result.clone() {
                 .Some(.UnsubscribeNewsletter(_)) => {
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.Unsubscribed { jid: jid.clone() },
+                    )
+                    app.screens.newsletters = state
+                    app.sync_newsletter_store()
                     app.last_effect = "newsletter-unsubscribed:${jid}".clone()
                     app.sync_derived()
                 },
@@ -6337,14 +6574,33 @@ pub fn App.apply_real_response(
                         .Some((target_chat, answer)) => {
                             app.screens.quick_ask = qa
                             if app.store.selected_chat_id == .Some(target_chat.clone()) {
-                                app.draft = answer.clone()
-                                app.conversation.text = answer.clone()
-                                app.conversation.cursor = answer.len()
+                                let existing = app.draft.clone()
+                                let merged = if existing.trim().is_empty() {
+                                    answer.clone()
+                                } else if existing.ends_with("\n") {
+                                    "${existing}${answer}".clone()
+                                } else {
+                                    "${existing}\n${answer}".clone()
+                                }
+                                app.draft = merged.clone()
+                                app.conversation.text = merged.clone()
+                                app.conversation.cursor = merged.len()
                                 app.snapshot_active_draft()
                                 app.schedule_draft_save(app.draft)
                             } else {
+                                let existing = match app.chat_drafts.lookup_str(target_chat.clone()) {
+                                    .Some(value) => value.text.clone(),
+                                    .None => "".clone(),
+                                }
+                                let merged = if existing.trim().is_empty() {
+                                    answer.clone()
+                                } else if existing.ends_with("\n") {
+                                    "${existing}${answer}".clone()
+                                } else {
+                                    "${existing}\n${answer}".clone()
+                                }
                                 app.chat_drafts.insert(target_chat.clone(), wf.app.navigation.ChatDraft {
-                                    text: answer.clone()
+                                    text: merged.clone()
                                 })
                                 app.drafts_dirty = true
                             }
@@ -6908,6 +7164,46 @@ priv fn App.note_message_preview(mut app: App, message: wf.protocol.Message) {
     }
 }
 
+/// Debounce de la busqueda local: guarda la consulta y vence en 200 ms.
+pub fn App.schedule_search(mut app: App, query: str) {
+    let trimmed = query.trim().clone()
+    if trimmed.is_empty() {
+        app.search_debounce_query = "".clone()
+        app.search_debounce_due_ms = 0i64
+        app.search_generation += 1u64
+        app.search_results = Option<wf.protocol.SearchLocalResponse>.None
+        app.search_results_query = "".clone()
+        let conv = app.conversation.clone()
+        let _ = wf.app.conversation.update(
+            mut conv,
+            wf.app.conversation.ConversationMsg.SearchResultsLoaded {
+                results: wf.app.conversation.SearchResults.new()
+            },
+            app.store,
+            app.catalog,
+        )
+        app.conversation = conv
+        return
+    }
+    app.search_debounce_query = trimmed
+    app.search_debounce_due_ms = app.now_ms + SEARCH_DEBOUNCE_MS
+}
+
+/// Resultados RPC visibles en la columna si corresponden a la consulta actual.
+pub fn App.rpc_search_results(app: App) -> Option<wf.protocol.SearchLocalResponse> {
+    if !app.real_mode {
+        return Option<wf.protocol.SearchLocalResponse>.None
+    }
+    if !wf.app.sidebar.search_active(app.sidebar.query.clone()) {
+        return Option<wf.protocol.SearchLocalResponse>.None
+    }
+    let q = app.sidebar.query.trim().clone()
+    if app.search_debounce_query != q || app.search_results_query != q {
+        return Option<wf.protocol.SearchLocalResponse>.None
+    }
+    app.search_results.clone()
+}
+
 /// Sends a local search request to the real sidecar (the result is stored in
 /// app.search_results when the matching generation answers).
 pub fn App.search_local(mut app: App, query: str) needs { std.sys.Fs, std.sys.Clock } {
@@ -6956,6 +7252,9 @@ pub fn App.select_chat(mut app: App, id: str) -> bool needs { std.sys.Fs, std.sy
     app.conversation.chat_search_current = 0u64
     app.conversation.search_target_message_id = Option<str>.None
     app.conversation.search_overlay_open = false
+    let drafts_state = app.conversation.chat_drafts.clone()
+    wf.app.chat_drafts.set_chat(mut drafts_state, Option<str>.Some(id.clone()))
+    app.conversation.chat_drafts = drafts_state
     app.load_active_draft(id.clone())
     app.conversation.mention_picker = Option<wf.app.conversation.MentionPicker>.None
     app.conversation.scroll_from_bottom = 0.0
@@ -7038,6 +7337,9 @@ priv fn App.select_chat_real(mut app: App, id: str) -> bool needs { std.sys.Fs, 
     app.conversation.chat_search_current = 0u64
     app.conversation.search_target_message_id = Option<str>.None
     app.conversation.search_overlay_open = false
+    let drafts_state = app.conversation.chat_drafts.clone()
+    wf.app.chat_drafts.set_chat(mut drafts_state, Option<str>.Some(id.clone()))
+    app.conversation.chat_drafts = drafts_state
     app.load_active_draft(id.clone())
     app.conversation.mention_picker = Option<wf.app.conversation.MentionPicker>.None
     app.conversation.scroll_from_bottom = 0.0
@@ -7234,7 +7536,7 @@ priv fn App.handle_sticker_action(mut app: App, move action: wf.app.stickers.Sti
             let _ = pack_id
             app.send_sticker_library(sticker_id.clone())
         },
-        .ChooseSticker => app.last_effect = "sticker-choose".clone(),
+        .ChooseSticker => app.pick_custom_sticker_file(),
         .TabSelected { tab } => {
             app.handle_conversation_action(wf.app.conversation.ConversationAction.SelectTab { tab: tab })
         },
@@ -7722,7 +8024,10 @@ pub fn App.show_nav(mut app: App, nav: Nav) needs { std.sys.Fs, std.sys.Clock } 
                 app.load_newsletters_rpc()
             }
         },
-        .Agents => app.open_screen_root(wf.app.screens.ScreenKind.Agents),
+        .Agents => {
+            app.open_screen_root(wf.app.screens.ScreenKind.Agents)
+            app.agents_refresh_due = true
+        },
         .Archive => app.open_screen_root(wf.app.screens.ScreenKind.Archive),
         .Privacy => {
             app.open_screen_root(wf.app.screens.ScreenKind.Privacy)
@@ -7819,18 +8124,18 @@ priv fn App.handle_nav_action(mut app: App, action: wf.app.navrail.NavAction) ne
             app.show_nav(.Chats)
             app.sidebar.focus_search = true
         },
-        .States => app.show_nav(.Statuses),
-        .Channels => app.show_nav(.Channels),
-        .Agents => app.show_nav(.Agents),
-        .Archived => app.show_nav(.Archive),
-        .Privacy => app.show_nav(.Privacy),
-        .Settings => app.show_nav(.Settings),
+        .States => app.toggle_section(.Statuses),
+        .Channels => app.toggle_section(.Channels),
+        .Agents => app.toggle_section(.Agents),
+        .Archived => app.toggle_section(.Archive),
+        .Privacy => app.toggle_section(.Privacy),
+        .Settings => app.toggle_section(.Settings),
     }
 }
 
 priv fn App.toggle_theme(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform } {
     let state = app.screens.settings.clone()
-    let change = wf.app.settings_panel.update(mut state, wf.app.settings_panel.SettingsMsg.ToggleTheme)
+    let change = wf.app.settings_panel.update_with_catalog(mut state, wf.app.settings_panel.SettingsMsg.ToggleTheme, app.catalog.clone())
     app.screens.settings = state
     app.apply_settings_change(change)
 }
@@ -7897,11 +8202,27 @@ priv fn App.apply_settings_change(mut app: App, change: wf.app.settings_panel.Se
     }
     if change.autostart_changed {
         app.last_effect = if settings.autostart { "autostart-on".clone() } else { "autostart-off".clone() }
-        app.push_toast(if settings.autostart {
-            app.catalog.t("Start with the system enabled")
+        if app.native_shell {
+            let exe = match wf.platform.exe_path() {
+                .Some(path) => path,
+                .None => "".clone(),
+            }
+            if wf.platform.set_autostart(settings.autostart, exe) {
+                app.push_toast(if settings.autostart {
+                    app.catalog.t("Start with the system enabled")
+                } else {
+                    app.catalog.t("Start with the system disabled")
+                })
+            } else {
+                app.push_error_toast(app.catalog.t("Could not change the autostart setting"))
+            }
         } else {
-            app.catalog.t("Start with the system disabled")
-        })
+            app.push_toast(if settings.autostart {
+                app.catalog.t("Start with the system enabled")
+            } else {
+                app.catalog.t("Start with the system disabled")
+            })
+        }
     }
     if change.do_not_disturb_changed {
         app.last_effect = if settings.do_not_disturb { "dnd-on".clone() } else { "dnd-off".clone() }
@@ -7987,10 +8308,35 @@ priv fn App.apply_settings_change(mut app: App, change: wf.app.settings_panel.Se
         }
     }
     if change.choose_download_dir_requested {
-        // Limitacion: wf.platform.dialogs solo expone abrir/guardar archivo,
-        // no un selector de carpeta; se conserva el aviso seguro.
         app.last_effect = "choose-download-dir-requested".clone()
-        app.push_toast(app.catalog.t("Choose a download folder"))
+        if app.native_shell {
+            let title = app.catalog.t("Choose a download folder")
+            match wf.platform.dialogs.pick_folder(title) {
+                .Some(folder) => {
+                    let picked = folder.trim().clone()
+                    if !picked.is_empty() {
+                        let next = app.screens.settings.settings.clone()
+                        next.download_dir = picked.clone()
+                        app.screens.settings.settings = next
+                        let saved = try {
+                            let _ = wf.model.save_settings(app.screens.settings.settings)?
+                            true
+                        } catch { _ => false }
+                        app.last_export_path = picked.clone()
+                        if saved {
+                            app.last_effect = "download-dir-chosen".clone()
+                            app.push_toast(app.catalog.t("Download folder updated"))
+                        } else {
+                            app.last_effect = "download-dir-save-failed".clone()
+                            app.push_error_toast(app.catalog.t("Could not save the settings"))
+                        }
+                    }
+                },
+                .None => app.push_toast(app.catalog.t("Choose a download folder")),
+            }
+        } else {
+            app.push_toast(app.catalog.t("Choose a download folder"))
+        }
     }
     if change.search_changed {
         app.last_effect = "settings-search".clone()
@@ -8289,13 +8635,21 @@ priv fn App.apply_settings_change(mut app: App, change: wf.app.settings_panel.Se
                         .Some(path) => path,
                         .None => "".clone(),
                     }
+                    app.prepare_for_exit()
                     match wf.platform.update.install(manifest, staging, exe) {
-                        .Ok(_installed) => {
+                        .Ok(installed) => {
                             let done = app.screens.settings.clone()
                             done.update_phase = wf.app.state.UpdatePhase.Idle
                             done.update_error = ""
                             app.screens.settings = done
                             app.last_effect = "update-installed".clone()
+                            wf.app.instance.release(app.profile_dir.clone())
+                            let cwd = match wf.platform.path_parent(installed.clone()) {
+                                .Some(dir) => dir,
+                                .None => "".clone(),
+                            }
+                            let _ = wf.platform.proc.spawn(installed.clone(), "", cwd)
+                            wf.platform.tray_set_quitting(true)
                             app.quit_requested = true
                         },
                         .Err(error) => {
@@ -10915,15 +11269,22 @@ priv fn App.escape(mut app: App) needs {
         app.last_effect = "escape-search-focus".clone()
         return
     }
-    if app.conversation.recording is .Some(_) {
+    if app.conversation.recording is .Some(_) || app.recording_active {
         let conv = app.conversation.clone()
-        let _ = wf.app.conversation.update(
+        let action = wf.app.conversation.update(
             mut conv,
             wf.app.conversation.ConversationMsg.CancelRecording,
             app.store,
             app.catalog,
         )
         app.conversation = conv
+        app.handle_conversation_action(action)
+        if app.recording_active || !app.recording_path.is_empty() {
+            app.handle_conversation_action(wf.app.conversation.ConversationAction.StopRecording {
+                chat_id: app.recording_chat_id.clone()
+                discard: true
+            })
+        }
         app.last_effect = "escape-recording".clone()
         return
     }
@@ -11727,6 +12088,37 @@ priv fn App.send_custom_sticker(
     app.sync_derived()
 }
 
+/// Selector nativo de una imagen para convertirla en sticker y enviarla.
+priv fn App.pick_custom_sticker_file(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Clock,
+    std.sys.Random,
+    wf.platform.WinPlatform,
+} {
+    app.last_effect = "make-sticker".clone()
+    if !app.native_shell {
+        return
+    }
+    let title = app.catalog.t("Choose a photo")
+    let filter = "*.webp;*.png;*.jpg;*.jpeg"
+    match app.native_open_file(title, filter) {
+        .Some(picked) => {
+            let bytes: Vec<u8> = try {
+                std.sys.Fs.read(picked.clone())?
+            } catch { _ => [] }
+            if bytes.is_empty() {
+                app.last_effect = "make-sticker-failed".clone()
+                app.push_error_toast(app.catalog.t("The file could not be read"))
+            } else {
+                app.send_custom_sticker(bytes)
+                app.last_effect = "make-sticker-sent".clone()
+            }
+        },
+        .None => app.last_effect = "make-sticker-cancelled".clone(),
+    }
+}
+
 /// Selector nativo de fotos para la bandeja del chat (oraculo choose_image).
 priv fn App.choose_pending_images(mut app: App) needs {
     std.sys.Fs,
@@ -11845,6 +12237,9 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
     wf.platform.WinPlatform,
 } {
     app.adopt_overlays_mirror()
+    if !(msg is .Pump) && !(msg is .Noop) {
+        app.last_activity_ms = app.now_ms
+    }
     if msg_is_local(msg) {
         app.last_pump_drained = 0u64
     } else {
@@ -11884,7 +12279,7 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
         .SearchChanged { text } => {
             app.query = text.clone()
             app.sidebar.query = text.clone()
-            app.search_local(text)
+            app.schedule_search(text)
         },
         .DraftChanged { text } => {
             let conv = app.conversation.clone()
@@ -12080,6 +12475,11 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                     } else if was_settings && !now_settings && app.screens.active is .Some(.Settings) {
                         app.show_nav(.Chats)
                     }
+                    app.handle_sidebar_filter_changed()
+                    let bulk_op = wf.app.sidebar.take_pending_bulk_action(mut app.sidebar)
+                    if bulk_op is .Some(op) {
+                        app.apply_bulk_sidebar_op(op)
+                    }
                     app.handle_sidebar_action(action)
                     app.sync_derived()
                 },
@@ -12089,6 +12489,8 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
             let vw = app.viewport_w
             let vh = app.viewport_h
             let local_only = conversation_msg_is_local(msg)
+            let msg_pause = msg is .PauseRecording
+            let msg_resume = msg is .ResumeRecording
             match move msg {
                 .MessagesWheel { dy } => {
                     let _ = wf.app.conversation.apply_messages_wheel(
@@ -12210,6 +12612,28 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                         app.catalog,
                     )
                     app.conversation = conv
+                    if msg_pause && app.recording_active && !app.recording_paused {
+                        app.recording_paused = true
+                        app.recording_paused_at_ms = app.now_ms
+                        if app.native_shell {
+                            let _ = wf.platform.mic_pause()
+                        }
+                    }
+                    if msg_resume && app.recording_active && app.recording_paused {
+                        if app.recording_paused_at_ms > 0 {
+                            let delta = if app.now_ms > app.recording_paused_at_ms {
+                                app.now_ms - app.recording_paused_at_ms
+                            } else {
+                                0i64
+                            }
+                            app.recording_paused_total_ms += delta
+                            app.recording_paused_at_ms = 0i64
+                        }
+                        app.recording_paused = false
+                        if app.native_shell {
+                            let _ = wf.platform.mic_resume()
+                        }
+                    }
                     app.handle_conversation_action(action)
                     app.sidebar.sidebar_hidden = app.conversation.sidebar_hidden
                     app.draft = app.conversation.text.clone()
@@ -12286,11 +12710,13 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                     app.screens = screens
                     app.overlays.overlays = app.screens.overlays.clone()
                     app.handle_screen_action(action)
+                    app.sync_newsletter_store()
                     app.mirror_overlays()
                 },
             }
         },
     }
+    app.flush_agents_refresh_if_due()
     app.flush_native_effects()
 }
 
@@ -12345,7 +12771,25 @@ priv fn App.handle_tabs_msg(mut app: App, move msg: wf.app.tabs.TabsMsg) needs {
             app.last_effect = message.clone()
             app.push_toast(message)
         },
-        .Reorder { message, .. } => {
+        .Reorder { chat_id, index, message, .. } => {
+            let kept: Vec<str> = []
+            for i in 0..app.recent_chat_ids.len() {
+                let id = app.recent_chat_ids[i].clone()
+                if id != chat_id {
+                    kept.push(id)
+                }
+            }
+            let insert_at = if index > kept.len() { kept.len() } else { index }
+            let reordered: Vec<str> = []
+            for i in 0..kept.len() + 1u64 {
+                if i == insert_at {
+                    reordered.push(chat_id.clone())
+                }
+                if i < kept.len() {
+                    reordered.push(kept[i].clone())
+                }
+            }
+            app.recent_chat_ids = reordered
             app.last_effect = message.clone()
             app.push_toast(message)
         },
@@ -12510,6 +12954,29 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
                 }
             },
             .VideoSpeed { speed } => {
+                let video = app.video.clone()
+                wf.app.video.VideoPlayback.set_speed(mut video, speed)
+                app.video = video.clone()
+                if app.video_player.key.is_some() {
+                    let player = app.video_player.clone()
+                    let _ = wf.app.video.VideoPlayer.set_speed(mut player, speed)
+                    app.video_player = player
+                }
+                if app.native_shell {
+                    let _ = wf.app.video.stop_video_audio()
+                    if wf.app.video.VideoPlayback.is_running(video.clone())
+                        && wf.app.video.VideoPlayback.effective_volume(video.clone()) > 0.0
+                        && !video.path.is_empty()
+                    {
+                        let _ = wf.app.video.play_video_audio(
+                            video.path.clone(),
+                            video.position,
+                            video.speed,
+                            video.volume,
+                            video.muted,
+                        )
+                    }
+                }
                 app.last_effect = "mini-video-speed-${speed}".clone()
             },
             .VoiceResume { position, speed, session, path } => {
@@ -12564,20 +13031,56 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
             },
             .VideoResume => {
                 let video = app.video.clone()
+                let video2 = video.clone()
                 if video.active {
                     video.playing = true
                 }
-                app.video = video
+                app.video = video.clone()
+                if app.video_player.key.is_some() {
+                    let player = app.video_player.clone()
+                    wf.app.video.VideoPlayer.play(mut player)
+                    app.video_player = player
+                }
+                if app.native_shell
+                    && wf.app.video.VideoPlayback.is_running(video2.clone())
+                    && wf.app.video.VideoPlayback.effective_volume(video2.clone()) > 0.0
+                    && !video2.path.is_empty()
+                {
+                    let _ = wf.app.video.stop_video_audio()
+                    let _ = wf.app.video.play_video_audio(
+                        video2.path.clone(),
+                        video2.position,
+                        video2.speed,
+                        video2.volume,
+                        video2.muted,
+                    )
+                }
             },
             .VideoPause => {
                 let video = app.video.clone()
                 video.playing = false
                 app.video = video
+                if app.video_player.key.is_some() {
+                    let player = app.video_player.clone()
+                    wf.app.video.VideoPlayer.pause(mut player)
+                    app.video_player = player
+                }
+                if app.native_shell {
+                    let _ = wf.app.video.stop_video_audio()
+                }
             },
             .VideoStop => {
                 let video = app.video.clone()
                 wf.app.video.VideoPlayback.stop(mut video)
                 app.video = video
+                if app.video_player.key.is_some() {
+                    let player = app.video_player.clone()
+                    wf.app.video.VideoPlayer.stop(mut player)
+                    app.video_player = player
+                }
+                if app.native_shell {
+                    let _ = wf.app.video.stop_video_audio()
+                }
             },
         }
     }
@@ -12625,32 +13128,77 @@ priv fn App.tick(mut app: App) needs {
     // Grabacion de nota de voz: avanza el reloj visible y toma el nivel del
     // microfono real (en pruebas el nivel es simulado y no toca el micro).
     if app.recording_active && !app.recording_chat_id.is_empty() {
-        let elapsed = if app.recording_started_ms > 0i64 && now >= app.recording_started_ms {
-            (now - app.recording_started_ms).to_f32() / 1000.0
-        } else {
-            0.0f32
-        }
         let paused = match app.conversation.recording.clone() {
             .Some(rec) => rec.paused,
-            .None => false,
+            .None => app.recording_paused,
         }
-        app.recording_paused = paused
-        let level = if app.native_shell {
-            wf.platform.mic_level().to_f32() / 100.0
+        if paused {
+            if app.recording_paused_at_ms == 0i64 {
+                app.recording_paused_at_ms = now
+            }
+            app.recording_paused = true
         } else {
-            0.25f32
+            if app.recording_paused_at_ms > 0i64 {
+                let delta = if now > app.recording_paused_at_ms {
+                    now - app.recording_paused_at_ms
+                } else {
+                    0i64
+                }
+                app.recording_paused_total_ms += delta
+                app.recording_paused_at_ms = 0i64
+            }
+            app.recording_paused = false
         }
-        let conv = app.conversation.clone()
-        let _ = wf.app.conversation.update(
-            mut conv,
-            wf.app.conversation.ConversationMsg.RecordingProgress {
-                elapsed_seconds: elapsed
-                level: level
-            },
-            app.store,
-            app.catalog,
-        )
-        app.conversation = conv
+        let elapsed_ms = if app.recording_started_ms > 0i64 && now >= app.recording_started_ms {
+            let paused_now = if app.recording_paused && app.recording_paused_at_ms > 0i64 {
+                let extra = if now > app.recording_paused_at_ms { now - app.recording_paused_at_ms } else { 0i64 }
+                app.recording_paused_total_ms + extra
+            } else {
+                app.recording_paused_total_ms
+            }
+            let value = now - app.recording_started_ms - paused_now
+            if value > 0i64 { value } else { 0i64 }
+        } else {
+            0i64
+        }
+        let elapsed = elapsed_ms.to_f32() / 1000.0
+        if !paused && elapsed >= 300.0f32 {
+            let conv = app.conversation.clone()
+            let action = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.FinishRecording,
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.handle_conversation_action(action)
+            changed = true
+        } else {
+            let level = if app.native_shell {
+                wf.platform.mic_level().to_f32() / 100.0
+            } else {
+                0.25f32
+            }
+            let conv = app.conversation.clone()
+            let _ = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.RecordingProgress {
+                    elapsed_seconds: elapsed
+                    level: level
+                },
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            changed = true
+        }
+    }
+    // Busqueda local: vence el debounce de 200 ms.
+    if !app.search_debounce_query.is_empty() && app.now_ms >= app.search_debounce_due_ms {
+        let query = app.search_debounce_query.clone()
+        app.search_debounce_query = "".clone()
+        app.search_debounce_due_ms = 0i64
+        app.search_local(query)
         changed = true
     }
     // Busqueda de GIFs: vence el debounce de 320 ms de la bandeja.
@@ -12715,6 +13263,11 @@ priv fn App.tick(mut app: App) needs {
         app.store.set_statuses(app.screens.statuses.groups)
         changed = true
     }
+    if out.stop_video {
+        app.stop_status_video_session()
+        app.last_effect = "status-video-stop".clone()
+        changed = true
+    }
     if refresh is .LoadStatuses {
         if !app.real_mode || app.connected {
             app.load_statuses_rpc()
@@ -12762,13 +13315,17 @@ priv fn App.tick(mut app: App) needs {
     }
     // Bandeja del sistema y archivos soltados (solo ventana nativa real).
     if app.native_shell {
+        if !app.tray_ready && app.window_hwnd != 0i64 && now_u64 >= app.tray_retry_at_ms {
+            app.init_tray(now_u64)
+        }
         if app.tray_ready {
             let tray_action = wf.platform.tray_poll()
             if tray_action == wf.platform.TRAY_ACTION_SHOW {
-                let _ = wf.app.instance.show_running_instance(app.profile_dir.clone())
+                let _ = wf.platform.tray_show_main()
                 app.last_effect = "tray-show".clone()
                 changed = true
             } else if tray_action == wf.platform.TRAY_ACTION_QUIT {
+                wf.platform.tray_set_quitting(true)
                 app.quit_requested = true
                 app.last_effect = "tray-quit".clone()
                 changed = true
@@ -12805,6 +13362,9 @@ priv fn App.tick(mut app: App) needs {
             }
         }
     }
+    // Bandeja de borradores del chat abierto: refresca al cambiar de chat y
+    // cada 3 segundos (needs_refresh).
+    app.refresh_chat_drafts_tick()
     // Debounce de borradores: guarda drafts.json solo si hubo cambios.
     if app.draft_save_due_ms > 0i64 && now >= app.draft_save_due_ms {
         app.draft_save_due_ms = 0i64
@@ -12883,7 +13443,12 @@ priv fn App.handle_screen_action(mut app: App, move action: wf.app.screens.Scree
 } {
     app.last_activity_ms = app.now_ms
     match move action {
-        .None => {},
+        .None => {
+            if app.screens.newsletters.store_dirty {
+                app.sync_newsletter_store()
+                app.sync_derived()
+            }
+        },
         .Back => {
             app.last_effect = "screen-back".clone()
         },
@@ -12917,7 +13482,7 @@ priv fn App.handle_screen_action(mut app: App, move action: wf.app.screens.Scree
         },
         .Newsletter { action } => {
             app.handle_channel_action(action)
-            app.store.set_newsletters(app.screens.newsletters.newsletters)
+            app.sync_newsletter_store()
             app.sync_derived()
         },
         .Agents { action } => app.handle_agents_action(action),
@@ -12928,12 +13493,21 @@ priv fn App.handle_screen_action(mut app: App, move action: wf.app.screens.Scree
                 .None => {},
                 .Closed => app.last_effect = "quick-ask-closed".clone(),
                 .Submit { request } => {
+                    if app.nav != .Chats
+                        || app.store.selected_chat_id != Option<str>.Some(request.chat_id.clone())
+                        || app.store.chat_by_id(request.chat_id.clone()) is .None
+                    {
+                        app.last_effect = "quick-ask-unavailable".clone()
+                        return
+                    }
                     app.last_effect = "quick-ask-submit:${request.agent}".clone()
+                    let messages = app.store.messages_for(request.chat_id.clone())
+                    let context = wf.app.quick_ask.question_context(messages, app.catalog)
                     let rpc_req = wf.protocol.RpcRequest_Request.AgentAsk(wf.protocol.AgentAskRequest {
                         agent_id: request.agent.clone()
                         chat_id: request.chat_id.clone()
                         question: request.question.clone()
-                        context: []
+                        context: context
                     })
                     if app.real_mode {
                         let _ = app.real_send_request(
@@ -13026,9 +13600,10 @@ priv fn App.handle_command_effect(mut app: App, effect: wf.app.command_palette.C
             let settings = app.screens.settings.settings.clone()
             let next = !settings.do_not_disturb
             let state = app.screens.settings.clone()
-            let change = wf.app.settings_panel.update(
+            let change = wf.app.settings_panel.update_with_catalog(
                 mut state,
                 wf.app.settings_panel.SettingsMsg.SetDoNotDisturb { enabled: next },
+                app.catalog.clone(),
             )
             app.screens.settings = state
             app.apply_settings_change(change)
@@ -13045,24 +13620,58 @@ priv fn App.refresh_agents_panel(mut app: App) needs { std.sys.Env, std.sys.Fs, 
     app.screens.agents = panel
 }
 
+priv fn App.request_agents_schedules(mut app: App) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform,
+} {
+    app.dispatch_screen(wf.app.screens.ScreenMsg.Automations {
+        msg: wf.app.automations_panel.AutomationsMsg.Load
+    })
+}
+
+priv fn App.flush_agents_refresh_if_due(mut app: App) needs {
+    std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform,
+} {
+    if !app.agents_refresh_due {
+        return
+    }
+    app.agents_refresh_due = false
+    if app.nav != .Agents {
+        return
+    }
+    app.refresh_agents_panel()
+    app.request_agents_schedules()
+}
+
 priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.AgentsAction) needs {
     std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform,
 } {
     match action {
         .None => {},
         .Connect { id } => {
-            let failed = false
             if app.native_shell {
                 let grant = match wf.app.auto_host.harness_grant(id.clone()) {
                     .Ok(.Some(current)) => current,
                     _ => app.screens.agents.state.edit.clone(),
                 }
                 match wf.app.auto_host.connect_harness(id.clone(), grant, app.now_ms) {
-                    .Ok(_) => {
+                    .Ok(install) => {
                         app.refresh_agents_panel()
+                        app.request_agents_schedules()
+                        match install.error.clone() {
+                            .Some(error) => {
+                                let state = app.screens.agents.clone()
+                                state.state.error = Option.Some(error.clone())
+                                app.screens.agents = state
+                                app.last_effect = "agent-connect-partial:${id}".clone()
+                                app.push_error_toast(wf.app.helpers.user_error(error, app.catalog))
+                            },
+                            .None => {
+                                app.last_effect = "agent-connect:${id}".clone()
+                                app.push_toast(app.catalog.t("Agent connected"))
+                            },
+                        }
                     },
                     .Err(error) => {
-                        failed = true
                         let state = app.screens.agents.clone()
                         state.state.error = Option.Some(error.clone())
                         app.screens.agents = state
@@ -13070,8 +13679,7 @@ priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.Agent
                         app.push_error_toast(wf.app.helpers.user_error(error, app.catalog))
                     },
                 }
-            }
-            if !failed {
+            } else {
                 app.last_effect = "agent-connect:${id}".clone()
                 app.push_toast(app.catalog.t("Agent connected"))
             }
@@ -13082,6 +13690,7 @@ priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.Agent
                 match wf.app.auto_host.disconnect_harness(id.clone(), app.now_ms) {
                     .Ok(()) => {
                         app.refresh_agents_panel()
+                        app.request_agents_schedules()
                     },
                     .Err(error) => {
                         failed = true
@@ -13111,6 +13720,7 @@ priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.Agent
                 match wf.app.auto_host.write_harness_server(id.clone()) {
                     .Ok(_) => {
                         app.refresh_agents_panel()
+                        app.request_agents_schedules()
                     },
                     .Err(error) => {
                         failed = true
@@ -13132,11 +13742,10 @@ priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.Agent
                 let filter = "*.json;*.toml;*.yaml;*.yml"
                 match app.native_open_file(title, filter) {
                     .Some(picked) => {
-                        let _ = try {
-                            let _ = wf.agents.write.save_path(id.clone(), picked.clone())?
-                            true
-                        } catch { _ => false }
-                        app.refresh_agents_panel()
+                        let panel = app.screens.agents.clone()
+                        panel.apply_picked_config(id.clone(), picked.clone(), app.catalog)
+                        app.screens.agents = panel
+                        app.request_agents_schedules()
                         app.last_effect = "agent-config:${id}".clone()
                         app.last_export_path = picked
                     },
@@ -13152,6 +13761,7 @@ priv fn App.handle_agents_action(mut app: App, action: wf.app.agents_panel.Agent
                 match wf.app.auto_host.save_harness_grant(id.clone(), grant.clone()) {
                     .Ok(()) => {
                         app.refresh_agents_panel()
+                        app.request_agents_schedules()
                         let panel = app.screens.agents.clone()
                         panel.select(id.clone())
                         panel.state.edit = grant.clone()
@@ -14040,6 +14650,12 @@ priv fn App.fetch_gifs(mut app: App, seq: u64, query: str) needs {
     std.sys.Process,
 } {
     if !app.native_shell {
+        let fallback = wf.app.gif_tray.load_cached_fallback(app.catalog.clone())
+        app.deliver_gif_msg(wf.app.gif_tray.GifMsg.SearchFailed {
+            seq: seq
+            error: "${wf.app.gif_tray.SEARCH_UNAVAILABLE_PREFIX}offline".clone()
+            fallback: fallback
+        })
         return
     }
     let trimmed = query.trim()
@@ -14144,13 +14760,17 @@ priv fn App.handle_emoji_action(mut app: App, action: wf.app.emoji_panel.EmojiAc
     match action {
         .None => {},
         .Picked { emoji } => {
-            app.remember_emoji_recent(emoji.clone())
-            app.insert_composer_text(emoji)
-            app.last_effect = "emoji-picked".clone()
+            if !app.pick_emoji_for_reaction_target(emoji.clone()) {
+                app.remember_emoji_recent(emoji.clone())
+                app.insert_composer_text(emoji)
+                app.last_effect = "emoji-picked".clone()
+            }
         },
         .RemoveReaction => {
-            app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
-            app.last_effect = "reaction-remove".clone()
+            if !app.remove_reaction_for_target() {
+                app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+                app.last_effect = "reaction-remove".clone()
+            }
         },
         .TabSelected { tab } => {
             match tab {
@@ -15227,6 +15847,38 @@ pub fn App.maybe_repair_recent_reactions(mut app: App, chat_id: str) needs {
     )
 }
 
+priv fn App.pick_emoji_for_reaction_target(mut app: App, emoji: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    match app.conversation.reaction_target.clone() {
+        .Some(.Reaction { chat_id, message_id }) => {
+            app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+            app.conversation.emoji_panel.open = false
+            app.conversation.emoji_panel.reaction_mode = false
+            app.conversation.emoji_panel.has_own_reaction = false
+            let cid = "blood-reaction-${app.now_ms}-${app.next_request_id}".clone()
+            app.apply_reaction_pick(chat_id, message_id, emoji.clone(), cid)
+            app.last_effect = "reaction-sent".clone()
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn App.remove_reaction_for_target(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    match app.conversation.reaction_target.clone() {
+        .Some(.Reaction { chat_id, message_id }) => {
+            app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+            app.conversation.emoji_panel.open = false
+            app.conversation.emoji_panel.reaction_mode = false
+            app.conversation.emoji_panel.has_own_reaction = false
+            let cid = "blood-reaction-${app.now_ms}-${app.next_request_id}".clone()
+            app.apply_reaction_pick(chat_id, message_id, "".clone(), cid)
+            app.last_effect = "reaction-removed".clone()
+            true
+        },
+        _ => false,
+    }
+}
+
 priv fn App.apply_reaction_pick(
     mut app: App,
     chat_id: str,
@@ -15821,20 +16473,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                     app.push_toast(message)
                 },
                 .Photo => {
-                    app.last_effect = "choose-image".clone()
-                    if app.native_shell {
-                        let title = app.catalog.t("Choose a photo")
-                        let filter = "*.png;*.jpg;*.jpeg;*.webp;*.gif"
-                        match app.native_open_file(title, filter) {
-                            .Some(picked) => {
-                                app.last_export_path = picked
-                                app.last_effect = "attachment-photo-chosen".clone()
-                            },
-                            .None => {
-                                app.last_effect = "choose-image-cancelled".clone()
-                            },
-                        }
-                    }
+                    app.choose_pending_images()
                 },
                 .Poll => {
                     wf.app.overlay_host.open_poll_composer(
@@ -15856,7 +16495,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                     app.last_effect = "stickers-open".clone()
                 },
                 .MakeSticker => {
-                    app.last_effect = "make-sticker".clone()
+                    app.pick_custom_sticker_file()
                 },
                 .Contact => {
                     app.last_effect = "share-contact-picker".clone()
@@ -15932,7 +16571,7 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
                     },
                     .Err(reason) => {
                         app.last_effect = "message-translate-failed".clone()
-                        app.push_toast(reason)
+                        app.push_error_toast(reason)
                     },
                 }
             } else {
@@ -16444,6 +17083,17 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
             } catch {
                 _ => ""
             }
+            if salt.is_empty() {
+                let host = app.overlays.clone()
+                host.overlays.pin_dialog = Option<wf.app.overlays.PinDialogState>.None
+                app.overlays = host
+                app.last_effect = "app-lock-salt-failed".clone()
+                app.push_error_toast(app.catalog.t("App Lock could not be enabled"))
+                app.sync_overlays_ui()
+                app.sync_nav_from_screens()
+                app.sync_derived()
+                return
+            }
             let hash = wf.platform.app_lock.hash_pin(pin, salt)
             let settings = app.screens.settings.settings.clone()
             settings.app_lock_salt = salt.clone()
@@ -16865,29 +17515,45 @@ priv fn App.handle_overlay_action(mut app: App, move action: wf.app.overlay_host
         .VotePoll { chat_id, message_id, options } => {
             let previous = wf.app.composer.apply_poll_vote(
                 mut app.store,
-                chat_id,
-                message_id,
-                options,
+                chat_id.clone(),
+                message_id.clone(),
+                options.clone(),
             )
             match previous {
-                .Some(_poll) => {
+                .Some(poll) => {
+                    let key = "${chat_id}:${message_id}"
                     app.last_effect = "poll-vote:${message_id}".clone()
                     if app.real_mode {
                         let generation = app.next_request_id
                         app.next_request_id = generation + 1u64
+                        app.vote_generations.insert(key.clone(), generation)
+                        app.vote_previous.insert(key.clone(), poll.clone())
                         let req = wf.protocol.RpcRequest_Request.VotePoll(wf.protocol.VotePollRequest {
                             chat_id: chat_id.clone()
                             poll_message_id: message_id.clone()
                             selected_options: options.clone()
                         })
-                        let _ = app.real_send_request(
+                        match app.real_send_request(
                             req,
                             wf.app.rpc.PendingRequest.VotePoll {
                                 chat_id: chat_id.clone()
                                 poll_message_id: message_id.clone()
                                 generation: generation
                             },
-                        )
+                        ) {
+                            .Ok(_) => (),
+                            .Err(error) => {
+                                let _ = wf.app.composer.restore_poll_content(
+                                    mut app.store,
+                                    chat_id.clone(),
+                                    message_id.clone(),
+                                    poll,
+                                )
+                                let _ = app.vote_previous.remove(key.clone())
+                                app.last_effect = "poll-vote-failed".clone()
+                                app.push_error_toast(error.message.clone())
+                            },
+                        }
                     }
                     app.sync_derived()
                 },
@@ -17380,14 +18046,293 @@ priv fn App.notify_clear_chat(mut app: App, chat_id: str) needs { std.sys.Fs, st
     }
 }
 
+priv fn App.apply_search_success(
+    mut app: App,
+    query: str,
+    found: wf.protocol.SearchLocalResponse,
+) needs { std.sys.Fs, std.sys.Clock } {
+    app.search_results = Option<wf.protocol.SearchLocalResponse>.Some(found.clone())
+    app.search_results_query = query.trim().clone()
+    let results = wf.app.conversation.SearchResults {
+        contacts: found.contacts.clone()
+        groups: found.groups.clone()
+        messages: found.messages.clone()
+    }
+    let conv = app.conversation.clone()
+    let _ = wf.app.conversation.update(
+        mut conv,
+        wf.app.conversation.ConversationMsg.SearchResultsLoaded { results: results },
+        app.store,
+        app.catalog,
+    )
+    app.conversation = conv
+}
+
+priv fn App.apply_search_failure(
+    mut app: App,
+    query: str,
+    error: str,
+) {
+    app.search_results = Option<wf.protocol.SearchLocalResponse>.None
+    app.search_results_query = query.trim().clone()
+    let conv = app.conversation.clone()
+    let _ = wf.app.conversation.update(
+        mut conv,
+        wf.app.conversation.ConversationMsg.SearchFailed { error: error.clone() },
+        app.store,
+        app.catalog,
+    )
+    app.conversation = conv
+}
+
+/// Desplaza el hilo hasta un mensaje. Si no esta cargado en modo real pide
+/// la ventana alrededor y deja la busqueda pendiente para cuando responda.
+pub fn App.scroll_to_message(mut app: App, message_id: str) needs { std.sys.Fs, std.sys.Clock } {
+    app.conversation.search_target_message_id = Option<str>.Some(message_id.clone())
+    app.last_effect = "scroll-to:${message_id}".clone()
+    let chat_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => return,
+    }
+    let messages = app.store.messages_for(chat_id.clone())
+    let msg_index: i64 = -1i64
+    for i in 0..messages.len() {
+        if messages[i].id == message_id {
+            msg_index = i.to_i64()
+            break
+        }
+    }
+    if msg_index < 0i64 {
+        if app.real_mode {
+            app.pending_search_scroll_id = Option<str>.Some(message_id.clone())
+            app.request_messages_around_real(chat_id, message_id)
+        }
+        return
+    }
+    app.pending_search_scroll_id = Option<str>.None
+    let chat = match app.store.chat_by_id(chat_id.clone()) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let scale = active_scale(app)
+    let conv = app.conversation.clone()
+    wf.app.conversation.ensure_layout_cache(
+        mut conv,
+        chat,
+        messages.clone(),
+        scale,
+        app.viewport_w,
+        app.catalog,
+    )
+    app.conversation = conv
+    let rows = app.conversation.cached_display_rows.clone()
+    let offsets = app.conversation.cached_row_offsets.clone()
+    let total = app.conversation.cached_total_height
+    let target_idx = msg_index.to_u64()
+    let row_idx: i64 = -1i64
+    for i in 0..rows.len() {
+        let start = match rows[i] {
+            .Single { index } => index,
+            .PhotoAlbum { group } => group.indices[0],
+            .ZapStack { group } => group.indices[0],
+        }
+        let count = match rows[i] {
+            .Single { .. } => 1u64,
+            .PhotoAlbum { group } => group.indices.len(),
+            .ZapStack { group } => group.indices.len(),
+        }
+        if target_idx >= start && target_idx < start + count {
+            row_idx = i.to_i64()
+            break
+        }
+    }
+    if row_idx >= 0i64 {
+        let ri = row_idx.to_u64()
+        let row_offset = if ri < offsets.len() { offsets[ri] } else { 0.0f32 }
+        let view_h = if app.conversation.messages_view_h > 0.0 {
+            app.conversation.messages_view_h
+        } else {
+            std.f32.max(app.viewport_h - 180.0 * scale, 120.0)
+        }
+        let max_off = wf.app.conversation.messages_max_offset(view_h, total)
+        let target_top = std.f32.max(row_offset - 16.0 * scale, 0.0)
+        let from_bottom = std.f32.clamp(max_off - target_top, 0.0, max_off)
+        app.conversation.scroll_from_bottom = from_bottom
+        app.conversation.messages_scrolled_up = from_bottom > 50.0 * scale
+        app.message_scroll_px = from_bottom
+    }
+}
+
+priv fn App.activate_search_result(mut app: App, result_index: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let results = app.conversation.search_results.clone()
+    match wf.app.conversation.SearchResults.target(results, result_index) {
+        .Some(.Contact { contact_jid }) => {
+            let matched = "".clone()
+            for i in 0..app.store.chats.len() {
+                let chat = app.store.chats[i].clone()
+                if chat.id == contact_jid || chat.phone_number == contact_jid || chat.transport_jid == contact_jid {
+                    matched = chat.id.clone()
+                    break
+                }
+            }
+            if !matched.is_empty() {
+                let _ = app.select_chat(matched)
+            }
+        },
+        .Some(.Group { chat }) => {
+            if app.store.chat_by_id(chat.id.clone()) is .None {
+                app.store.upsert_chat(chat.clone())
+            }
+            let _ = app.select_chat(chat.id)
+        },
+        .Some(.Message { chat, chat_id, message_id }) => {
+            match chat {
+                .Some(value) => if app.store.chat_by_id(chat_id.clone()) is .None {
+                    app.store.upsert_chat(value)
+                },
+                .None => (),
+            }
+            if app.select_chat(chat_id.clone()) {
+                app.scroll_to_message(message_id)
+            }
+        },
+        .None => (),
+    }
+    app.conversation.search_overlay_open = false
+    app.last_effect = "search-result:${result_index}".clone()
+    app.sync_derived()
+}
+
+priv fn App.apply_bulk_sidebar_op(
+    mut app: App,
+    move op: wf.app.sidebar.BulkSidebarOp,
+) needs { std.sys.Fs, std.sys.Clock } {
+    if !app.real_mode {
+        return
+    }
+    match move op {
+        .MarkRead { ids } => {
+            for i in 0..ids.len() {
+                app.real_mark_read(ids[i].clone(), "", 0u32)
+            }
+            app.last_effect = "bulk-mark-read".clone()
+        },
+        .MarkAllRead { ids } => {
+            for i in 0..ids.len() {
+                app.real_mark_read(ids[i].clone(), "", 0u32)
+            }
+            app.last_effect = "mark-all-read".clone()
+        },
+        .Mute { ids } => {
+            for i in 0..ids.len() {
+                let req = wf.protocol.RpcRequest_Request.SetChatMute(wf.protocol.SetChatMuteRequest {
+                    chat_id: ids[i].clone()
+                    mute_until_ms: wf.app.sidebar.MUTE_UNTIL_INDEFINITE
+                })
+                let _ = app.real_send_request(
+                    req,
+                    wf.app.rpc.PendingRequest.SetChatMute {
+                        chat_id: ids[i].clone()
+                        previous_muted: false
+                        previous_mute_until_ms: 0i64
+                    },
+                )
+            }
+            app.last_effect = "bulk-mute".clone()
+        },
+        .Archive { ids } => {
+            for i in 0..ids.len() {
+                let req = wf.protocol.RpcRequest_Request.SetChatArchive(wf.protocol.SetChatArchiveRequest {
+                    chat_id: ids[i].clone()
+                    archived: true
+                })
+                let _ = app.real_send_request(
+                    req,
+                    wf.app.rpc.PendingRequest.SetChatArchive {
+                        chat_id: ids[i].clone()
+                        previous_archived: false
+                    },
+                )
+            }
+            app.last_effect = "bulk-archive".clone()
+        },
+        .Pin { ids } => {
+            for i in 0..ids.len() {
+                let req = wf.protocol.RpcRequest_Request.SetChatPin(wf.protocol.SetChatPinRequest {
+                    chat_id: ids[i].clone()
+                    pinned: true
+                })
+                let _ = app.real_send_request(
+                    req,
+                    wf.app.rpc.PendingRequest.SetChatPin {
+                        chat_id: ids[i].clone()
+                        previous_pinned: false
+                    },
+                )
+            }
+            app.last_effect = "bulk-pin".clone()
+        },
+    }
+}
+
+priv fn App.handle_sidebar_filter_changed(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+    std.sys.Process,
+    wf.platform.WinPlatform,
+} {
+    let sidebar = app.sidebar.clone()
+    if !wf.app.sidebar.take_filter_changed(mut sidebar) {
+        return
+    }
+    app.sidebar = sidebar
+    if app.store.selected_chat_id.is_some() {
+        app.leave_conversation()
+    }
+    let panel = app.chat_info.clone()
+    let _ = wf.app.chat_info.update(mut panel, wf.app.chat_info.ChatInfoMsg.Close)
+    app.chat_info = panel
+    app.conversation.replying_to_message_id = Option<str>.None
+    app.conversation.private_reply = Option<wf.app.conversation.PrivateReply>.None
+    app.conversation.emoji_panel.open = false
+    app.conversation.emoji_panel.reaction_mode = false
+    app.conversation.search_overlay_open = false
+    let host = app.overlays.clone()
+    host.chat_menu = Option<wf.app.sidebar.ChatMenu>.None
+    host.chat_context_menu = Option<wf.app.sidebar.ChatContextMenu>.None
+    host.chat_sound_menu = Option<wf.app.sidebar.ChatSoundMenu>.None
+    app.overlays = host
+    app.sync_derived()
+}
+
 priv fn App.handle_sidebar_action(mut app: App, move action: wf.app.sidebar.SidebarAction) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform } {
     match move action {
         .None => {},
         .OpenChat { chat_id } => {
             app.chat_switcher = Option<wf.app.app_impl.ChatSwitcher>.None
-            let _ = app.select_chat(chat_id)
+            let rpc_results = app.rpc_search_results()
+            let _ = app.select_chat(chat_id.clone())
             if app.nav != .Chats && app.nav != .Archive {
                 app.show_nav(.Chats)
+            }
+            match rpc_results {
+                .Some(results) => {
+                    let target_message = "".clone()
+                    for i in 0..results.messages.len() {
+                        let item = results.messages[i].clone()
+                        if item.chat_id == chat_id {
+                            target_message = item.message_id.clone()
+                            break
+                        }
+                    }
+                    if !target_message.is_empty() {
+                        app.scroll_to_message(target_message)
+                    }
+                },
+                .None => (),
             }
         },
         .OpenCreateGroup => {
@@ -17492,6 +18437,160 @@ priv fn App.handle_sidebar_action(mut app: App, move action: wf.app.sidebar.Side
     }
 }
 
+priv fn App.apply_chat_drafts_msg(
+    mut app: App,
+    move msg: wf.app.chat_drafts.ChatDraftsMsg,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    let state = app.conversation.chat_drafts.clone()
+    let action = wf.app.chat_drafts.update(mut state, move msg, app.catalog)
+    app.conversation.chat_drafts = state
+    app.run_chat_drafts_action(action)
+}
+
+priv fn App.run_chat_drafts_action(
+    mut app: App,
+    move action: wf.app.chat_drafts.ChatDraftsAction,
+) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    match move action {
+        .None => {},
+        .RequestRefresh => {
+            match app.conversation.chat_drafts.chat_id.clone() {
+                .Some(chat_id) => {
+                    let rows = wf.app.chat_drafts.drafts_of(Option<str>.Some(chat_id.clone()))
+                    app.apply_chat_drafts_msg(wf.app.chat_drafts.ChatDraftsMsg.Loaded {
+                        chat_id: chat_id
+                        rows: rows
+                    })
+                },
+                .None => (),
+            }
+        },
+        .SendDraft { draft_id, chat_id, text } => {
+            let ok = if app.store.chat_by_id(chat_id.clone()) is .Some(_chat) {
+                let _ = app.select_chat(chat_id.clone())
+                app.send_text_message(text, [], "", "")
+            } else {
+                false
+            }
+            if app.real_mode {
+                let _ = app.real_send_request(
+                    wf.protocol.RpcRequest_Request.DraftDecide(wf.protocol.DraftDecideRequest {
+                        draft_id: draft_id
+                        send: true
+                    }),
+                    wf.app.rpc.PendingRequest.AgentAsk { chat_id: "".clone() },
+                )
+                let _ = app.real_send_request(
+                    wf.protocol.RpcRequest_Request.DraftFinish(wf.protocol.DraftFinishRequest {
+                        draft_id: draft_id
+                        sent: ok
+                        error: if ok { "".clone() } else { "send failed".clone() }
+                    }),
+                    wf.app.rpc.PendingRequest.AgentAsk { chat_id: "".clone() },
+                )
+            } else {
+                match wf.app.chat_drafts.open_database(wf.app.chat_drafts.database_path()) {
+                    .Ok(db) => {
+                        let approved = try {
+                            wf.auto.decide_draft(mut db, draft_id, .Approved)?
+                        } catch { _ => false }
+                        if approved {
+                            let next = if ok { wf.auto.DraftState.Sent } else { wf.auto.DraftState.Failed }
+                            let _ = try {
+                                wf.auto.set_draft_state(mut db, draft_id, next)?
+                            } catch { _ => false }
+                        }
+                        wf.auto.close(move db)
+                    },
+                    .Err(_) => (),
+                }
+            }
+            app.apply_chat_drafts_msg(wf.app.chat_drafts.ChatDraftsMsg.SendQueued {
+                draft_id: draft_id
+                accepted: ok
+            })
+            app.last_effect = if ok {
+                "agent-draft-sent:${draft_id}".clone()
+            } else {
+                "agent-draft-failed:${draft_id}".clone()
+            }
+        },
+        .ApplyAnswer { draft_id, text } => {
+            let _ = draft_id
+            app.draft = text.clone()
+            app.conversation.text = text.clone()
+            app.conversation.cursor = text.len()
+            app.snapshot_active_draft()
+            app.schedule_draft_save(app.draft)
+            let state = app.conversation.chat_drafts.clone()
+            match wf.app.chat_drafts.take_pending_discard(mut state) {
+                .Some(pending_id) => {
+                    app.conversation.chat_drafts = state
+                    match wf.app.chat_drafts.mark_discarded(pending_id) {
+                        .Ok(_) => app.last_effect = "draft-answer".clone(),
+                        .Err(error) => app.apply_chat_drafts_msg(
+                            wf.app.chat_drafts.ChatDraftsMsg.DiscardFailed { error: error }
+                        ),
+                    }
+                },
+                .None => app.last_effect = "draft-answer".clone(),
+            }
+            app.sync_derived()
+        },
+        .MarkDiscarded { draft_id } => {
+            match wf.app.chat_drafts.mark_discarded(draft_id) {
+                .Ok(_) => app.last_effect = "draft-discarded".clone(),
+                .Err(error) => app.apply_chat_drafts_msg(
+                    wf.app.chat_drafts.ChatDraftsMsg.DiscardFailed { error: error }
+                ),
+            }
+        },
+        .ToastError { message } => {
+            app.push_error_toast(message)
+        },
+    }
+}
+
+priv fn App.refresh_chat_drafts_tick(mut app: App) needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Stdio,
+    std.sys.Clock,
+    std.sys.Random,
+} {
+    // Sin perfil no hay agents.db de esta instalacion: no se toca el disco en
+    // el pump de una app sin perfil (pruebas y benchmark).
+    if app.profile_dir.trim().is_empty() {
+        return
+    }
+    let selected = app.store.selected_chat_id.clone()
+    let same = match app.conversation.chat_drafts.chat_id.clone() {
+        .Some(current) => match selected.clone() {
+            .Some(id) => current == id,
+            .None => false,
+        },
+        .None => selected.is_none(),
+    }
+    if !same {
+        let state = app.conversation.chat_drafts.clone()
+        wf.app.chat_drafts.set_chat(mut state, selected)
+        app.conversation.chat_drafts = state
+    }
+    app.apply_chat_drafts_msg(wf.app.chat_drafts.ChatDraftsMsg.Refresh { now_ms: app.now_ms })
+}
+
 priv fn App.handle_conversation_action(mut app: App, move action: wf.app.conversation.ConversationAction) needs {
     std.sys.Env,
     std.sys.Fs,
@@ -17534,7 +18633,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             )
         },
         .ScrollTo { message_id } => {
-            app.last_effect = "scroll-to:${message_id}".clone()
+            app.scroll_to_message(message_id)
         },
         .StartRecording { chat_id } => {
             app.last_effect = "recording-start:${chat_id}".clone()
@@ -17545,6 +18644,8 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.recording_chat_id = chat_id.clone()
             app.recording_started_ms = app.now_ms
             app.recording_paused = false
+            app.recording_paused_at_ms = 0i64
+            app.recording_paused_total_ms = 0i64
             let started = if app.native_shell {
                 wf.platform.mic_start() != 0
             } else {
@@ -17575,8 +18676,29 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
         },
         .StopRecording { chat_id, discard } => {
             let wav_path = app.recording_path.clone()
+            let started_ms = app.recording_started_ms
+            let paused_total = app.recording_paused_total_ms
+            let paused_at = app.recording_paused_at_ms
+            let was_paused = app.recording_paused
+                || match app.conversation.recording.clone() {
+                    .Some(rec) => rec.paused,
+                    .None => false,
+                }
+            let recorded_ms = if started_ms > 0i64 && app.now_ms >= started_ms {
+                let extra = if was_paused && paused_at > 0i64 {
+                    if app.now_ms > paused_at { app.now_ms - paused_at } else { 0i64 }
+                } else {
+                    0i64
+                }
+                let value = app.now_ms - started_ms - paused_total - extra
+                if value > 0i64 { value } else { 0i64 }
+            } else {
+                0i64
+            }
             app.recording_active = false
             app.recording_paused = false
+            app.recording_paused_at_ms = 0i64
+            app.recording_paused_total_ms = 0i64
             app.recording_chat_id = ""
             app.conversation.recording = Option<wf.app.conversation.RecordingState>.None
             if discard {
@@ -17591,6 +18713,20 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                 app.recording_started_ms = 0i64
             } else {
                 app.last_effect = "recording-stop:${chat_id}".clone()
+                if recorded_ms < 400i64 {
+                    if app.native_shell {
+                        let _ = wf.platform.mic_stop_wav("")
+                    }
+                    if !wav_path.is_empty() {
+                        let _ = try { std.sys.Fs.remove(wav_path.clone())?; true } catch { _ => false }
+                    }
+                    app.recording_path = ""
+                    app.recording_started_ms = 0i64
+                    app.last_effect = "recording-too-short".clone()
+                    app.push_error_toast(app.catalog.t("The voice note is too short"))
+                    app.sync_derived()
+                    return
+                }
                 let stopped = if app.native_shell {
                     let _ = wf.media.audio.ensure_dir(wf.platform.path_parent(wav_path.clone()) ?? ".".clone())
                     wf.platform.mic_stop_wav(wav_path.clone())
@@ -17689,6 +18825,12 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                 }
                 if sent {
                     app.recording_path = send_path.clone()
+                } else if app.real_mode {
+                    app.recording_path = send_path.clone()
+                    if send_error.is_none() {
+                        app.last_effect = "recording-send-failed".clone()
+                        app.push_error_toast(app.catalog.t("Reconnect to WhatsApp before sending"))
+                    }
                 } else {
                     if !send_path.is_empty() {
                         let _ = try { std.sys.Fs.remove(send_path.clone())?; true } catch { _ => false }
@@ -17702,11 +18844,11 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.last_effect = "link-preview:${url}".clone()
         },
         .SearchLocal { query } => {
-            app.search_local(query)
+            app.schedule_search(query)
             app.last_effect = "search-local".clone()
         },
         .ActivateSearchResult { result_index } => {
-            app.last_effect = "search-result:${result_index}".clone()
+            app.activate_search_result(result_index)
         },
         .LoadOlder => {
             app.load_older_messages()
@@ -17745,9 +18887,28 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             let members = app.members.clone()
             members.set_open(app.conversation.member_panel_open)
             app.members = members
+            if app.members.is_open() {
+                app.ensure_group_info_for_selected()
+            }
         },
         .OpenConversationMenu => {
-            app.last_effect = "conversation-menu".clone()
+            match app.store.selected_chat_id.clone() {
+                .Some(chat_id) => {
+                    let scale = active_scale(app)
+                    let x = std.f32.max(app.viewport_w - 290.0 * scale, 0.0)
+                    let y = 64.0 * scale
+                    let host = app.overlays.clone()
+                    if wf.app.overlay_host.open_chat_menu(mut host, app.store, chat_id, x, y) {
+                        app.overlays = host
+                        app.last_effect = "conversation-menu".clone()
+                    } else {
+                        app.last_effect = "conversation-menu-missing".clone()
+                    }
+                },
+                .None => app.last_effect = "conversation-menu-missing".clone(),
+            }
+            app.mirror_overlays()
+            app.sync_derived()
         },
         .OpenChatInfo => {
             match app.store.selected_chat_id.clone() {
@@ -17817,8 +18978,10 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.last_effect = "toggle-emoji".clone()
         },
         .PickEmoji { emoji } => {
-            app.remember_emoji_recent(emoji.clone())
-            app.insert_composer_text(emoji)
+            if !app.pick_emoji_for_reaction_target(emoji.clone()) {
+                app.remember_emoji_recent(emoji.clone())
+                app.insert_composer_text(emoji)
+            }
         },
         .EmojiPanel { msg } => {
             let emoji = app.conversation.emoji_panel.clone()
@@ -17826,8 +18989,10 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.conversation.emoji_panel = emoji
             match emoji_action {
                 .Picked { emoji } => {
-                    app.remember_emoji_recent(emoji.clone())
-                    app.insert_composer_text(emoji)
+                    if !app.pick_emoji_for_reaction_target(emoji.clone()) {
+                        app.remember_emoji_recent(emoji.clone())
+                        app.insert_composer_text(emoji)
+                    }
                 },
                 .Closed => {
                     app.conversation.emoji_panel.open = false
@@ -17852,7 +19017,12 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                     }
                 },
                 .RemoveReaction => {
-                    app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+                    if !app.remove_reaction_for_target() {
+                        app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+                        app.conversation.emoji_panel.open = false
+                        app.conversation.emoji_panel.reaction_mode = false
+                        app.conversation.emoji_panel.has_own_reaction = false
+                    }
                 },
                 .None => {},
             }
@@ -17903,12 +19073,69 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             )
         },
         .Drafts { msg } => {
-            let _ = msg
+            app.apply_chat_drafts_msg(msg)
             app.last_effect = "drafts-updated".clone()
         },
         .CopySelected { message_ids } => {
-            app.last_effect = "copy-messages:${message_ids.len()}".clone()
-            app.push_toast(app.catalog.t("Copied"))
+            let chat_id = match app.store.selected_chat_id.clone() {
+                .Some(id) => id,
+                .None => "".clone(),
+            }
+            let copied_image = false
+            if message_ids.len() == 1u64 && !chat_id.is_empty() {
+                match app.store.message_by_id(chat_id.clone(), message_ids[0u64].clone()) {
+                    .Some(message) => match message.content.clone() {
+                        .Some(.Image(image)) => {
+                            let path = wf.app.album.image_viewer_path(image.clone())
+                            if path.is_empty() || !wf.app.media_downloads.file_exists(path.clone()) {
+                                path = wf.app.album.image_row_path(image)
+                            }
+                            if !path.is_empty() && wf.app.media_downloads.file_exists(path.clone()) {
+                                if copy_image_to_clipboard(path) {
+                                    copied_image = true
+                                }
+                            }
+                        },
+                        _ => (),
+                    },
+                    .None => (),
+                }
+            }
+            if copied_image {
+                app.last_effect = "copy-messages:1".clone()
+                app.push_toast(app.catalog.t(wf.app.media_downloads.TEXT_PHOTO_COPIED))
+            } else {
+                let texts: Vec<str> = []
+                for i in 0..message_ids.len() {
+                    let message_id = message_ids[i].clone()
+                    let found = match app.store.message_by_id(chat_id.clone(), message_id.clone()) {
+                        .Some(message) => Option<wf.protocol.Message>.Some(message),
+                        .None => app.message_in_statuses(message_id.clone()),
+                    }
+                    match found {
+                        .Some(message) => {
+                            let text = bubble_text(message, app.catalog)
+                            if !text.is_empty() {
+                                texts.push(text)
+                            }
+                        },
+                        .None => (),
+                    }
+                }
+                let joined = std.text.join(texts, "\n")
+                let _ = app.native_clipboard_set(joined)
+                app.last_effect = "copy-messages:${message_ids.len()}".clone()
+                app.push_toast(app.catalog.t("Copied"))
+            }
+            let conv = app.conversation.clone()
+            let _ = wf.app.conversation.update(
+                mut conv,
+                wf.app.conversation.ConversationMsg.CancelSelection,
+                app.store,
+                app.catalog,
+            )
+            app.conversation = conv
+            app.sync_derived()
         },
         .ForwardSelected { message_ids } => {
             app.open_forward_picker_at(message_ids)
@@ -17925,18 +19152,41 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.open_zap_composer()
         },
         .EditMessage { chat_id, message_id, text } => {
-            let messages = app.store.messages_for(chat_id)
-            for i in 0..messages.len() {
-                if messages[i].id == message_id {
-                    let updated = messages[i].clone()
-                    updated.content = Option<wf.protocol.Message_Content>.Some(
-                        wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: text.clone() })
-                    )
-                    app.store.upsert_message(updated)
-                    break
+            if app.real_mode {
+                let req = wf.protocol.RpcRequest_Request.EditMessage(wf.protocol.EditMessageRequest {
+                    chat_id: chat_id.clone()
+                    message_id: message_id.clone()
+                    text: text.clone()
+                })
+                match app.real_send_request(
+                    req,
+                    wf.app.rpc.PendingRequest.EditMessage {
+                        chat_id: chat_id.clone()
+                        message_id: message_id.clone()
+                        draft_text: text.clone()
+                    },
+                ) {
+                    .Ok(_) => app.last_effect = "message-edit-sent".clone(),
+                    .Err(error) => {
+                        app.restore_failed_draft(chat_id.clone(), text.clone(), Option<str>.None)
+                        app.last_effect = "message-edit-failed".clone()
+                        app.push_error_toast(error.message.clone())
+                    },
                 }
+            } else {
+                let messages = app.store.messages_for(chat_id)
+                for i in 0..messages.len() {
+                    if messages[i].id == message_id {
+                        let updated = messages[i].clone()
+                        updated.content = Option<wf.protocol.Message_Content>.Some(
+                            wf.protocol.Message_Content.Text(wf.protocol.TextContent { text: text.clone() })
+                        )
+                        app.store.upsert_message(updated)
+                        break
+                    }
+                }
+                app.last_effect = "message-edited".clone()
             }
-            app.last_effect = "message-edited".clone()
         },
         .OpenMessageMenu { message_id, x, y } => {
             app.open_message_menu_at(message_id, x, y)
@@ -18069,7 +19319,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             app.send_sticker_library(sticker_id.clone())
         },
         .ChooseSticker => {
-            app.last_effect = "sticker-choose".clone()
+            app.pick_custom_sticker_file()
         },
         .GifSearch { query, .. } => {
             app.last_effect = "gif-search:${query}".clone()
@@ -18485,6 +19735,60 @@ priv fn App.ensure_chat_catalog_images(app: App, chat_id: str) needs { std.sys.F
     }
 }
 
+/// Pide GetChatInfo cuando el panel de miembros abre un grupo cuyo directorio
+/// todavia no esta en el store.
+priv fn App.ensure_group_info_for_selected(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
+    let chat_id = match app.store.selected_chat_id.clone() {
+        .Some(id) => id,
+        .None => return,
+    }
+    let is_group = match app.store.chat_by_id(chat_id.clone()) {
+        .Some(chat) => match chat.kind {
+            .Group => true,
+            _ => false,
+        },
+        .None => false,
+    }
+    if !is_group || app.store.group_info_by_chat.lookup_str(chat_id.clone()).is_some() {
+        return
+    }
+    let req = wf.protocol.RpcRequest_Request.GetChatInfo(wf.protocol.GetChatInfoRequest {
+        chat_id: chat_id.clone()
+    })
+    if app.real_mode {
+        let _ = app.real_send_request(
+            req,
+            wf.app.rpc.PendingRequest.ChatInfo { chat_id: chat_id.clone() },
+        )
+        return
+    }
+    let req_id = app.next_request_id
+    app.next_request_id = req_id + 1u64
+    let envs = app.fake_envs(req_id, req)
+    for i in 0..envs.len() {
+        let env = envs[i].clone()
+        match env.body {
+            .Some(.Event(event)) => app.store.apply_event(event),
+            .Some(.Response(response)) => match response.result.clone() {
+                .Some(.GetChatInfo(info)) => {
+                    app.store.set_group_info(chat_id.clone(), info.clone())
+                    let panel = app.chat_info.clone()
+                    let _ = wf.app.chat_info.update(
+                        mut panel,
+                        wf.app.chat_info.ChatInfoMsg.InfoLoaded {
+                            chat_id: chat_id.clone()
+                            info: info
+                        },
+                    )
+                    app.chat_info = panel
+                },
+                _ => (),
+            },
+            _ => (),
+        }
+    }
+}
+
 priv fn App.handle_members_action(mut app: App, action: wf.app.members.MemberAction) needs { std.sys.Fs, std.sys.Clock } {
     match action {
         .OpenParticipant { participant_id } => {
@@ -18576,97 +19880,10 @@ priv fn App.handle_status_action(mut app: App, action: wf.app.statuses.StatusAct
             app.sync_derived()
         },
         .Published { message_id } => {
+            // Los estados locales ya quedan publicados como Sent en memoria;
+            // no se envian como mensajes genericos al chat status@broadcast.
             app.last_effect = "status-published:${message_id}".clone()
             app.push_toast(app.catalog.t("Status published"))
-            if app.real_mode {
-                let groups = app.screens.statuses.groups.clone()
-                match wf.app.statuses.find_status_message(groups, message_id.clone()) {
-                    .Some((gi, sender, mi)) => {
-                        let _ = sender
-                        let group = app.screens.statuses.groups[gi].clone()
-                        let message = group.messages[mi].clone()
-                        let status_chat = wf.app.statuses.statuses_chat_id(app.screens.statuses.clone())
-                        let chat_id = if message.chat_id.trim().is_empty() {
-                            status_chat.clone()
-                        } else {
-                            message.chat_id.clone()
-                        }
-                        match message.content.clone() {
-                            .Some(.Text(text)) => {
-                                let request = wf.protocol.RpcRequest_Request.SendText(wf.protocol.SendTextRequest {
-                                    client_message_id: make_client_message_id()
-                                    chat_id: chat_id.clone()
-                                    text: text.text.clone()
-                                    reply_to_message_id: ""
-                                    mentioned_jids: []
-                                    reply_to_chat_id: ""
-                                })
-                                let _ = app.real_send_request(
-                                    request,
-                                    wf.app.rpc.PendingRequest.SendText {
-                                        chat_id: chat_id.clone()
-                                        draft_text: ""
-                                        reply_to_message_id: Option<str>.None
-                                        mentions: []
-                                        draft_id: Option<i64>.None
-                                    },
-                                )
-                            },
-                            .Some(.Image(image)) => {
-                                let request = wf.protocol.RpcRequest_Request.SendImage(wf.protocol.SendImageRequest {
-                                    client_message_id: make_client_message_id()
-                                    chat_id: chat_id.clone()
-                                    image_path: image.local_path.clone()
-                                    caption: image.caption.clone()
-                                    reply_to_message_id: ""
-                                    reply_to_chat_id: ""
-                                    is_zap: false
-                                })
-                                let _ = app.real_send_request(
-                                    request,
-                                    wf.app.rpc.PendingRequest.SendImage {
-                                        chat_id: chat_id.clone()
-                                        draft_text: ""
-                                        reply_to_message_id: Option<str>.None
-                                        image_path: image.local_path.clone()
-                                    },
-                                )
-                            },
-                            .Some(.Attachment(attachment)) => {
-                                let kind = if attachment.kind == "video" {
-                                    wf.protocol.AttachmentKind.Video
-                                } else if attachment.kind == "audio" {
-                                    wf.protocol.AttachmentKind.Audio
-                                } else {
-                                    wf.protocol.AttachmentKind.Document
-                                }
-                                let request = wf.protocol.RpcRequest_Request.SendAttachment(wf.protocol.SendAttachmentRequest {
-                                    client_message_id: make_client_message_id()
-                                    chat_id: chat_id.clone()
-                                    file_path: attachment.local_path.clone()
-                                    kind: kind
-                                    caption: ""
-                                    reply_to_message_id: ""
-                                    voice_note: false
-                                    reply_to_chat_id: ""
-                                    is_zap: false
-                                })
-                                let _ = app.real_send_request(
-                                    request,
-                                    wf.app.rpc.PendingRequest.SendAttachment {
-                                        chat_id: chat_id.clone()
-                                        draft_text: ""
-                                        reply_to_message_id: Option<str>.None
-                                        tray_file: Option<(str, wf.protocol.AttachmentKind)>.None
-                                    },
-                                )
-                            },
-                            _ => (),
-                        }
-                    },
-                    .None => (),
-                }
-            }
         },
         .SendReply { chat_id, text, reply_to_message_id, reply_to_chat_id } => {
             if app.select_chat(chat_id) {
@@ -18796,24 +20013,30 @@ priv fn App.handle_channel_action(mut app: App, action: wf.app.newsletters.Newsl
         .Subscribe { key } => app.subscribe_newsletter_rpc(key),
         .Unsubscribe { jid } => {
             if app.real_mode {
-                match move app.backend {
-                    .Real(client) => {
-                        let _ = client.request_unsubscribe_newsletter(jid)
-                        app.backend = .Real(client)
-                    },
-                    .Fake(fake) => {
-                        app.backend = .Fake(fake)
+                let req = wf.protocol.RpcRequest_Request.UnsubscribeNewsletter(wf.protocol.UnsubscribeNewsletterRequest {
+                    jid: jid.clone()
+                })
+                match app.real_send_request(
+                    req,
+                    wf.app.rpc.PendingRequest.UnsubscribeNewsletter { jid: jid.clone() },
+                ) {
+                    .Ok(_) => app.last_effect = "newsletter-unsubscribing:${jid}".clone(),
+                    .Err(error) => {
+                        app.last_effect = "newsletter-unsubscribe-failed".clone()
+                        app.push_error_toast(error.message.clone())
                     },
                 }
+                return
             }
             let state = app.screens.newsletters.clone()
             let _ = wf.app.newsletters.update(
                 mut state,
                 wf.app.newsletters.NewsletterMsg.Unsubscribed { jid: jid.clone() },
             )
-            app.screens.newsletters = state.clone()
-            app.store.set_newsletters(state.newsletters)
+            app.screens.newsletters = state
+            app.sync_newsletter_store()
             app.last_effect = "newsletter-unsubscribed:${jid}".clone()
+            app.sync_derived()
         },
         .CreatedLocal { jid } => {
             app.last_effect = "newsletter-created:${jid}".clone()
@@ -18911,6 +20134,17 @@ priv fn App.rpc_chat_media(mut app: App, chat_id: str, category: str, limit: u32
                     )
                     app.chat_info = panel
                 },
+                .Some(.Error(_)) => {
+                    let panel = app.chat_info.clone()
+                    let _ = wf.app.chat_info.update(
+                        mut panel,
+                        wf.app.chat_info.ChatInfoMsg.MediaFailed {
+                            chat_id: chat_id.clone()
+                            category: category.clone()
+                        },
+                    )
+                    app.chat_info = panel
+                },
                 _ => (),
             },
             _ => (),
@@ -18952,12 +20186,26 @@ priv fn App.rpc_chat_info(mut app: App, chat_id: str, media_category: str, media
                     )
                     app.chat_info = panel
                 },
+                .Some(.Error(_)) => {
+                    let panel = app.chat_info.clone()
+                    let _ = wf.app.chat_info.update(
+                        mut panel,
+                        wf.app.chat_info.ChatInfoMsg.InfoFailed { chat_id: chat_id.clone() },
+                    )
+                    app.chat_info = panel
+                },
                 _ => (),
             },
             _ => (),
         }
     }
     app.rpc_chat_media(chat_id, media_category, media_limit)
+}
+
+priv fn App.sync_newsletter_store(mut app: App) {
+    if wf.app.newsletters.take_store_dirty(mut app.screens.newsletters) {
+        app.store.set_newsletters(app.screens.newsletters.newsletters)
+    }
 }
 
 priv fn App.load_statuses_rpc(mut app: App) needs { std.sys.Fs, std.sys.Clock } {
@@ -18984,15 +20232,31 @@ priv fn App.load_statuses_rpc(mut app: App) needs { std.sys.Fs, std.sys.Clock } 
             .Some(.Event(event)) => app.store.apply_event(event),
             .Some(.Response(response)) => match response.result.clone() {
                 .Some(.ListStatuses(resp)) => {
-                    app.screens.statuses.groups = resp.groups.clone()
-                    app.screens.statuses.statuses_chat = resp.chat_id.clone()
-                    app.screens.statuses.loading = false
-                    app.screens.statuses.error = Option<str>.None
-                    app.screens.statuses.layout_rev += 1u64
+                    let state = app.screens.statuses.clone()
+                    let _ = wf.app.statuses.update(
+                        mut state,
+                        wf.app.statuses.StatusMsg.StatusesLoaded { groups: resp.groups.clone() },
+                        app.now_ms,
+                    )
+                    state.statuses_chat = resp.chat_id.clone()
+                    state.layout_rev += 1u64
+                    app.screens.statuses = state
                     app.rebuild_status_thumb_index()
                     app.refresh_status_avatar_cache()
                     app.store.set_statuses(resp.groups)
                     app.statuses_loaded = true
+                },
+                .Some(.Error(_)) => {
+                    let message = app.catalog.t("Could not load status updates")
+                    let state = app.screens.statuses.clone()
+                    let _ = wf.app.statuses.update(
+                        mut state,
+                        wf.app.statuses.StatusMsg.LoadFailed { error: message.clone() },
+                        app.now_ms,
+                    )
+                    app.screens.statuses = state
+                    app.last_effect = "statuses-load-failed".clone()
+                    app.push_error_toast(message)
                 },
                 _ => (),
             },
@@ -19027,16 +20291,32 @@ priv fn App.load_newsletters_rpc(mut app: App) needs { std.sys.Fs, std.sys.Clock
             .Some(.Event(event)) => app.store.apply_event(event),
             .Some(.Response(response)) => match response.result.clone() {
                 .Some(.ListNewsletters(resp)) => {
-                    app.screens.newsletters.newsletters = resp.newsletters.clone()
-                    app.screens.newsletters.requested = true
-                    app.screens.newsletters.loading = false
-                    app.screens.newsletters.error = Option<str>.None
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.Loaded { newsletters: resp.newsletters.clone() },
+                    )
+                    state.requested = true
+                    if state.selected.is_none() && !resp.newsletters.is_empty() {
+                        first_jid = resp.newsletters[0u64].jid.clone()
+                        state.selected = .Some(first_jid.clone())
+                    }
+                    app.screens.newsletters = state
+                    app.sync_newsletter_store()
                     app.store.set_newsletters(resp.newsletters)
                     app.channels_loaded = true
-                    if app.screens.newsletters.selected.is_none() && !resp.newsletters.is_empty() {
-                        first_jid = resp.newsletters[0u64].jid.clone()
-                        app.screens.newsletters.selected = .Some(first_jid.clone())
-                    }
+                },
+                .Some(.Error(_)) => {
+                    let message = app.catalog.t("Could not load channels")
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.LoadFailed { error: message.clone() },
+                    )
+                    state.requested = true
+                    app.screens.newsletters = state
+                    app.last_effect = "newsletters-load-failed".clone()
+                    app.push_error_toast(message)
                 },
                 _ => (),
             },
@@ -19053,7 +20333,7 @@ priv fn App.load_newsletter_posts_rpc(mut app: App, jid: str) needs { std.sys.Fs
     if app.real_mode {
         match move app.backend {
             .Real(client) => {
-                let _ = client.request_newsletter_messages(jid, 50i32)
+                let _ = client.request_newsletter_messages(jid, NEWSLETTER_PAGE_SIZE)
                 app.backend = .Real(client)
             },
             .Fake(fake) => {
@@ -19066,7 +20346,7 @@ priv fn App.load_newsletter_posts_rpc(mut app: App, jid: str) needs { std.sys.Fs
     app.next_request_id = req_id + 1u64
     let req = wf.protocol.RpcRequest_Request.ListNewsletterMessages(wf.protocol.ListNewsletterMessagesRequest {
         jid: jid.clone()
-        limit: 50i32
+        limit: NEWSLETTER_PAGE_SIZE
     })
     let envs = app.fake_envs(req_id, req)
     for i in 0..envs.len() {
@@ -19084,6 +20364,17 @@ priv fn App.load_newsletter_posts_rpc(mut app: App, jid: str) needs { std.sys.Fs
                         },
                     )
                     app.screens.newsletters = state
+                },
+                .Some(.Error(_)) => {
+                    let message = app.catalog.t("Could not load channel posts")
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.LoadFailed { error: message.clone() },
+                    )
+                    app.screens.newsletters = state
+                    app.last_effect = "newsletter-posts-failed".clone()
+                    app.push_error_toast(message)
                 },
                 _ => (),
             },
@@ -19118,15 +20409,30 @@ priv fn App.subscribe_newsletter_rpc(mut app: App, key: str) needs { std.sys.Fs,
             .Some(.Response(response)) => match response.result.clone() {
                 .Some(.SubscribeNewsletter(resp)) => match resp.newsletter.clone() {
                     .Some(newsletter) => {
+                        let jid = newsletter.jid.clone()
                         let state = app.screens.newsletters.clone()
-                        let _ = wf.app.newsletters.update(
+                        let action = wf.app.newsletters.update(
                             mut state,
                             wf.app.newsletters.NewsletterMsg.SubscribeSucceeded { newsletter: newsletter },
                         )
                         app.screens.newsletters = state
-                        app.store.set_newsletters(app.screens.newsletters.newsletters)
+                        app.sync_newsletter_store()
+                        if action is .LoadPosts { jid: _ } {
+                            app.load_newsletter_posts_rpc(jid)
+                        }
                     },
                     .None => (),
+                },
+                .Some(.Error(_)) => {
+                    let message = app.catalog.t("Could not subscribe to the channel")
+                    let state = app.screens.newsletters.clone()
+                    let _ = wf.app.newsletters.update(
+                        mut state,
+                        wf.app.newsletters.NewsletterMsg.LoadFailed { error: message.clone() },
+                    )
+                    app.screens.newsletters = state
+                    app.last_effect = "newsletter-subscribe-failed".clone()
+                    app.push_error_toast(message)
                 },
                 _ => (),
             },
@@ -19916,6 +21222,9 @@ priv fn App.consume_deeplinks(mut app: App) needs {
     std.sys.Fs,
     std.sys.Clock,
 } {
+    if app.screens.overlays.locked || (app.real_mode && !app.connected) {
+        return
+    }
     let raw = app.startup_link.trim().clone()
     if !raw.is_empty() {
         app.startup_link = ""
@@ -19941,6 +21250,10 @@ priv fn App.handle_deeplink(mut app: App, raw: str) needs {
     app.last_effect = "deeplink:${raw}".clone()
     match wf.platform.deeplink.parse(raw) {
         .Some(link) => {
+            if link.kind is .Resolve {
+                app.push_error_toast(app.catalog.t("This WhatsApp link cannot be opened yet"))
+                return
+            }
             if link.kind is .Chat && !link.phone.trim().is_empty() {
                 let wanted = link.phone.trim().clone()
                 let chats = app.store.chats.clone()
@@ -19952,10 +21265,11 @@ priv fn App.handle_deeplink(mut app: App, raw: str) needs {
                     }
                 }
             }
-            if !link.text.trim().is_empty() {
+            if !link.text.trim().is_empty() && app.draft.trim().is_empty() && app.conversation.text.trim().is_empty() {
                 app.conversation.text = link.text.clone()
                 app.conversation.cursor = link.text.len()
                 app.draft = link.text.clone()
+                app.schedule_draft_save(app.draft.clone())
             }
         },
         .None => (),
@@ -20010,13 +21324,14 @@ priv fn App.dispatch_screen(mut app: App, move msg: wf.app.screens.ScreenMsg) ne
     app.screens = screens
     app.overlays.overlays = app.screens.overlays.clone()
     app.handle_screen_action(action)
+    app.sync_newsletter_store()
     app.mirror_overlays()
 }
 
 /// Aplica un mensaje de Settings por el update real del panel.
 priv fn App.apply_settings_msg(mut app: App, move msg: wf.app.settings_panel.SettingsMsg) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform } {
     let state = app.screens.settings.clone()
-    let change = wf.app.settings_panel.update(mut state, msg)
+    let change = wf.app.settings_panel.update_with_catalog(mut state, msg, app.catalog.clone())
     app.screens.settings = state
     app.apply_settings_change(change)
 }
@@ -20037,9 +21352,20 @@ pub fn App.leave_conversation(mut app: App) {
     app.conversation.member_panel_open = false
     app.conversation.sticker_tray_open = false
     app.conversation.gif_tray_open = false
+    let drafts_state = app.conversation.chat_drafts.clone()
+    wf.app.chat_drafts.set_chat(mut drafts_state, Option<str>.None)
+    app.conversation.chat_drafts = drafts_state
     app.message_scroll_px = 0.0
     app.conversation.messages_scrolled_up = false
     app.recent_chat_ids = []
+    let members = app.members.clone()
+    members.set_open(false)
+    app.members = members
+    if !app.screens.settings.settings.split_view
+        && app.viewport_w < COMPACT_VIEWPORT_WIDTH * active_scale(app)
+    {
+        app.sidebar.sidebar_hidden = false
+    }
     app.sync_derived()
 }
 
@@ -20181,9 +21507,19 @@ priv fn App.open_quick_ask(mut app: App) needs { std.sys.Env, std.sys.Fs } {
         app.screens = screens
         return
     }
+    if app.nav != .Chats {
+        app.last_effect = "quick-ask-unavailable".clone()
+        return
+    }
     let chat_id = match app.store.selected_chat_id.clone() {
         .Some(id) => id
-        .None => ""
+        .None => {
+            app.last_effect = "quick-ask-unavailable".clone()
+            return
+        }
+    }
+    if chat_id.trim().is_empty() {
+        return
     }
     let agents = wf.app.quick_ask.headless_agents()
     let screens = app.screens.clone()
@@ -21074,22 +22410,91 @@ priv fn draw_chat_layout(
                 has_selected,
             )
             if shown {
-                v.scope(
-                    "sidebar-scope",
-                    { move m => Msg.Sidebar { msg: move m } },
-                    { mut child =>
-                        wf.app.sidebar.draw(
-                            mut child,
-                            app.sidebar,
-                            app.store,
-                            app.cached_avatar_images,
-                            pal,
-                            app.catalog,
+                let rpc_results = app.rpc_search_results()
+                match rpc_results {
+                    .Some(results) => {
+                        v.scope(
+                            "sidebar-rpc-scope",
+                            { move m => Msg.Sidebar { msg: move m } },
+                            { mut child =>
+                                let col_st = child.style(ui.Style { bg: .Some(pal.bg_app) })
+                                child.col("sidebar-rpc-column", ui.Box {
+                                    w: .Fill
+                                    h: .Fill
+                                    style: col_st
+                                }) { mut child =>
+                                    let wrap_st = child.style(ui.Style {
+                                        bg: .Some(pal.bg_input)
+                                        radius: 999.0
+                                        pad: ui.Insets { left: 12.0 * scale, top: 0.0, right: 12.0 * scale, bottom: 0.0 }
+                                    })
+                                    let input_st = child.style(ui.Style {
+                                        bg: .None
+                                        radius: 0.0
+                                        color: .Some(pal.fg)
+                                        font: ui.Font.sized(wf.app.theme.BASE_UI_FONT_SIZE * scale, ui.FACE_REGULAR)
+                                        pad: ui.Insets.xy(0.0, 0.0)
+                                    })
+                                    let search_spec = ui.FieldSpec {
+                                        w: .Fill
+                                        h: .Fill
+                                        font: .Some(ui.Font.sized(wf.app.theme.BASE_UI_FONT_SIZE * scale, ui.FACE_REGULAR))
+                                        style: input_st
+                                    }
+                                    child.row("sidebar-rpc-search-row", ui.Box {
+                                        w: .Fill
+                                        h: .Hug
+                                        pad: ui.Insets.xy(12.0 * scale, 10.0 * scale)
+                                    }) { mut child =>
+                                        child.row("sidebar-rpc-search-wrap", ui.Box {
+                                            w: .Fill
+                                            h: .Fixed { pt: wf.app.sidebar.SEARCH_HEIGHT * scale }
+                                            gap: 8.0 * scale
+                                            align: .Center
+                                            style: wrap_st
+                                        }) { mut child =>
+                                            wf.app.uix.icon_view(mut child, "sidebar-rpc-search-icon", 17.0 * scale, wf.app.icons.Icon.Search, pal.fg_muted, 1.6)
+                                            child.field(
+                                                "sidebar-rpc-search",
+                                                app.catalog.t("Search chats"),
+                                                app.sidebar.query.clone(),
+                                                search_spec,
+                                            ) { move value => wf.app.sidebar.SidebarMsg.SearchChanged { text: move value } }
+                                        }
+                                    }
+                                    wf.app.sidebar.draw_search_results(
+                                        mut child,
+                                        app.sidebar,
+                                        results,
+                                        app.cached_avatar_images,
+                                        pal,
+                                        app.catalog,
+                                    )
+                                }
+                            },
                         )
+                        wf.app.sidebar.sidebar_width_for(app.sidebar, vw)
+                            * wf.app.navrail.normalized_scale(scale)
                     },
-                )
-                wf.app.sidebar.sidebar_width_for(app.sidebar, vw)
-                    * wf.app.navrail.normalized_scale(scale)
+                    .None => {
+                        v.scope(
+                            "sidebar-scope",
+                            { move m => Msg.Sidebar { msg: move m } },
+                            { mut child =>
+                                wf.app.sidebar.draw(
+                                    mut child,
+                                    app.sidebar,
+                                    app.store,
+                                    app.cached_avatar_images,
+                                    pal,
+                                    app.catalog,
+                                )
+                            },
+                        )
+                        wf.app.sidebar.sidebar_width_for(app.sidebar, vw)
+                            * wf.app.navrail.normalized_scale(scale)
+                    },
+                }
             } else {
                 0.0
             }
@@ -21566,6 +22971,33 @@ priv fn draw_screen_kind(
     } else {
         app.screen_context_light()
     }
+    if kind == wf.app.screens.ScreenKind.CommandPalette {
+        let palette = app.screens.palette.clone()
+        palette.scrolls = ctx.scrolls.clone()
+        let chats = ctx.chats.clone()
+        let catalog = ctx.catalog.clone()
+        let pal = ctx.pal
+        let scale = ctx.met.scale
+        let emoji = ctx.emoji.clone()
+        let avatars = ctx.avatars.clone()
+        v.scope(
+            "palette-scope",
+            { move m => Msg.Screen { msg: wf.app.screens.ScreenMsg.Palette { msg: move m } } },
+            { mut child =>
+                wf.app.command_palette.draw_with_emoji_and_avatars(
+                    palette,
+                    chats,
+                    catalog,
+                    pal,
+                    scale,
+                    mut child,
+                    emoji,
+                    avatars,
+                )
+            },
+        )
+        return
+    }
     v.scope(
         "screens-scope",
         { move m => Msg.Screen { msg: move m } },
@@ -21909,9 +23341,9 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
             if app.native_shell {
                 let hwnd = r.window_handle(ui.app.MAIN).to_i64()
                 if hwnd != 0i64 {
-                    if !app.tray_ready {
-                        app.tray_ready = wf.platform.tray_init(hwnd, "Whatfast")
-                    }
+                    app.window_hwnd = hwnd
+                    let now_u = std.sys.Clock.now() / 1_000_000u64
+                    app.init_tray(now_u)
                     if !app.drop_ready {
                         app.drop_ready = wf.platform.drop_enable(hwnd)
                     }
@@ -22084,6 +23516,9 @@ pub fn run_app(mut app: App, title: str, w: f32, h: f32) -> u8 needs {
                         }
                     }
                     if app.quit_requested {
+                        if app.native_shell {
+                            wf.platform.tray_set_quitting(true)
+                        }
                         r.request_quit()
                     }
                     pump = r.end_on_any(slot, move sink)

@@ -243,7 +243,7 @@ test "agents_panel: constants, preview, confidence, labels and filters" {
     }
     assert wf.app.agents_panel.client_status_label(missing_row, c.clone()) == "Not installed"
 
-    // mode_of / chats_of: All and Chosen round-trip; Direct closes to an empty list.
+    // mode_of / chats_of: All, Direct and Chosen round-trip.
     let (all_mode, all_list) = wf.app.agents_panel.mode_of(wf.auto.ChatFilter.All)
     assert all_mode == .All
     assert all_list.is_empty()
@@ -270,13 +270,13 @@ test "agents_panel: constants, preview, confidence, labels and filters" {
     let from_chosen_empty = wf.app.agents_panel.chats_of(.Chosen, empty_checked)
     assert from_chosen_empty.to_json() == "{\"allow\":[],\"groups\":true}"
     assert !from_chosen_empty.allows("a", false)
-    // wf.auto.ChatFilter no guarda la bandera groups: Direct cierra en vez de abrir a grupos.
+    // Direct means every direct chat, groups left out.
     let direct = wf.app.agents_panel.chats_of(.Direct, rt_list)
-    assert direct.to_json() == "{\"allow\":[],\"groups\":true}"
-    assert !direct.allows("a", false)
+    assert direct.to_json() == "{\"allow\":null,\"groups\":false}"
+    assert direct.allows("a", false)
     assert !direct.allows("group-1", true)
     let (direct_mode, direct_list) = wf.app.agents_panel.mode_of(direct)
-    assert direct_mode == .Chosen
+    assert direct_mode == .Direct
     assert direct_list.is_empty()
 
     // draft_preview
@@ -436,7 +436,7 @@ test "agents_panel: select, state helpers and update guards" {
     assert panel.state.edit.per_hour == 20u16
     assert panel.state.edit.humanize == true
     assert panel.state.edit.window == Option.Some(wf.auto.Window.prudent())
-    assert panel.state.edit.chats.to_json() == "{\"allow\":[],\"groups\":true}"
+    assert panel.state.edit.chats.to_json() == "{\"allow\":[],\"groups\":false}"
     // A stale selection's scope/mode messages are ignored.
     let _ = wf.app.agents_panel.update(
         mut panel,
@@ -547,7 +547,7 @@ test "agents_panel: save validates fields and builds the grant" {
             assert grant.per_hour == 20u16
             assert grant.humanize == true
             assert grant.window == Option.Some(wf.auto.Window.prudent())
-            assert grant.chats.to_json() == "{\"allow\":[],\"groups\":true}"
+            assert grant.chats.to_json() == "{\"allow\":[],\"groups\":false}"
         },
         Result.Err(_) => assert false
     }
@@ -681,7 +681,7 @@ test "agents_panel: update forwards external actions" {
 }
 
 test "agents_panel: reload reads clients, agents, drafts and audit from the profile" {
-    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture } {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Live } {
         let tmp = std.r#test.TempDir.with_prefix("wf-agents-panel")?;
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)

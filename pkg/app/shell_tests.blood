@@ -665,6 +665,20 @@ test "shell: rail navigates every view and settings opens and closes" {
         assert !app.store.newsletters.is_empty()
         assert !app.screens.newsletters.newsletters.is_empty()
 
+        // ToggleMute (NewsletterAction.None) must still sync the store.
+        let first_newsletter = app.screens.newsletters.newsletters[0u64].clone()
+        let muted_before = first_newsletter.muted
+        app.apply(wf.app.shell.Msg.Screen {
+            msg: wf.app.screens.ScreenMsg.Newsletter {
+                msg: wf.app.newsletters.NewsletterMsg.ToggleMute {
+                    jid: first_newsletter.jid.clone()
+                }
+            }
+        })
+        assert app.screens.newsletters.newsletters[0u64].muted != muted_before
+        assert app.store.newsletters[0u64].muted == app.screens.newsletters.newsletters[0u64].muted
+        assert !app.screens.newsletters.store_dirty
+
         // Agents, Archive and Privacy.
         app.apply(wf.app.shell.Msg.NavRail {
             msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.Agents }
@@ -1031,8 +1045,12 @@ test "shell: keyboard actions drive navigation, overlays and focus" {
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.OpenQuickAsk })
         assert app.last_effect == "quick-ask-open"
         assert app.screens.is_open(wf.app.screens.ScreenKind.QuickAsk)
+        let selected = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => { assert false; return },
+        }
         let qa = app.screens.quick_ask.clone()
-        qa.chat_id = Option<str>.Some("chat-0".clone())
+        qa.chat_id = Option<str>.Some(selected.clone())
         qa.agent = Option<str>.Some("agent-1".clone())
         qa.question = "resumime".clone()
         app.screens.quick_ask = qa

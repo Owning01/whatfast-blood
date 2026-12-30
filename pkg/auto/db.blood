@@ -244,6 +244,7 @@ pub struct Schedule {
 
 /// One tool call, for the log the user reads.
 pub struct Call {
+    pub at_ms: i64 = 0,
     pub agent_id: str = "",
     pub tool: str = "",
     pub chat_id: Option<str> = .None,
@@ -797,10 +798,11 @@ pub fn pause_schedule(mut db: Db, id: i64, paused: bool) -> () needs { std.sys.F
 
 /// Appends one tool call to the log and keeps the log short.
 pub fn log_call(mut db: Db, call: Call, at_ms: i64 = 0) -> () needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stamp: i64 = if at_ms != 0 { at_ms } else { call.at_ms }
     let _ = db.raw.exec_params(
         "INSERT INTO agent_calls(at_ms,agent_id,tool,chat_id,ok,ms,bytes,detail) VALUES(?,?,?,?,?,?,?,?)",
         [
-            bsqlite.OwnedVal.Int(at_ms),
+            bsqlite.OwnedVal.Int(stamp),
             bsqlite.OwnedVal.text(call.agent_id),
             bsqlite.OwnedVal.text(call.tool),
             db_opt_text(call.chat_id),
@@ -819,7 +821,7 @@ pub fn log_call(mut db: Db, call: Call, at_ms: i64 = 0) -> () needs { std.sys.Fs
 /// The calls of one agent, the newest first.
 pub fn list_calls(mut db: Db, agent_id: str, limit: u32) -> Vec<Call> needs { std.sys.Fs } fails { bsqlite.Error } {
     let rs = db.raw.query_params(
-        "SELECT agent_id,tool,chat_id,ok,ms,bytes,detail FROM agent_calls WHERE agent_id=? ORDER BY id DESC LIMIT ?",
+        "SELECT at_ms,agent_id,tool,chat_id,ok,ms,bytes,detail FROM agent_calls WHERE agent_id=? ORDER BY id DESC LIMIT ?",
         [
             bsqlite.OwnedVal.text(agent_id),
             bsqlite.OwnedVal.Int(limit.to_u64().to_i64()),
@@ -828,16 +830,42 @@ pub fn list_calls(mut db: Db, agent_id: str, limit: u32) -> Vec<Call> needs { st
     let out: Vec<Call> = []
     for row in 0..rs.len() {
         out.push(Call {
-            agent_id: db_cell_text(rs, row, 0u64),
-            tool: db_cell_text(rs, row, 1u64),
-            chat_id: db_cell_opt_text(rs, row, 2u64),
-            ok: db_cell_bool(rs, row, 3u64),
-            ms: db_cell_int(rs, row, 4u64),
-            bytes: db_cell_int(rs, row, 5u64),
-            detail: db_cell_opt_text(rs, row, 6u64),
+            at_ms: db_cell_int(rs, row, 0u64),
+            agent_id: db_cell_text(rs, row, 1u64),
+            tool: db_cell_text(rs, row, 2u64),
+            chat_id: db_cell_opt_text(rs, row, 3u64),
+            ok: db_cell_bool(rs, row, 4u64),
+            ms: db_cell_int(rs, row, 5u64),
+            bytes: db_cell_int(rs, row, 6u64),
+            detail: db_cell_opt_text(rs, row, 7u64),
         })
     }
     out
+}
+
+/// The wall clock of the SQLite engine, in milliseconds since the epoch.
+///
+/// It needs no clock service: a screen that reads the audit from the
+/// database takes the instant from the same engine that wrote the calls.
+pub fn current_time_ms(mut db: Db) -> i64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.raw.query("SELECT CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER)")?
+    if rs.len() == 0 { return 0i64 }
+    db_cell_int(rs, 0, 0)
+}
+
+/// How many messages the agent sent since the instant: what the hourly
+/// ceiling counts. Text, images and files are each one message.
+pub fn sends_since(mut db: Db, agent_id: str, since_ms: i64) -> u32 needs { std.sys.Fs } fails { bsqlite.Error } {
+    let rs = db.raw.query_params(
+        "SELECT COUNT(*) FROM agent_calls WHERE agent_id=?1 AND tool IN ('send_text','send_image','send_attachment') AND ok=1 AND at_ms>=?2",
+        [
+            bsqlite.OwnedVal.text(agent_id),
+            bsqlite.OwnedVal.Int(since_ms),
+        ],
+    )?
+    if rs.len() == 0 { return 0u32 }
+    let count = db_cell_int(rs, 0, 0)
+    if count < 0 { 0u32 } else { count.to_u64().to_u32() }
 }
 
 /// La configuracion del servicio de respuestas automaticas.
@@ -970,6 +998,53 @@ pub fn set_autoreply_rule_enabled(mut db: Db, id: i64, enabled: bool) -> () need
         "UPDATE autoreply_rules SET enabled=?1 WHERE id=?2",
         [bsqlite.OwnedVal.bool(enabled), bsqlite.OwnedVal.Int(id)],
     )?
+}
+
+/// Intercambia la prioridad de dos reglas en una sola transaccion.
+///
+/// Dos reglas que comparten prioridad no se pueden intercambiar sin mover una:
+/// la primera baja un lugar para que el orden visible cambie.
+pub fn swap_autoreply_rule_priority(
+    mut db: Db,
+    id_a: i64,
+    id_b: i64,
+) -> () needs { std.sys.Fs } fails { bsqlite.Error } {
+    if id_a == id_b { return }
+    let swapped = db.raw.transaction_immediate(|mut tx: bsqlite.Database| -> bool {
+        let row_a = tx.query_params(
+            "SELECT priority FROM autoreply_rules WHERE id=?1",
+            [bsqlite.OwnedVal.Int(id_a)],
+        )?
+        if row_a.len() == 0 { return true }
+        let priority_a = db_cell_int(row_a, 0, 0)
+        let row_b = tx.query_params(
+            "SELECT priority FROM autoreply_rules WHERE id=?1",
+            [bsqlite.OwnedVal.Int(id_b)],
+        )?
+        if row_b.len() == 0 { return true }
+        let priority_b = db_cell_int(row_b, 0, 0)
+        let next_a: i64 = if priority_a == priority_b {
+            std.i64.saturating_add(priority_b, 1)
+        } else {
+            priority_b
+        }
+        let next_b: i64 = priority_a
+        let _ = tx.exec_params(
+            "UPDATE autoreply_rules SET priority=?2 WHERE id=?1",
+            [bsqlite.OwnedVal.Int(id_a), bsqlite.OwnedVal.Int(next_a)],
+        )?
+        let _ = tx.exec_params(
+            "UPDATE autoreply_rules SET priority=?2 WHERE id=?1",
+            [bsqlite.OwnedVal.Int(id_b), bsqlite.OwnedVal.Int(next_b)],
+        )?
+        true
+    })?
+    let _ = swapped
+}
+
+/// Alias of swap_autoreply_rule_priority.
+pub fn swap_rule_priority(mut db: Db, id_a: i64, id_b: i64) -> () needs { std.sys.Fs } fails { bsqlite.Error } {
+    swap_autoreply_rule_priority(mut db, id_a, id_b)?
 }
 
 /// Borra una regla y su enfriamiento.

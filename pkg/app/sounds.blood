@@ -473,11 +473,22 @@ pub fn run(mut speaker: Speaker, mut sounds: Sounds) needs {
     }
 }
 
+/// Reads at most `want` bytes from the start of a file without loading the
+/// whole file into memory.
+priv fn read_prefix(path: str, want: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let file = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return Option.None }
+    let bytes: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read_exact_at(file, 0u64, want)?) } catch { std.sys.IoError { .. } => Option.None }
+    std.sys.Fs.close_quiet(move file)
+    bytes
+}
+
 /// Opens a sound file of the user and returns the WAV path the mixer reads.
 ///
 /// Rust opened a rodio `Decoder` that kept the rate and channels of the file.
-/// The WinMM port returns WAV files untouched and transcodes any other file
-/// with `wf.media.audio.prepare` (ffmpeg) into the playback cache.
+/// The WinMM port returns WAV files untouched when they last at most
+/// `MAX_FILE_SECONDS`; longer WAVs are cut into the playback cache, and any
+/// non-WAV file is transcoded with `wf.media.audio.prepare` (ffmpeg), also
+/// capped at `MAX_FILE_SECONDS`.
 pub fn open_sound(path: str) -> Result<str, str> needs {
     wf.platform.WinPlatform,
     std.sys.Env,
@@ -490,15 +501,90 @@ pub fn open_sound(path: str) -> Result<str, str> needs {
         return Result.Err("the sound ${path} could not be opened: the file does not exist")
     }
     if wf.media.audio.is_wav(path) {
-        let bytes: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => Option.None }
-        match bytes {
-            .Some(data) => match wf.media.audio.parse_wav_info(data.view_of()) {
-                .Some(_) => (),
-                .None => return Result.Err("the sound ${path} could not be decoded: not a PCM WAV"),
-            },
+        let st_opt: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => Option.None }
+        let file_len: u64 = match st_opt {
+            .Some(st) => {
+                if !(st.kind is .File) {
+                    return Result.Err("the sound ${path} could not be opened")
+                }
+                st.len
+            }
             .None => return Result.Err("the sound ${path} could not be opened"),
         }
-        return Result.Ok(path.clone())
+        if file_len < 12u64 {
+            return Result.Err("the sound ${path} could not be decoded: not a PCM WAV")
+        }
+        // Solo el encabezado primero: un WAV de una cancion puede pesar decenas
+        // de MB y no se carga entero si el tope de 4s lo recorta.
+        let prefix_len: u64 = if file_len < 65_536u64 { file_len } else { 65_536u64 }
+        let header: Vec<u8> = match read_prefix(path, prefix_len) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err("the sound ${path} could not be opened"),
+        }
+        let info: wf.media.audio.WavInfo = match wf.media.audio.parse_wav_info(header.view_of()) {
+            Option.Some(value) => value,
+            Option.None => {
+                if file_len <= 1_048_576u64 {
+                    let whole: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(path)?) } catch { std.sys.IoError { .. } => Option.None }
+                    match whole {
+                        Option.Some(data) => match wf.media.audio.parse_wav_info(data.view_of()) {
+                            Option.Some(value) => {
+                                header = data
+                                value
+                            }
+                            Option.None => return Result.Err("the sound ${path} could not be decoded: not a PCM WAV"),
+                        },
+                        Option.None => return Result.Err("the sound ${path} could not be opened"),
+                    }
+                } else {
+                    return Result.Err("the sound ${path} could not be decoded: not a PCM WAV")
+                }
+            }
+        }
+        let (data_offset, declared): (u64, u64) = match wf.media.audio.wav_data_chunk(header.view_of()) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err("the sound ${path} could not be decoded: not a PCM WAV"),
+        }
+        let max_data: u64 = wf.media.audio.max_wav_data_bytes(info.clone(), MAX_FILE_SECONDS)
+        if declared <= max_data {
+            return Result.Ok(path.clone())
+        }
+        let frame_bytes: u64 = info.channels.to_u64() * (info.bits_per_sample / 8u16).to_u64()
+        if frame_bytes == 0u64 || data_offset > file_len {
+            return Result.Err("the sound ${path} could not be decoded: not a PCM WAV")
+        }
+        let available_in_file: u64 = file_len - data_offset
+        let actual: u64 = if declared < available_in_file { declared } else { available_in_file }
+        let capped_raw: u64 = if actual < max_data { actual } else { max_data }
+        let capped_data: u64 = capped_raw - (capped_raw % frame_bytes)
+        let want: u64 = data_offset + capped_data
+        let source_bytes: Vec<u8> = if header.len() >= want {
+            header.clone()
+        } else {
+            match read_prefix(path, want) {
+                Option.Some(value) => value,
+                Option.None => return Result.Err("the sound ${path} could not be opened"),
+            }
+        }
+        let capped: Vec<u8> = match wf.media.audio.cap_wav_bytes(source_bytes.view_of(), MAX_FILE_SECONDS) {
+            Option.Some(value) => value,
+            Option.None => return Result.Err("the sound ${path} could not be decoded: not a PCM WAV"),
+        }
+        let cache = wf.model.join_path(wf.model.data_dir(), "playback-cache")
+        if !wf.media.audio.ensure_dir(cache.clone()) {
+            return Result.Err("the sound ${path} could not be decoded: the playback cache is not available")
+        }
+        let cached_path = wf.media.audio.playback_cache_path(path, cache)
+        let written: bool = try {
+            std.sys.Fs.write_atomic(cached_path.clone(), capped)?;
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if !written {
+            return Result.Err("the sound ${path} could not be decoded: the playback cache is not writable")
+        }
+        return Result.Ok(cached_path)
     }
     let cache = wf.model.join_path(wf.model.data_dir(), "playback-cache")
     if !wf.media.audio.ensure_dir(cache) {

@@ -56,6 +56,9 @@ pub struct NewsletterPanelState {
     pub local: Map<str, str> = Map.new()
     /// Si los canales ya se pidieron.
     pub requested: bool = false
+    /// Si el estado cambio respecto de app.store y el shell debe sincronizar
+    /// set_newsletters; se consume con take_store_dirty.
+    pub store_dirty: bool = false
     /// Los canales suscritos (store.newsletters() del oraculo).
     pub newsletters: Vec<wf.protocol.Newsletter> = []
     /// Las publicaciones de cada canal (store.newsletter_messages()).
@@ -280,6 +283,7 @@ pub fn add_newsletter(mut state: NewsletterPanelState, newsletter: wf.protocol.N
     }
     out.push(newsletter.clone())
     state.newsletters = out
+    state.store_dirty = true
 }
 
 /// Quita un canal; devuelve si estaba.
@@ -292,7 +296,11 @@ pub fn remove_newsletter(mut state: NewsletterPanelState, jid: str) -> bool {
         }
     }
     state.newsletters = out
-    state.newsletters.len() != before
+    let removed = state.newsletters.len() != before
+    if removed {
+        state.store_dirty = true
+    }
+    removed
 }
 
 /// Los canales visibles con el texto de busqueda.
@@ -405,10 +413,19 @@ pub fn toggle_mute(mut state: NewsletterPanelState, jid: str) -> bool {
     for i in 0..state.newsletters.len() {
         if state.newsletters[i].jid == jid {
             state.newsletters[i].muted = !state.newsletters[i].muted
+            state.store_dirty = true
             return true
         }
     }
     false
+}
+
+/// Consume la marca de sincronizacion pendiente: true si el estado cambio
+/// respecto de app.store y el shell debe llamar set_newsletters.
+pub fn take_store_dirty(mut state: NewsletterPanelState) -> bool {
+    let out = state.store_dirty
+    state.store_dirty = false
+    out
 }
 
 // ---------------------------------------------------------------------------

@@ -1,5 +1,9 @@
 namespace wf.media.audio
 
+/// Longest piece of a sound that is transcoded or played from a user file:
+/// a song picked by mistake must not take over the speaker.
+pub const MAX_SOUND_SECONDS: u64 = 4u64
+
 /// WAV metadata read from a RIFF container.
 @derive(Eq)
 pub struct WavInfo {
@@ -166,6 +170,146 @@ pub fn parse_wav_info(bytes: [u8]) -> Option<WavInfo> {
     })
 }
 
+/// Bytes of PCM data in a WAV that fit in `max_seconds` for `info`.
+pub fn max_wav_data_bytes(info: WavInfo, max_seconds: u64) -> u64 {
+    let frame_bytes: u64 = info.channels.to_u64() * (info.bits_per_sample / 8u16).to_u64()
+    if frame_bytes == 0u64 {
+        return 0u64
+    }
+    max_seconds * info.sample_rate.to_u64() * frame_bytes
+}
+
+/// True when the PCM payload of `info` lasts at most `max_seconds`.
+pub fn wav_fits_max_seconds(info: WavInfo, max_seconds: u64) -> bool {
+    let frame_bytes: u64 = info.channels.to_u64() * (info.bits_per_sample / 8u16).to_u64()
+    if frame_bytes == 0u64 {
+        return false
+    }
+    let frames: u64 = info.data_bytes.to_u64() / frame_bytes
+    frames <= max_seconds * info.sample_rate.to_u64()
+}
+
+/// Finds the `data` chunk of a RIFF/WAVE file: its payload offset and its
+/// declared payload size (which can exceed the bytes actually present).
+pub fn wav_data_chunk(bytes: [u8]) -> Option<(u64, u64)> {
+    if bytes.len() < 12u64 || !tag_is(bytes, 0u64, "RIFF") || !tag_is(bytes, 8u64, "WAVE") {
+        return Option.None
+    }
+    let pos: u64 = 12u64
+    while pos + 8u64 <= bytes.len() {
+        let size: u32 = u32_le(bytes, pos + 4u64)
+        let payload: u64 = pos + 8u64
+        if tag_is(bytes, pos, "data") {
+            return Option.Some((payload, size.to_u64()))
+        }
+        let advance: u64 = size.to_u64() + (size % 2u32).to_u64()
+        let next: u64 = payload + advance
+        if next <= pos {
+            return Option.None
+        }
+        pos = next
+    }
+    Option.None
+}
+
+/// Rebuilds a canonical PCM WAV cut to at most `max_seconds` of samples.
+/// Returns None when the bytes are not a PCM WAV.
+pub fn cap_wav_bytes(bytes: [u8], max_seconds: u64) -> Option<Vec<u8>> {
+    let info: WavInfo = match parse_wav_info(bytes) {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let (offset, declared): (u64, u64) = match wav_data_chunk(bytes) {
+        Option.Some(value) => value,
+        Option.None => return Option.None,
+    }
+    let frame_bytes: u64 = info.channels.to_u64() * (info.bits_per_sample / 8u16).to_u64()
+    if frame_bytes == 0u64 || offset > bytes.len() {
+        return Option.None
+    }
+    let available: u64 = bytes.len() - offset
+    let actual: u64 = if declared < available { declared } else { available }
+    let max_bytes: u64 = max_wav_data_bytes(info.clone(), max_seconds)
+    let capped_raw: u64 = if actual < max_bytes { actual } else { max_bytes }
+    let capped: u64 = capped_raw - (capped_raw % frame_bytes)
+    let capped_u32: u32 = if capped > 4_294_967_295u64 { 4_294_967_295u32 } else { capped.to_u32() }
+    let out = std.bytes.Bytes.with_capacity(44u64 + capped)
+    out.push_bytes(wav_header(info.sample_rate, info.channels, info.bits_per_sample, capped_u32).view_of())
+    out.push_bytes(bytes[offset..offset + capped])
+    Option.Some(out.into_vec())
+}
+
+@overflow(wrap)
+priv fn cache_fingerprint(path: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325u64
+    for i in 0..path.len() {
+        hash ^= std.text.byte(path, i).to_u64()
+        hash = hash * 0x0000_0100_0000_01b3u64
+    }
+    hash
+}
+
+priv fn cache_fingerprint_hex(path: str) -> str {
+    let value: u64 = cache_fingerprint(path)
+    let digits: str = ""
+    let shift: i64 = 60i64
+    let alphabet: str = "0123456789abcdef"
+    while shift >= 0i64 {
+        let nibble: u64 = (value >> shift.to_u64()) & 0xfu64
+        let at: u64 = nibble
+        digits.push(alphabet[at..at + 1u64])
+        shift -= 4i64
+    }
+    digits
+}
+
+/// A safe, short file stem for the cache name: alphanumeric, dash and
+/// underscore only, with the extension removed.
+priv fn safe_cache_stem(path: str) -> str {
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < path.len() {
+        let b = std.text.byte(path, i)
+        if b == '/' || b == '\\' {
+            start = i + 1u64
+        }
+        i += 1u64
+    }
+    let end: u64 = path.len()
+    let mut_end = end
+    let j: u64 = start
+    while j < end {
+        if std.text.byte(path, j) == '.' {
+            mut_end = j
+        }
+        j += 1u64
+    }
+    let out: str = ""
+    let k: u64 = start
+    while k < mut_end && out.len() < 24u64 {
+        let b = std.text.byte(path, k)
+        let lower: u8 = if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+        if (lower >= 'a' && lower <= 'z') || (lower >= '0' && lower <= '9') {
+            std.text.push_byte(mut out, lower)
+        } else if lower == ' ' || lower == '-' || lower == '_' {
+            std.text.push_byte(mut out, '-')
+        }
+        k += 1u64
+    }
+    if out.is_empty() {
+        "audio".clone()
+    } else {
+        out
+    }
+}
+
+/// Unique cache WAV path for a source: safe stem + deterministic FNV-1a hash
+/// of the full source path, so two different files never share playback.wav.
+pub fn playback_cache_path(path: str, cache_dir: str) -> str {
+    let name = "${safe_cache_stem(path)}-${cache_fingerprint_hex(path)}-playback.wav"
+    wf.platform.path_join(cache_dir, name)
+}
+
 /// Decides whether a file can go straight to PlaySound or needs a WAV copy.
 pub fn playback_plan(path: str, cache_dir: str) -> PlaybackPlan {
     if is_wav(path) {
@@ -174,12 +318,13 @@ pub fn playback_plan(path: str, cache_dir: str) -> PlaybackPlan {
         PlaybackPlan {
             direct: false,
             source: path.clone(),
-            wav_path: wf.platform.path_join(cache_dir, "playback.wav"),
+            wav_path: playback_cache_path(path, cache_dir),
         }
     }
 }
 
-/// ffmpeg arguments that turn any media file into 44.1 kHz mono PCM WAV.
+/// ffmpeg arguments that turn any media file into 44.1 kHz mono PCM WAV,
+/// capped at `MAX_SOUND_SECONDS` seconds.
 pub fn transcode_args(input: str, output: str) -> Vec<str> {
     let out: Vec<str> = []
     out.push("-hide_banner")
@@ -195,6 +340,8 @@ pub fn transcode_args(input: str, output: str) -> Vec<str> {
     out.push("44100")
     out.push("-c:a")
     out.push("pcm_s16le")
+    out.push("-t")
+    out.push("${MAX_SOUND_SECONDS}")
     out.push(output.clone())
     out
 }
@@ -206,7 +353,40 @@ pub fn ensure_dir(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
 }
 
+/// The sibling temporary path used while ffmpeg writes a transcode.
+pub fn part_path(output: str) -> str {
+    if output.ends_with(".wav") && output.len() > 4u64 {
+        let stem = output[0u64..output.len() - 4u64]
+        "${stem}.part.wav"
+    } else {
+        "${output}.part.wav"
+    }
+}
+
+/// True when `path` is a regular file with at least one byte.
+pub fn nonempty_file(path: str) -> bool needs { std.sys.Fs } {
+    let st: Option<std.sys.Stat> = try { Option.Some(std.sys.Fs.stat(path)?) } catch { std.sys.IoError { .. } => Option.None }
+    match st {
+        Option.Some(value) => value.kind is .File && value.len > 0u64,
+        Option.None => false,
+    }
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn rename_replace(from: str, to: str) -> bool needs { std.sys.Fs } {
+    let direct: bool = try { std.sys.Fs.rename(from.clone(), to.clone())?; true } catch { std.sys.IoError { .. } => false }
+    if direct {
+        return true
+    }
+    remove_quiet(to.clone())
+    try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Extracts the uncompressed mono WAV of a note, sticker or notification.
+/// Writes to a sibling `.part.wav` and renames it atomically on success.
 pub fn transcode(input: str, output: str) -> bool needs {
     wf.platform.WinPlatform,
     std.sys.Env,
@@ -218,7 +398,8 @@ pub fn transcode(input: str, output: str) -> bool needs {
         Option.Some(value) => value,
         Option.None => return false,
     }
-    match wf.platform.path_parent(output) {
+    let part = part_path(output)
+    match wf.platform.path_parent(part.clone()) {
         Option.Some(dir) => {
             if !ensure_dir(dir) {
                 return false
@@ -226,13 +407,23 @@ pub fn transcode(input: str, output: str) -> bool needs {
         }
         Option.None => (),
     }
-    match wf.media.ffmpeg.run_args(tool, transcode_args(input, output), 30_000u64) {
-        Option.Some(out) => out.code == 0 && !out.timed_out && wf.platform.is_file(output),
+    let produced = match wf.media.ffmpeg.run_args(tool, transcode_args(input, part.clone()), 30_000u64) {
+        Option.Some(out) => out.code == 0 && !out.timed_out && nonempty_file(part.clone()),
         Option.None => false,
     }
+    if !produced {
+        remove_quiet(part)
+        return false
+    }
+    if !rename_replace(part.clone(), output) {
+        remove_quiet(part)
+        return false
+    }
+    true
 }
 
-/// Returns the WAV path that can be handed to PlaySound.
+/// Returns the WAV path that can be handed to PlaySound. Reuses a non-empty
+/// cached transcode instead of invoking ffmpeg again.
 pub fn prepare(path: str, cache_dir: str) -> Option<str> needs {
     wf.platform.WinPlatform,
     std.sys.Env,
@@ -246,6 +437,9 @@ pub fn prepare(path: str, cache_dir: str) -> Option<str> needs {
             return Option.Some(plan.wav_path)
         }
         return Option.None
+    }
+    if nonempty_file(plan.wav_path.clone()) {
+        return Option.Some(plan.wav_path)
     }
     if transcode(plan.source, plan.wav_path) {
         Option.Some(plan.wav_path)

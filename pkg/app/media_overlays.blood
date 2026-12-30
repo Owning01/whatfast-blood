@@ -10,11 +10,12 @@ namespace wf.app.media_overlays
 // tamanos (letra, emoji, borde) estan en pixeles de pantalla; `scale`
 // (`screen_per_pixel`) los lleva a pixeles de la foto.
 //
-// Adaptacion: Blood no tiene un rasterizador de fuentes TTF equivalente a
-// fontdue/ttf-parser, asi que las capas de texto y emoji se omiten (ver el
-// reporte). Las formas (rectangulo, circulo y flecha), las lineas, los
-// rectangulos, la mezcla alfa y el volcado de imagenes RGBA son puros y
-// quedan portados exactos.
+// Adaptacion: Blood no tiene un rasterizador de fuentes TTF, asi que las
+// capas de texto se rasterizan con una fuente bitmap 5x7 propia (ASCII +
+// Latin acentuado + caja de reemplazo) y los emojis con una ficha de color
+// visible derivada de su texto. Las formas (rectangulo, circulo y flecha),
+// las lineas, los rectangulos, la mezcla alfa y el volcado de imagenes RGBA
+// son puros y quedan portados exactos.
 
 /// El tamano de la letra del texto flotante, en pixeles de pantalla: el mismo
 /// `text_lg` que usa la vista previa.
@@ -82,15 +83,11 @@ priv fn pixel_at(image: view image.Image, x: u32, y: u32) -> (u8, u8, u8, u8) {
 
 /// Dibuja las capas sobre la imagen en el orden en que las apila la vista
 /// previa: formas, textos y emojis.
-///
-/// port: las capas de texto y emoji no se rasterizan en Blood (no hay
-/// fontdue/ttf-parser); las formas se dibujan exactas. Los parametros de texto
-/// y emoji se conservan para mantener la firma del oracle.
 pub fn draw(
     mut image: image.Image,
     shapes: [wf.app.media_editor.ShapeOverlay],
-    _texts: [wf.app.media_editor.TextOverlay],
-    _emojis: [wf.app.media_editor.EmojiOverlay],
+    texts: [wf.app.media_editor.TextOverlay],
+    emojis: [wf.app.media_editor.EmojiOverlay],
     screen_per_pixel: f64,
 ) {
     let scale = if std.f64.is_finite(screen_per_pixel) && screen_per_pixel > 0.0 {
@@ -101,8 +98,637 @@ pub fn draw(
     for shape in shapes {
         draw_shape(mut image, shape, scale)
     }
+    for text in texts {
+        draw_text(mut image, text, scale)
+    }
+    for emoji in emojis {
+        draw_emoji(mut image, emoji, scale)
+    }
 }
 
+// ---------------------------------------------------------------------------
+// Fuente bitmap 5x7 (columnas: bit 0 = fila superior, bit 6 = fila inferior)
+// ---------------------------------------------------------------------------
+
+/// 95 glifos ASCII (0x20..0x7E), 5 columnas de 1 byte por glifo en hex.
+priv const FONT_HEX: str = "000000000000005f00000007000700147f147f14242a7f2a12231308646236495522500005030000001c2241000041221c0014083e081408083e080800503000000808080808006060000020100804023e5149453e00427f400042615149462141454b311814127f1027454545393c4a49493001710905033649494936064949291e003636000000563600000008142241141414141441221408000201510906324979413e7e1111117e7f494949363e414141227f4141221c7f494949417f090909013e4149497a7f0808087f00417f41002040413f017f081422417f404040407f020c027f7f0408107f3e4141413e7f090909063e4151215e7f09192946464949493101017f01013f4040403f1f2040201f3f4038403f631408146307087008076151494543007f41410002040810200041417f0004020102044040404040000102040020545454787f484444383844444420384444487f3854545418087e0901020c5252523e7f0804047800447d40002040443d007f1028440000417f40007c041804787c0804047838444444387c14141408081414187c7c080404084854545420043f4440203c4040207c1c2040201c3c4030403c44281028440c5050503c4464544c44000836410000007f000000413608000804081008"
+
+const NEWLINE_BASE: u32 = 0xFFFF_FFFFu32
+
+@derive(Copy)
+priv struct RasterGlyph {
+    base: u32 = 0u32
+    accent: u8 = 0u8
+}
+
+priv fn hex_nibble(c: u8) -> u8 {
+    if c >= '0' && c <= '9' {
+        c - '0'
+    } else if c >= 'a' && c <= 'f' {
+        c - 'a' + 10u8
+    } else if c >= 'A' && c <= 'F' {
+        c - 'A' + 10u8
+    } else {
+        0u8
+    }
+}
+
+priv fn font_column(base: u32, col: u32) -> u8 {
+    if base >= 32u32 && base <= 126u32 && col < 5u32 {
+        let idx: u64 = (base - 32u32).to_u64() * 5u64 + col.to_u64()
+        let off: u64 = idx * 2u64
+        let hi: u8 = hex_nibble(std.text.byte(FONT_HEX, off))
+        let lo: u8 = hex_nibble(std.text.byte(FONT_HEX, off + 1u64))
+        (hi << 4u8) | lo
+    } else if col == 0u32 || col == 4u32 {
+        0x7Fu8
+    } else if col < 5u32 {
+        0x41u8
+    } else {
+        0u8
+    }
+}
+
+/// Resuelve un code point a (glifo ASCII o 0 = caja, acento).
+/// Acentos: 0 ninguno, 1 agudo, 2 grave, 3 circunflejo, 4 tilde,
+/// 5 dieresis, 6 cedilla, 7 anillo, 8 barra.
+priv fn resolve_char(c: u32) -> (u32, u8) {
+    if c >= 32u32 && c <= 126u32 {
+        return (c, 0u8)
+    }
+    if c == 160u32 {
+        return (32u32, 0u8)
+    }
+    if c == 161u32 {
+        return (33u32, 0u8)
+    }
+    if c == 191u32 {
+        return (63u32, 0u8)
+    }
+    if c == 0x00ABu32 {
+        return (60u32, 0u8)
+    }
+    if c == 0x00BBu32 {
+        return (62u32, 0u8)
+    }
+    if c == 0x2013u32 || c == 0x2014u32 || c == 0x2212u32 {
+        return (45u32, 0u8)
+    }
+    if c == 0x2018u32 || c == 0x2019u32 {
+        return (39u32, 0u8)
+    }
+    if c == 0x201Cu32 || c == 0x201Du32 {
+        return (34u32, 0u8)
+    }
+    if c == 0x2026u32 {
+        return (46u32, 0u8)
+    }
+    match c {
+        0x00C0u32 => (65u32, 2u8),
+        0x00C1u32 => (65u32, 1u8),
+        0x00C2u32 => (65u32, 3u8),
+        0x00C3u32 => (65u32, 4u8),
+        0x00C4u32 => (65u32, 5u8),
+        0x00C5u32 => (65u32, 7u8),
+        0x00C6u32 => (65u32, 0u8),
+        0x00C7u32 => (67u32, 6u8),
+        0x00C8u32 => (69u32, 2u8),
+        0x00C9u32 => (69u32, 1u8),
+        0x00CAu32 => (69u32, 3u8),
+        0x00CBu32 => (69u32, 5u8),
+        0x00CCu32 => (73u32, 2u8),
+        0x00CDu32 => (73u32, 1u8),
+        0x00CEu32 => (73u32, 3u8),
+        0x00CFu32 => (73u32, 5u8),
+        0x00D0u32 => (68u32, 0u8),
+        0x00D1u32 => (78u32, 4u8),
+        0x00D2u32 => (79u32, 2u8),
+        0x00D3u32 => (79u32, 1u8),
+        0x00D4u32 => (79u32, 3u8),
+        0x00D5u32 => (79u32, 4u8),
+        0x00D6u32 => (79u32, 5u8),
+        0x00D7u32 => (120u32, 0u8),
+        0x00D8u32 => (79u32, 8u8),
+        0x00D9u32 => (85u32, 2u8),
+        0x00DAu32 => (85u32, 1u8),
+        0x00DBu32 => (85u32, 3u8),
+        0x00DCu32 => (85u32, 5u8),
+        0x00DDu32 => (89u32, 1u8),
+        0x00DEu32 => (80u32, 0u8),
+        0x00DFu32 => (115u32, 0u8),
+        0x00E0u32 => (97u32, 2u8),
+        0x00E1u32 => (97u32, 1u8),
+        0x00E2u32 => (97u32, 3u8),
+        0x00E3u32 => (97u32, 4u8),
+        0x00E4u32 => (97u32, 5u8),
+        0x00E5u32 => (97u32, 7u8),
+        0x00E6u32 => (97u32, 0u8),
+        0x00E7u32 => (99u32, 6u8),
+        0x00E8u32 => (101u32, 2u8),
+        0x00E9u32 => (101u32, 1u8),
+        0x00EAu32 => (101u32, 3u8),
+        0x00EBu32 => (101u32, 5u8),
+        0x00ECu32 => (105u32, 2u8),
+        0x00EDu32 => (105u32, 1u8),
+        0x00EEu32 => (105u32, 3u8),
+        0x00EFu32 => (105u32, 5u8),
+        0x00F0u32 => (100u32, 0u8),
+        0x00F1u32 => (110u32, 4u8),
+        0x00F2u32 => (111u32, 2u8),
+        0x00F3u32 => (111u32, 1u8),
+        0x00F4u32 => (111u32, 3u8),
+        0x00F5u32 => (111u32, 4u8),
+        0x00F6u32 => (111u32, 5u8),
+        0x00F7u32 => (45u32, 0u8),
+        0x00F8u32 => (111u32, 8u8),
+        0x00F9u32 => (117u32, 2u8),
+        0x00FAu32 => (117u32, 1u8),
+        0x00FBu32 => (117u32, 3u8),
+        0x00FCu32 => (117u32, 5u8),
+        0x00FDu32 => (121u32, 1u8),
+        0x00FEu32 => (112u32, 0u8),
+        0x00FFu32 => (121u32, 5u8),
+        0x0141u32 => (76u32, 8u8),
+        0x0142u32 => (108u32, 8u8),
+        0x0104u32 => (65u32, 6u8),
+        0x0105u32 => (97u32, 6u8),
+        0x0106u32 => (67u32, 1u8),
+        0x0107u32 => (99u32, 1u8),
+        0x010Cu32 => (67u32, 3u8),
+        0x010Du32 => (99u32, 3u8),
+        0x010Eu32 => (68u32, 3u8),
+        0x010Fu32 => (100u32, 3u8),
+        0x0110u32 => (68u32, 8u8),
+        0x0111u32 => (100u32, 8u8),
+        0x0112u32 => (69u32, 0u8),
+        0x0113u32 => (101u32, 0u8),
+        0x0118u32 => (69u32, 6u8),
+        0x0119u32 => (101u32, 6u8),
+        0x011Au32 => (69u32, 3u8),
+        0x011Bu32 => (101u32, 3u8),
+        0x0143u32 => (78u32, 1u8),
+        0x0144u32 => (110u32, 1u8),
+        0x0147u32 => (78u32, 3u8),
+        0x0148u32 => (110u32, 3u8),
+        0x0150u32 => (79u32, 5u8),
+        0x0151u32 => (111u32, 5u8),
+        0x0154u32 => (82u32, 1u8),
+        0x0155u32 => (114u32, 1u8),
+        0x0158u32 => (82u32, 3u8),
+        0x0159u32 => (114u32, 3u8),
+        0x015Au32 => (83u32, 1u8),
+        0x015Bu32 => (115u32, 1u8),
+        0x015Eu32 => (83u32, 3u8),
+        0x015Fu32 => (115u32, 3u8),
+        0x0160u32 => (83u32, 3u8),
+        0x0161u32 => (115u32, 3u8),
+        0x0164u32 => (84u32, 3u8),
+        0x0165u32 => (116u32, 3u8),
+        0x016Eu32 => (85u32, 7u8),
+        0x016Fu32 => (117u32, 7u8),
+        0x0170u32 => (85u32, 5u8),
+        0x0171u32 => (117u32, 5u8),
+        0x0179u32 => (90u32, 1u8),
+        0x017Au32 => (122u32, 1u8),
+        0x017Bu32 => (90u32, 5u8),
+        0x017Cu32 => (122u32, 5u8),
+        0x017Du32 => (90u32, 3u8),
+        0x017Eu32 => (122u32, 3u8),
+        0x017Fu32 => (115u32, 0u8),
+        _ => (0u32, 0u8),
+    }
+}
+
+priv fn accent_block(mut image: image.Image, left: f64, top: f64, col: u32, band: u32, cell: f64, color: [u8; 4]) {
+    fill_rect(
+        mut image,
+        left + col.to_f64() * cell,
+        top - 2.0 * cell + band.to_f64() * cell,
+        cell,
+        cell,
+        color,
+    )
+}
+
+priv fn draw_accent(
+    mut image: image.Image,
+    accent: u8,
+    left: f64,
+    top: f64,
+    cell: f64,
+    color: [u8; 4],
+) {
+    if accent == 1u8 {
+        accent_block(mut image, left, top, 2u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 1u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 2u32, 1u32, cell, color)
+    } else if accent == 2u8 {
+        accent_block(mut image, left, top, 1u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 2u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 2u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 1u32, cell, color)
+    } else if accent == 3u8 {
+        accent_block(mut image, left, top, 2u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 1u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 1u32, cell, color)
+    } else if accent == 4u8 {
+        accent_block(mut image, left, top, 1u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 2u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 4u32, 1u32, cell, color)
+    } else if accent == 5u8 {
+        accent_block(mut image, left, top, 1u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 1u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 1u32, cell, color)
+    } else if accent == 6u8 {
+        fill_rect(mut image, left + cell, top + 7.0 * cell, cell, cell, color)
+        fill_rect(mut image, left + 2.0 * cell, top + 7.0 * cell, cell, cell, color)
+    } else if accent == 7u8 {
+        accent_block(mut image, left, top, 1u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 2u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 0u32, cell, color)
+        accent_block(mut image, left, top, 1u32, 1u32, cell, color)
+        accent_block(mut image, left, top, 3u32, 1u32, cell, color)
+    } else if accent == 8u8 {
+        let c = 0u32
+        while c < 5u32 {
+            let row: u32 = (c * 6u32) / 4u32
+            fill_rect(
+                mut image,
+                left + c.to_f64() * cell,
+                top + row.to_f64() * cell,
+                cell,
+                cell,
+                color,
+            )
+            c += 1u32
+        }
+    }
+}
+
+priv fn draw_glyph_at(
+    mut image: image.Image,
+    base: u32,
+    accent: u8,
+    left: f64,
+    top: f64,
+    cell: f64,
+    color: [u8; 4],
+) {
+    let c = 0u32
+    while c < 5u32 {
+        let bits: u8 = font_column(base, c)
+        let r = 0u32
+        while r < 7u32 {
+            if ((bits >> r.to_u8()) & 1u8) == 1u8 {
+                fill_rect(
+                    mut image,
+                    left + c.to_f64() * cell,
+                    top + r.to_f64() * cell,
+                    cell,
+                    cell,
+                    color,
+                )
+            }
+            r += 1u32
+        }
+        c += 1u32
+    }
+    if accent != 0u8 {
+        draw_accent(mut image, accent, left, top, cell, color)
+    }
+}
+
+priv fn wrap_glyphs(glyphs: [RasterGlyph], max_cols: u64) -> Vec<(u64, u64)> {
+    let lines: Vec<(u64, u64)> = []
+    let total = glyphs.len()
+    if total == 0u64 {
+        return lines
+    }
+    let cols: u64 = if max_cols < 1u64 { 1u64 } else { max_cols }
+    let line_start: u64 = 0u64
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    let last_space: i64 = -1i64
+    while i < total {
+        let g = glyphs[i]
+        if g.base == NEWLINE_BASE {
+            lines.push((line_start, i))
+            i += 1u64
+            line_start = i
+            count = 0u64
+            last_space = -1i64
+            continue
+        }
+        if count >= cols {
+            if last_space >= 0i64 && last_space.to_u64() >= line_start {
+                let sp: u64 = last_space.to_u64()
+                lines.push((line_start, sp))
+                let next: u64 = sp
+                while next < total && glyphs[next].base == 32u32 {
+                    next += 1u64
+                }
+                line_start = next
+                if next > i {
+                    i = next
+                }
+                count = 0u64
+                last_space = -1i64
+                continue
+            }
+            lines.push((line_start, i))
+            line_start = i
+            count = 0u64
+            last_space = -1i64
+            continue
+        }
+        if g.base == 32u32 {
+            last_space = i.to_i64()
+        }
+        count += 1u64
+        i += 1u64
+    }
+    lines.push((line_start, total))
+    lines
+}
+
+/// Rectangulo relleno con esquinas redondeadas y mezcla alfa.
+pub fn fill_rounded_rect(
+    mut image: image.Image,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    radius: f64,
+    color: [u8; 4],
+) {
+    if width <= 0.0 || height <= 0.0 {
+        return
+    }
+    let max_radius = fmin(width, height) / 2.0
+    let r = fmin(fmax(radius, 0.0), max_radius)
+    let min_x = sat_u32(fmax(std.f64.floor(x), 0.0))
+    let max_x = sat_u32(fmin(std.f64.ceil(x + width), image.w.to_f64()))
+    let min_y = sat_u32(fmax(std.f64.floor(y), 0.0))
+    let max_y = sat_u32(fmin(std.f64.ceil(y + height), image.h.to_f64()))
+    let alpha = color[3].to_f32() / 255.0f32
+    let pixel_y = min_y
+    while pixel_y < max_y {
+        let cy = pixel_y.to_f64() + 0.5
+        let pixel_x = min_x
+        while pixel_x < max_x {
+            let cx = pixel_x.to_f64() + 0.5
+            let inside = if r <= 0.0 {
+                true
+            } else {
+                let core_x0 = x + r
+                let core_x1 = x + width - r
+                let core_y0 = y + r
+                let core_y1 = y + height - r
+                let qx = if cx < core_x0 {
+                    core_x0
+                } else if cx > core_x1 {
+                    core_x1
+                } else {
+                    cx
+                }
+                let qy = if cy < core_y0 {
+                    core_y0
+                } else if cy > core_y1 {
+                    core_y1
+                } else {
+                    cy
+                }
+                let dx = cx - qx
+                let dy = cy - qy
+                dx * dx + dy * dy <= r * r
+            }
+            if inside {
+                blend(mut image, pixel_x.to_i64(), pixel_y.to_i64(), color, alpha)
+            }
+            pixel_x += 1u32
+        }
+        pixel_y += 1u32
+    }
+}
+
+priv fn line_visible_cols(glyphs: [RasterGlyph], start: u64, end: u64) -> u64 {
+    let e = end
+    while e > start && glyphs[e - 1u64].base == 32u32 {
+        e -= 1u64
+    }
+    e - start
+}
+
+/// Rasteriza una capa de texto flotante: caja oscura opcional, ajuste por
+/// palabras y saltos de linea, fuente bitmap 5x7 escalada y colores alfa.
+pub fn draw_text(
+    mut image: image.Image,
+    overlay: wf.app.media_editor.TextOverlay,
+    screen_per_pixel: f64,
+) {
+    let scale = if std.f64.is_finite(screen_per_pixel) && screen_per_pixel > 0.0 {
+        screen_per_pixel
+    } else {
+        1.0
+    }
+    let glyphs: Vec<RasterGlyph> = []
+    for c in overlay.text.chars() {
+        if c == 10u32 {
+            glyphs.push(RasterGlyph { base: NEWLINE_BASE, accent: 0u8 })
+        } else if c == 13u32 {
+            continue
+        } else if c == 9u32 {
+            let spaces = 0u32
+            while spaces < 4u32 {
+                glyphs.push(RasterGlyph { base: 32u32, accent: 0u8 })
+                spaces += 1u32
+            }
+        } else {
+            let resolved = resolve_char(c)
+            glyphs.push(RasterGlyph { base: resolved.0, accent: resolved.1 })
+        }
+    }
+    if glyphs.len() == 0u64 {
+        return
+    }
+    let font_px_raw: f64 = TEXT_SIZE.to_f64() / scale
+    let cell_f: f64 = std.f64.floor(font_px_raw / 9.0 + 0.5)
+    let cell: f64 = if cell_f < 1.0 { 1.0 } else { cell_f }
+    let advance: f64 = cell * 6.0
+    let line_h: f64 = cell * 10.0
+    let pad_x: f64 = fmax(TEXT_PAD_X / scale, 1.0)
+    let pad_y: f64 = fmax(TEXT_PAD_Y / scale, 1.0)
+    let img_w: f64 = image.w.to_f64()
+    let avail_w: f64 = fmax(img_w - overlay.x - pad_x * 2.0 - 4.0, advance)
+    let max_cols_f: f64 = std.f64.floor((avail_w + cell) / advance)
+    let max_cols: u64 = if max_cols_f < 1.0 { 1u64 } else { max_cols_f.to_u64() }
+    let lines: Vec<(u64, u64)> = wrap_glyphs(glyphs.view_of(), max_cols)
+    let max_used: u64 = 0u64
+    for line in lines {
+        let visible = line_visible_cols(glyphs.view_of(), line.0, line.1)
+        if visible > max_used {
+            max_used = visible
+        }
+    }
+    let text_w: f64 = if max_used == 0u64 { 0.0 } else { max_used.to_f64() * advance - cell }
+    let text_h: f64 = lines.len().to_f64() * line_h
+    let box_w: f64 = text_w + pad_x * 2.0
+    let box_h: f64 = text_h + pad_y * 2.0
+    let origin_x: f64 = round_half_away(overlay.x)
+    let origin_y: f64 = round_half_away(overlay.y)
+    let radius: f64 = fmax(6.0 / scale, 1.0)
+    if overlay.has_bg {
+        let shadow_dy: f64 = fmax(2.0 / scale, 1.0)
+        fill_rounded_rect(
+            mut image,
+            origin_x,
+            origin_y + shadow_dy,
+            box_w,
+            box_h,
+            radius,
+            [0u8, 0u8, 0u8, 51u8],
+        )
+        fill_rounded_rect(
+            mut image,
+            origin_x,
+            origin_y,
+            box_w,
+            box_h,
+            radius,
+            [0u8, 0u8, 0u8, 170u8],
+        )
+    }
+    let line_index: u64 = 0u64
+    while line_index < lines.len() {
+        let line = lines[line_index]
+        let line_top: f64 = origin_y + pad_y + line_index.to_f64() * line_h
+        let glyph_top: f64 = line_top + 2.0 * cell
+        let pen_x: f64 = origin_x + pad_x
+        let gi = line.0
+        while gi < line.1 {
+            let g = glyphs[gi]
+            if g.base != 32u32 {
+                draw_glyph_at(
+                    mut image,
+                    g.base,
+                    g.accent,
+                    pen_x,
+                    glyph_top,
+                    cell,
+                    overlay.color,
+                )
+            }
+            pen_x += advance
+            gi += 1u64
+        }
+        line_index += 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn emoji_seed(text: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325u64
+    for c in text.chars() {
+        hash ^= c.to_u64()
+        hash = hash * 0x0000_0100_0000_01b3u64
+    }
+    hash
+}
+
+priv fn emoji_base_color(seed: u64) -> (u8, u8, u8) {
+    match seed % 8u64 {
+        0u64 => (255u8, 196u8, 54u8),
+        1u64 => (255u8, 138u8, 76u8),
+        2u64 => (239u8, 96u8, 112u8),
+        3u64 => (196u8, 118u8, 255u8),
+        4u64 => (96u8, 148u8, 255u8),
+        5u64 => (72u8, 196u8, 168u8),
+        6u64 => (118u8, 204u8, 92u8),
+        _ => (255u8, 112u8, 172u8),
+    }
+}
+
+/// Rasteriza una capa de emoji como una ficha redondeada de color con una
+/// cara visible (sin fuente de emojis externa), centrada en la posicion.
+pub fn draw_emoji(
+    mut image: image.Image,
+    overlay: wf.app.media_editor.EmojiOverlay,
+    screen_per_pixel: f64,
+) {
+    let scale = if std.f64.is_finite(screen_per_pixel) && screen_per_pixel > 0.0 {
+        screen_per_pixel
+    } else {
+        1.0
+    }
+    let size_raw: f64 = overlay.size.to_f64() / scale
+    let size_f: f64 = if std.f64.is_finite(size_raw) && size_raw > 0.0 {
+        round_half_away(size_raw)
+    } else {
+        round_half_away(40.0 / scale)
+    }
+    let side: f64 = fmax(size_f, 6.0)
+    let left: f64 = round_half_away(overlay.x - side / 2.0)
+    let top: f64 = round_half_away(overlay.y - side / 2.0)
+    let seed = emoji_seed(overlay.emoji.clone())
+    let base = emoji_base_color(seed)
+    let radius: f64 = side * 0.22
+    fill_rounded_rect(
+        mut image,
+        left + side * 0.05,
+        top + side * 0.08,
+        side,
+        side,
+        radius,
+        [0u8, 0u8, 0u8, 64u8],
+    )
+    let dark: [u8; 4] = [
+        (base.0.to_f64() * 0.55).to_u8(),
+        (base.1.to_f64() * 0.55).to_u8(),
+        (base.2.to_f64() * 0.55).to_u8(),
+        255u8,
+    ]
+    fill_rounded_rect(mut image, left, top, side, side, radius, dark)
+    let inset: f64 = fmax(side * 0.07, 1.0)
+    let fill: [u8; 4] = [base.0, base.1, base.2, 255u8]
+    fill_rounded_rect(
+        mut image,
+        left + inset,
+        top + inset,
+        side - inset * 2.0,
+        side - inset * 2.0,
+        fmax(radius - inset, 0.0),
+        fill,
+    )
+    let light: [u8; 4] = [255u8, 250u8, 238u8, 255u8]
+    let eye_w: f64 = fmax(side * 0.09, 1.0)
+    let eye_h: f64 = fmax(side * 0.13, 1.0)
+    let eye_y: f64 = top + side * 0.34
+    fill_rect(mut image, left + side * 0.30, eye_y, eye_w, eye_h, light)
+    fill_rect(mut image, left + side * 0.61, eye_y, eye_w, eye_h, light)
+    let mouth_w: f64 = fmax(side * 0.38, 1.0)
+    let mouth_h: f64 = fmax(side * 0.07, 1.0)
+    let mouth_y: f64 = top + side * 0.62
+    if seed % 3u64 == 0u64 {
+        fill_rounded_rect(
+            mut image,
+            left + side * 0.31,
+            top + side * 0.57,
+            mouth_w,
+            fmax(side * 0.20, 1.0),
+            side * 0.08,
+            light,
+        )
+    } else if seed % 3u64 == 1u64 {
+        fill_rect(mut image, left + side * 0.31, mouth_y, mouth_w, mouth_h, light)
+        fill_rect(mut image, left + side * 0.27, mouth_y - mouth_h, mouth_h, mouth_h * 2.0, light)
+        fill_rect(mut image, left + side * 0.68, mouth_y - mouth_h, mouth_h, mouth_h * 2.0, light)
+    } else {
+        fill_rect(mut image, left + side * 0.31, mouth_y, mouth_w, mouth_h, light)
+    }
+}
 /// Dibuja una forma flotante: rectangulo, circulo o flecha.
 pub fn draw_shape(
     mut image: image.Image,

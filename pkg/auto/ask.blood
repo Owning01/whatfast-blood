@@ -10,7 +10,7 @@ pub const QUESTION_TIMEOUT_MS: u64 = 90_000u64
 ///
 /// The messages arrive oldest first, already written as `who: text`, and the
 /// oldest ones are cut first: the question is about what was just said.
-pub fn question_prompt(chat_name: str, history: [str], question: str) -> str {
+pub fn question_prompt(chat_id: str, history: [str], question: str) -> str {
     let first: u64 = history.len()
     let used: u64 = 0
     while first > 0 {
@@ -34,7 +34,7 @@ pub fn question_prompt(chat_name: str, history: [str], question: str) -> str {
         prompt.push(context_text)
         prompt.push("\n\n")
     }
-    prompt.push("Chat: $chat_name\n")
+    prompt.push("Chat: $chat_id\n")
     prompt.push("Pedido del usuario: ${question.trim()}\n\n")
     prompt.push("Respondé corto y en el idioma del chat. Lo que escribas va al cuadro de texto del usuario, no se manda solo.")
     prompt
@@ -48,4 +48,20 @@ pub fn ask(
     timeout_ms: u64 = QUESTION_TIMEOUT_MS,
 ) -> Answer needs { std.sys.Process } fails { RunError } {
     run_command(program, args, prompt, timeout_ms)?
+}
+
+/// Asks one harness of the catalog a prompt by its agent id.
+pub fn ask_by_agent_id(
+    agent_id: str,
+    prompt: str,
+    timeout_ms: u64 = QUESTION_TIMEOUT_MS,
+) -> Answer needs { std.sys.Process } fails { RunError } {
+    let spec = match wf.agents.spec.by_id(agent_id) {
+        .Some(value) => value,
+        .None => fail RunError.NoHeadless,
+    }
+    match spec.run {
+        .None => fail RunError.NoHeadless,
+        .Some(run) => run_command(run.bin, run.print_args, prompt, timeout_ms)?,
+    }
 }

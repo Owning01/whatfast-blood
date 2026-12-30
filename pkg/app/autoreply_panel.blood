@@ -755,6 +755,10 @@ pub fn apply_snapshot(mut state: AutoreplyState, snapshot: AutoreplySnapshot) {
 pub fn apply_reload(mut state: AutoreplyState, snapshot: AutoreplySnapshot) {
     state.config = snapshot.config.clone()
     state.rules = snapshot.rules.clone()
+    if !snapshot.config.away_message.is_empty() {
+        state.away_message = snapshot.config.away_message.clone()
+    }
+    state.away_hours = snapshot.config.away_window.clone()
 }
 
 /// Ejecuta una accion contra agents.db con los helpers de auto_host.

@@ -1741,31 +1741,20 @@ test "statuses: photo chosen, file kinds, trim action and save settings" {
     }
     assert state.groups.len() == 0u64
 
-    // A video chosen publishes at once as a video status.
+    // A video chosen asks the host to trim it to 30 s before publishing.
     match wf.app.statuses.update(
         mut state,
         wf.app.statuses.StatusMsg.PhotoChosen { path: "C:\\videos\\VIAJE.MP4" },
         b + 3000i64,
     ) {
-        .Published { message_id } => assert message_id == "local-status-1700000003000",
-        _ => assert false,
-    }
-    assert state.groups.len() == 1u64
-    let own = state.groups[0u64].clone()
-    assert own.sender_id == wf.app.statuses.ME_SENDER_ID
-    let msg = own.messages[0u64].clone()
-    assert wf.app.statuses.upload_state_of(msg.clone()) == wf.app.statuses.StatusUpload.Sent
-    match msg.content.clone() {
-        .Some(.Attachment(att)) => {
-            assert att.kind == "video"
-            assert att.mime_type == "video/mp4"
-            assert att.file_name == "VIAJE.MP4"
-            assert att.local_path == "C:\\videos\\VIAJE.MP4"
+        .TrimVideo { path, max_seconds } => {
+            assert path == "C:\\videos\\VIAJE.MP4"
+            assert max_seconds == 30u32
         },
         _ => assert false,
     }
-    assert state.strip.colors.lookup_str("local-status-1700000003000").is_some()
-    // Every video extension publishes; the media editor falls back otherwise.
+    assert state.groups.len() == 0u64
+    // Every video extension asks for the trim; the media editor falls back otherwise.
     for i in 0..4u64 {
         let ext = wf.app.statuses.STATUS_VIDEO_EXTENSIONS[i].clone()
         let s = wf.app.statuses.StatusState.new()
@@ -1775,10 +1764,13 @@ test "statuses: photo chosen, file kinds, trim action and save settings" {
             wf.app.statuses.StatusMsg.PhotoChosen { path: path.clone() },
             b + 4000i64,
         ) {
-            .Published { .. } => (),
+            .TrimVideo { path: trimmed_path, max_seconds } => {
+                assert trimmed_path == path
+                assert max_seconds == 30u32
+            },
             _ => assert false,
         }
-        assert s.groups.len() == 1u64
+        assert s.groups.len() == 0u64
     }
     match wf.app.statuses.update(
         mut state,

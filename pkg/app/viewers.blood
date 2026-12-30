@@ -502,6 +502,9 @@ pub struct ViewerState {
     pub view_once_info_open: bool = false
     pub confirm_delete_status: Option<str> = .None
     pub video_fullscreen: bool = false
+    /// Ruta de la foto cuyo decode fallo: el visor muestra
+    /// `viewer_fallback_label` en vez de quedarse en "Opening…".
+    pub failed_path: str = ""
 }
 
 pub fn ViewerState.new() -> ViewerState {
@@ -523,6 +526,7 @@ pub fn ViewerState.open_image(mut state: ViewerState, viewer: ImageViewer) {
     state.image_context_menu = Option.None
     state.viewer_reactions_open = false
     state.viewer_info_open = false
+    state.failed_path = ""
 }
 
 /// Cierra el visor de la foto y todas sus capas flotantes.
@@ -531,6 +535,37 @@ pub fn ViewerState.close_image(mut state: ViewerState) {
     state.image_context_menu = Option.None
     state.viewer_info_open = false
     state.viewer_reactions_open = false
+    state.failed_path = ""
+}
+
+/// Marca que la foto en `path` no se pudo decodificar.
+pub fn ViewerState.mark_image_failed(mut state: ViewerState, path: str) {
+    state.failed_path = path.clone()
+}
+
+/// Limpia la falla de decode cuando la foto vuelve a cargarse.
+pub fn ViewerState.mark_image_loaded(mut state: ViewerState, path: str) {
+    if state.failed_path == path {
+        state.failed_path = ""
+    }
+}
+
+/// Limpia cualquier falla de decode registrada.
+pub fn ViewerState.clear_image_failed(mut state: ViewerState) {
+    state.failed_path = ""
+}
+
+/// True cuando `path` es la foto que fallo al decodificar.
+pub fn ViewerState.image_failed(state: ViewerState, path: str) -> bool {
+    !state.failed_path.is_empty() && state.failed_path == path
+}
+
+/// True cuando la foto abierta actualmente es la que fallo al decodificar.
+pub fn ViewerState.current_image_failed(state: ViewerState) -> bool {
+    match state.image_viewer.clone() {
+        .Some(viewer) => !state.failed_path.is_empty() && state.failed_path == viewer.path,
+        .None => false,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +673,7 @@ pub fn update(mut state: ViewerState, move msg: ViewerMsg) -> ViewerAction {
             if after == before {
                 return ViewerAction.None
             }
+            state.failed_path = ""
             ViewerAction.ImageStepped { forward: forward }
         },
         .Show { index } => {
@@ -650,6 +686,7 @@ pub fn update(mut state: ViewerState, move msg: ViewerMsg) -> ViewerAction {
             }
             viewer.show(index)
             state.image_viewer = Option.Some(viewer)
+            state.failed_path = ""
             ViewerAction.ImageShown { index: index }
         },
         .ZoomIn => {
@@ -1307,6 +1344,7 @@ pub fn render_image_viewer_with(
     let icon_color = viewer_icon_color()
     let muted = viewer_muted_color()
     let bar_color = viewer_bar_color()
+    let effective_decode_failed = decode_failed || state.image_failed(viewer.path.clone())
     let picture_image: ui.ImageId = match images.lookup(viewer.path.clone()) {
         .Some(id) => id,
         .None => ui.ImageId.none()
@@ -1519,7 +1557,7 @@ pub fn render_image_viewer_with(
                         v.on_click(ViewerMsg.Noop)
                         if !picture_image.is_none() {
                             v.image("img", ui.Size { w: picture_w, h: picture_h }, picture_image)
-                        } else if decode_failed {
+                        } else if effective_decode_failed {
                             // El archivo existe pero no se pudo decodificar
                             // (oraculo render/viewers.rs with_fallback).
                             let fallback_st = v.style(ui.Style {
