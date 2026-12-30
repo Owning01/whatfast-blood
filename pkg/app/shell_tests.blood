@@ -1014,8 +1014,11 @@ test "shell: keyboard actions drive navigation, overlays and focus" {
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleStates })
         assert app.nav == wf.app.shell.Nav.Statuses
         assert app.screens.is_open(wf.app.screens.ScreenKind.Statuses)
+        // The shortcut goes through the rail action: the second press keeps the
+        // view and collapses the sidebar (oracle on_nav_action).
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleStates })
-        assert app.nav == wf.app.shell.Nav.Chats
+        assert app.nav == wf.app.shell.Nav.Statuses
+        assert app.sidebar.sidebar_hidden
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleChannels })
         assert app.nav == wf.app.shell.Nav.Channels
         app.apply(wf.app.shell.Msg.KeyAction { action: wf.app.app_impl.Action.ToggleAgents })
@@ -5077,6 +5080,68 @@ test "shell: voice recording progresses headless and tray/drop tick is gated" {
         app.apply(wf.app.shell.Msg.Pump)
         assert app.tray_last_unread == -1i32
         assert app.last_drop_path.is_empty()
+        app.close()
+    }
+}
+
+test "shell: rail collapses the sidebar and leaves compact conversations" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        app.viewport_w = 1200.0f32
+        app.sync_derived()
+
+        // Clicking the view already in front collapses the sidebar; the same
+        // button brings it back.
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.States }
+        })
+        assert app.nav == .Statuses
+        assert !app.sidebar.sidebar_hidden
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.States }
+        })
+        assert app.nav == .Statuses
+        assert app.sidebar.sidebar_hidden
+        assert app.conversation.sidebar_hidden
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.States }
+        })
+        assert !app.sidebar.sidebar_hidden
+        assert !app.conversation.sidebar_hidden
+
+        app.apply(wf.app.shell.Msg.NavClick { nav: .Chats })
+        assert app.nav == .Chats
+        assert !app.sidebar.sidebar_hidden
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.Chats }
+        })
+        assert app.nav == .Chats
+        assert app.sidebar.sidebar_hidden
+
+        // Compact window: a rail view closes the open conversation first; the
+        // settings panel keeps it.
+        app.sidebar.sidebar_hidden = false
+        app.conversation.sidebar_hidden = false
+        app.viewport_w = 600.0f32
+        app.sync_derived()
+        assert app.conversation.compact
+        assert app.store.selected_chat_id.is_some()
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.Settings }
+        })
+        assert app.nav == .Settings
+        assert app.store.selected_chat_id.is_some()
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.Privacy }
+        })
+        assert app.store.selected_chat_id.is_some()
+        app.apply(wf.app.shell.Msg.NavClick { nav: .Chats })
+        app.apply(wf.app.shell.Msg.NavRail {
+            msg: wf.app.navrail.NavRailMsg.Select { action: wf.app.navrail.NavAction.States }
+        })
+        assert app.nav == .Statuses
+        assert app.store.selected_chat_id.is_none()
+        assert !app.sidebar.sidebar_hidden
         app.close()
     }
 }

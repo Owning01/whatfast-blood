@@ -8116,21 +8116,53 @@ priv fn nav_for_screen(kind: wf.app.screens.ScreenKind) -> Nav {
     }
 }
 
-/// Applies one action selected in the navigation rail.
+/// Applies one action selected in the navigation rail (oracle on_nav_action).
 priv fn App.handle_nav_action(mut app: App, action: wf.app.navrail.NavAction) needs { std.sys.Fs, std.sys.Clock } {
+    let compact = !app.screens.settings.settings.split_view
+        && app.viewport_w < COMPACT_VIEWPORT_WIDTH * active_scale(app)
+    let visible = wf.app.sidebar.sidebar_shows(
+        app.sidebar.sidebar_hidden,
+        compact,
+        app.store.selected_chat_id.is_some(),
+    )
+    let keeps_conversation = (action is .Privacy) || (action is .Settings)
+    if !keeps_conversation && compact && app.store.selected_chat_id.is_some() {
+        app.leave_conversation()
+    }
     match action {
-        .Chats => app.show_nav(.Chats),
+        .Chats => {
+            app.set_sidebar_hidden(visible && app.sidebar.view is wf.app.navrail.SidebarView.Chats)
+            app.show_nav(.Chats)
+        },
         .Search => {
+            app.set_sidebar_hidden(false)
             app.show_nav(.Chats)
             app.sidebar.focus_search = true
         },
-        .States => app.toggle_section(.Statuses),
-        .Channels => app.toggle_section(.Channels),
-        .Agents => app.toggle_section(.Agents),
-        .Archived => app.toggle_section(.Archive),
-        .Privacy => app.toggle_section(.Privacy),
-        .Settings => app.toggle_section(.Settings),
+        .States => {
+            app.set_sidebar_hidden(visible && app.sidebar.view is wf.app.navrail.SidebarView.States)
+            app.show_nav(.Statuses)
+        },
+        .Channels => {
+            app.set_sidebar_hidden(visible && app.sidebar.view is wf.app.navrail.SidebarView.Channels)
+            app.show_nav(.Channels)
+        },
+        .Agents => {
+            app.set_sidebar_hidden(visible && app.sidebar.view is wf.app.navrail.SidebarView.Agents)
+            app.show_nav(.Agents)
+        },
+        .Archived => {
+            app.set_sidebar_hidden(visible && app.sidebar.view is wf.app.navrail.SidebarView.Archived)
+            app.show_nav(.Archive)
+        },
+        .Privacy => app.show_nav(.Privacy),
+        .Settings => app.show_nav(.Settings),
     }
+}
+
+priv fn App.set_sidebar_hidden(mut app: App, hidden: bool) {
+    app.sidebar.sidebar_hidden = hidden
+    app.conversation.sidebar_hidden = hidden
 }
 
 priv fn App.toggle_theme(mut app: App) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Process, wf.platform.WinPlatform } {
@@ -12261,7 +12293,9 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
         .DismissToastError => {
             app.toast_error = ""
         },
-        .Quit => {},
+        .Quit => {
+            app.quit_requested = true
+        },
         .KeyAction { action } => app.handle_key_action(action),
         .VideoKey { key } => app.handle_video_key(key),
         .Overlay { msg } => {
@@ -18213,13 +18247,13 @@ priv fn App.apply_bulk_sidebar_op(
     match move op {
         .MarkRead { ids } => {
             for i in 0..ids.len() {
-                app.real_mark_read(ids[i].clone(), "", 0u32)
+                app.real_mark_read(ids[i].clone(), "", 1u32)
             }
             app.last_effect = "bulk-mark-read".clone()
         },
         .MarkAllRead { ids } => {
             for i in 0..ids.len() {
-                app.real_mark_read(ids[i].clone(), "", 0u32)
+                app.real_mark_read(ids[i].clone(), "", 1u32)
             }
             app.last_effect = "mark-all-read".clone()
         },
@@ -21467,14 +21501,6 @@ priv fn App.cancel_chat_switcher(mut app: App) {
     }
 }
 
-priv fn App.toggle_section(mut app: App, nav: Nav) needs { std.sys.Fs, std.sys.Clock } {
-    if app.nav == nav {
-        app.show_nav(.Chats)
-    } else {
-        app.show_nav(nav)
-    }
-}
-
 priv fn App.focus_search(mut app: App) needs { std.sys.Env, std.sys.Fs } {
     if app.nav != .Chats {
         return
@@ -21591,10 +21617,10 @@ pub fn App.handle_key_action(mut app: App, action: wf.app.app_impl.Action) needs
         .EscapeAction => app.escape(),
         .CycleRecentChat => app.cycle_recent_chat(false),
         .CycleRecentChatReverse => app.cycle_recent_chat(true),
-        .ToggleStates => app.toggle_section(.Statuses),
-        .ToggleChannels => app.toggle_section(.Channels),
-        .ToggleAgents => app.toggle_section(.Agents),
-        .ToggleArchived => app.toggle_section(.Archive),
+        .ToggleStates => app.handle_nav_action(wf.app.navrail.NavAction.States),
+        .ToggleChannels => app.handle_nav_action(wf.app.navrail.NavAction.Channels),
+        .ToggleAgents => app.handle_nav_action(wf.app.navrail.NavAction.Agents),
+        .ToggleArchived => app.handle_nav_action(wf.app.navrail.NavAction.Archived),
         .FocusSearch => app.focus_search(),
         .OpenQuickAsk => app.open_quick_ask(),
         .ScrollToBottomAction => {

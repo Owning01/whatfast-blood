@@ -424,7 +424,8 @@ test "parity: shell reaction picker mutates store and real SendReaction round-tr
             },
             .None => assert false,
         }
-        // Real mode queued SendReaction; draining it settles the round-trip.
+        // Real mode queued SendReaction; draining it settles the round-trip
+        // and the optimistic own reaction is replaced by the server one.
         app.pump_backend()
         assert app.last_pump_drained > 0u64
         match app.store.message_by_id("c1".clone(), "m1".clone()) {
@@ -682,12 +683,18 @@ test "parity: shell bulk sidebar ops apply in fake and real modes" {
         assert real.last_effect == "bulk-mark-read"
         match real.store.chat_by_id("r2".clone()) { .Some(c) => assert c.unread_count == 0u32, .None => assert false }
         assert real.sidebar.pending_bulk_action.is_none()
+        // The MarkRead request reaches the backend even though the sidebar
+        // already cleared the local unread count.
+        real.pump_backend()
+        assert real.last_pump_drained > 0u64
 
         seed_chat(mut real.store, "r3".clone(), "Tres".clone(), 2u32)
         real.apply(wf.app.shell.Msg.Sidebar { msg: wf.app.sidebar.SidebarMsg.ListMenuMarkAllRead })
         assert real.last_effect == "mark-all-read"
         assert wf.app.sidebar.unread_chat_ids(real.store.clone()).is_empty()
         assert real.sidebar.pending_bulk_action.is_none()
+        real.pump_backend()
+        assert real.last_pump_drained > 0u64
         real.close()
         app.close()
     }

@@ -433,7 +433,23 @@ fn replace_file(target: str, prepared: str, old: str) -> Result<(), str> needs {
     Result.Ok(())
 }
 
+fn verify_sha256(path: str, name: str, expected: str) -> Result<(), str> needs { std.sys.Fs } {
+    let loaded: Option<Vec<u8>> = try { Option.Some(std.sys.Fs.read(path)?) } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+    let data = match loaded {
+        Option.Some(value) => value,
+        Option.None => return Result.Err("${name}: the file could not be read"),
+    }
+    let digest = sha256_hex(data.view_of())
+    if digest != expected {
+        return Result.Err("${name}: the SHA-256 is ${digest}, not ${expected}")
+    }
+    Result.Ok(())
+}
+
 /// Replaces the two executables next to `exe` with the ones of `staging`.
+/// The staged files are checked against the SHA-256 of the manifest first.
 pub fn install(
     manifest: Manifest,
     staging: str,
@@ -459,6 +475,14 @@ pub fn install(
     }
     if !wf.platform.is_file(backend_source) {
         return Result.Err("the update is missing ${backend_source}")
+    }
+    match verify_sha256(app_source.clone(), manifest.app.name.clone(), manifest.app.sha256.clone()) {
+        Result.Ok(_) => (),
+        Result.Err(error) => return Result.Err(error),
+    }
+    match verify_sha256(backend_source.clone(), manifest.backend.name.clone(), manifest.backend.sha256.clone()) {
+        Result.Ok(_) => (),
+        Result.Err(error) => return Result.Err(error),
     }
     let app_new = wf.platform.path_join(folder, ".${app_name}.new")
     let backend_new = wf.platform.path_join(folder, ".${backend_name}.new")
@@ -495,6 +519,7 @@ pub fn install(
         Result.Ok(_) => Result.Ok(app_target),
         Result.Err(error) => {
             let _ = try { std.sys.Fs.rename(app_old, app_target)?; true } catch { std.sys.IoError { .. } => false }
+            remove_quiet(backend_new)
             Result.Err(error)
         }
     }

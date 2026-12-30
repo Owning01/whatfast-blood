@@ -135,6 +135,27 @@ priv fn manifest_for(version: str) -> wf.platform.update.Manifest {
     }
 }
 
+priv fn sha_of_text(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let hasher = std.crypto.Sha256.new()
+    hasher.update(bytes.view_of())
+    std.enc.hex_32(hasher.finish())
+}
+
+priv fn manifest_for_bytes(version: str, app_text: str, backend_text: str) -> wf.platform.update.Manifest {
+    wf.platform.update.Manifest {
+        version: version.clone()
+        app: wf.platform.update.Asset {
+            name: "whatfast-new.exe".clone()
+            sha256: sha_of_text(app_text.clone())
+        }
+        backend: wf.platform.update.Asset {
+            name: "whatfast-backend-new.exe".clone()
+            sha256: sha_of_text(backend_text.clone())
+        }
+    }
+}
+
 priv fn manifest_json(
     version: str,
     app_name: str,
@@ -1223,7 +1244,7 @@ test "platform.update: install replaces targets, missing assets fail cleanly and
         defer std.r#test.TempDir.close_quiet(move tmp)
         let dir = std.r#test.TempDir.path(tmp)
         isolate(dir.clone())
-        let manifest = manifest_for("0.9.0".clone())
+        let manifest = manifest_for_bytes("0.9.0".clone(), "new-app".clone(), "new-backend".clone())
 
         // Happy path replaces both binaries and keeps timestamped backups.
         let app_dir = wf.platform.path_join(dir.clone(), "happy".clone())
@@ -1260,7 +1281,7 @@ test "platform.update: install replaces targets, missing assets fail cleanly and
         write_text(missing_backend.clone(), "keep-backend".clone())
         let missing_staging = wf.platform.path_join(dir.clone(), "missing-staging".clone())
         ensure_dir(missing_staging.clone())
-        write_text(wf.platform.path_join(missing_staging.clone(), "whatfast-new.exe".clone()), "new".clone())
+        write_text(wf.platform.path_join(missing_staging.clone(), "whatfast-new.exe".clone()), "new-app".clone())
         let expected_missing = wf.platform.path_join(missing_staging.clone(), "whatfast-backend-new.exe".clone())
         match wf.platform.update.install(manifest.clone(), missing_staging.clone(), missing_exe.clone()) {
             Result.Ok(_) => assert false,
@@ -1297,7 +1318,8 @@ test "platform.update: install replaces targets, missing assets fail cleanly and
         ensure_dir(rb_staging.clone())
         write_text(wf.platform.path_join(rb_staging.clone(), "whatfast-new.exe".clone()), "rb-new-app".clone())
         write_text(wf.platform.path_join(rb_staging.clone(), "whatfast-backend-new.exe".clone()), "rb-new-backend".clone())
-        match wf.platform.update.install(manifest, rb_staging, rb_exe.clone()) {
+        let rb_manifest = manifest_for_bytes("0.9.0".clone(), "rb-new-app".clone(), "rb-new-backend".clone())
+        match wf.platform.update.install(rb_manifest, rb_staging, rb_exe.clone()) {
             Result.Ok(_) => assert false,
             Result.Err(error) => {
                 assert std.text.contains(error.clone(), "moving")
@@ -1308,7 +1330,35 @@ test "platform.update: install replaces targets, missing assets fail cleanly and
         assert read_text_of(rb_backend.clone()) == "rb-backend"
         assert path_exists(blocker)
         assert !path_exists(wf.platform.path_join(rb_dir.clone(), ".whatfast.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(rb_dir.clone(), ".whatfast-backend.exe.new".clone()))
         assert !path_exists(wf.platform.path_join(rb_dir.clone(), "whatfast.exe.old-${stamp}"))
+
+        // A staged file whose SHA-256 does not match the manifest is refused before anything moves.
+        let bad_dir = wf.platform.path_join(dir.clone(), "bad-hash".clone())
+        ensure_dir(bad_dir.clone())
+        let bad_exe = wf.platform.path_join(bad_dir.clone(), "whatfast.exe".clone())
+        let bad_backend = wf.platform.path_join(bad_dir.clone(), "whatfast-backend.exe".clone())
+        write_text(bad_exe.clone(), "keep-app".clone())
+        write_text(bad_backend.clone(), "keep-backend".clone())
+        let bad_staging = wf.platform.path_join(dir.clone(), "bad-staging".clone())
+        ensure_dir(bad_staging.clone())
+        write_text(wf.platform.path_join(bad_staging.clone(), "whatfast-new.exe".clone()), "tampered-app".clone())
+        write_text(wf.platform.path_join(bad_staging.clone(), "whatfast-backend-new.exe".clone()), "new-backend".clone())
+        match wf.platform.update.install(
+            manifest_for_bytes("0.9.0".clone(), "new-app".clone(), "new-backend".clone()),
+            bad_staging.clone(),
+            bad_exe.clone(),
+        ) {
+            Result.Ok(_) => assert false,
+            Result.Err(error) => {
+                assert std.text.contains(error.clone(), "whatfast-new.exe")
+                assert std.text.contains(error.clone(), "the SHA-256 is")
+            }
+        }
+        assert read_text_of(bad_exe.clone()) == "keep-app"
+        assert read_text_of(bad_backend.clone()) == "keep-backend"
+        assert !path_exists(wf.platform.path_join(bad_dir.clone(), ".whatfast.exe.new".clone()))
+        assert !path_exists(wf.platform.path_join(bad_dir.clone(), ".whatfast-backend.exe.new".clone()))
     }
 }
 
@@ -1523,7 +1573,7 @@ test "shell: VideoKey gating, seek steps and fullscreen play/pause" {
     }
 }
 
-test "shell: Msg.Quit branch is exercised (currently a no-op, reported gap)" {
+test "shell: Msg.Quit requests app exit" {
     provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
         let tmp = std.r#test.TempDir.with_prefix("wf-parity-quit")?
         defer std.r#test.TempDir.close_quiet(move tmp)
@@ -1535,10 +1585,10 @@ test "shell: Msg.Quit branch is exercised (currently a no-op, reported gap)" {
         app.last_effect = "sentinel".clone()
         app.last_activity_ms = 0i64
         app.apply(wf.app.shell.Msg.Quit)
-        // The apply wrapper records activity, but the Quit arm itself does
-        // not request termination (main only quits on quit_requested).
+        // The apply wrapper records activity and the Quit arm requests exit;
+        // the main loop ends on quit_requested.
         assert app.last_activity_ms == app.now_ms
-        assert !app.quit_requested
+        assert app.quit_requested
         assert app.last_effect == "sentinel"
         app.close()
     }
@@ -1807,10 +1857,13 @@ test "uix: boundary_before, ellipsize_chars and initials are UTF-8 safe" {
     assert wf.app.uix.boundary_before("aébc".clone(), 2u64) == 1u64
     assert wf.app.uix.boundary_before("aébc".clone(), 3u64) == 3u64
     assert wf.app.uix.boundary_before("aébc".clone(), 4u64) == 4u64
+    assert wf.app.uix.boundary_before("aébc".clone(), 5u64) == 5u64
     assert wf.app.uix.boundary_before("".clone(), 0u64) == 0u64
     assert wf.app.uix.boundary_before("abcd".clone(), 2u64) == 2u64
+    assert wf.app.uix.boundary_before("abcd".clone(), 99u64) == 4u64
     assert wf.app.uix.boundary_before("🔥a".clone(), 1u64) == 0u64
     assert wf.app.uix.boundary_before("🔥a".clone(), 4u64) == 4u64
+    assert wf.app.uix.boundary_before("🔥a".clone(), 5u64) == 5u64
 
     assert wf.app.uix.ellipsize_chars("abcdef".clone(), 3u64) == "ab…"
     assert wf.app.uix.ellipsize_chars("héllo".clone(), 2u64) == "h…"
