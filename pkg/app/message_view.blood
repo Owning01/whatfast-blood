@@ -2551,6 +2551,7 @@ priv fn reaction_chip_view<Msg>(
     let border = if reaction.from_me { pal.accent } else { pal.border }
     let bg = reaction_bg_color(reaction.from_me, pal)
     let hover = reaction_hover_color(reaction.from_me, pal)
+    // Pop de -18 px en 220 ms (oraculo message.rs:941).
     let st = v.style(ui.Style {
         bg: .Some(bg)
         hover_bg: .Some(hover)
@@ -2559,6 +2560,9 @@ priv fn reaction_chip_view<Msg>(
         border_w: 1.0
         radius: 999.0
         pad: ui.Insets.xy(8.0 * scale, 2.0 * scale)
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.pop_curve())
     })
     let label = reaction_label(reaction.clone())
     let txt = v.style(wf.app.theme.text_style(12.0 * scale, fg))

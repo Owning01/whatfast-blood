@@ -161,6 +161,8 @@ pub struct StatusStripState {
     pub transition_id: u64 = 0u64
     /// Direction of the transition: true = forward, false = backward.
     pub transition_forward: bool = true
+    /// Timestamp (app clock) when the last group transition started.
+    pub transition_at_ms: i64 = 0i64
     /// Whether the user is actively focused or preparing to reply to the open status.
     pub reply_active: bool = false
     /// Whether the user explicitly paused the open status viewer.
@@ -1638,6 +1640,7 @@ pub fn open_viewer(
     state.strip.generation = std.u64.wrapping_add(state.strip.generation, 1u64)
     state.strip.transition_id = std.u64.wrapping_add(state.strip.transition_id, 1u64)
     state.strip.transition_forward = true
+    state.strip.transition_at_ms = now_ms
     state.strip.viewer = Option<StatusViewer>.Some(StatusViewer { group_index: group_index, message_index: index })
     state.strip.reset_progress(now_ms, false)
     // A video of another viewer must not keep playing under this one.
@@ -1709,6 +1712,7 @@ pub fn move_viewer(mut state: StatusState, forward: bool, now_ms: i64) -> bool {
                     mark_viewer_group_seen(mut state.strip, state.groups.clone(), v.group_index)
                     state.strip.transition_id = std.u64.wrapping_add(state.strip.transition_id, 1u64)
                     state.strip.transition_forward = forward
+                    state.strip.transition_at_ms = now_ms
                     state.seen_dirty = true
                 }
             },
@@ -1840,6 +1844,7 @@ pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
         mark_viewer_group_seen(mut state.strip, state.groups.clone(), next_viewer.group_index)
         state.strip.transition_id = std.u64.wrapping_add(state.strip.transition_id, 1u64)
         state.strip.transition_forward = true
+        state.strip.transition_at_ms = now_ms
         out.seen_dirty = true
         out.advanced = true
     }
@@ -4954,6 +4959,35 @@ priv fn draw_viewer(
     let reply_empty = reply_draft.trim().is_empty()
     let reply_placeholder = catalog.t(TEXT_TYPE_MESSAGE)
     let group_for_avatar = group.clone()
+    // Slide del oraculo al cambiar de grupo: contenido 320 ms +/-75 px
+    // (opacidad 0.35+0.65t) y cabecera 280 ms +/-35 px (0.4+0.6t), con
+    // t = 1-(1-p)^2 (statuses.rs:1952-2013).
+    let since = if now_ms > state.strip.transition_at_ms { now_ms - state.strip.transition_at_ms } else { 0i64 }
+    let forward = state.strip.transition_forward
+    let content_t = wf.app.motion.ease_out_quad(since.to_f32() / 320.0)
+    let content_shift = (1.0 - content_t) * (if forward { 75.0 } else { -75.0 }) * scale
+    let content_opacity = 0.35 + 0.65 * content_t
+    let meta_t = wf.app.motion.ease_out_quad(since.to_f32() / 280.0)
+    let meta_shift = (1.0 - meta_t) * (if forward { 35.0 } else { -35.0 }) * scale
+    let meta_opacity = 0.4 + 0.6 * meta_t
+    let header_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: 16.0 * scale + if meta_shift > 0.0 { 2.0 * meta_shift } else { 0.0 }
+            top: 12.0 * scale
+            right: 16.0 * scale + if meta_shift < 0.0 { -2.0 * meta_shift } else { 0.0 }
+            bottom: 12.0 * scale
+        }
+        opacity: meta_opacity
+    })
+    let content_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: VIEWER_CONTENT_PADDING * scale + if content_shift > 0.0 { 2.0 * content_shift } else { 0.0 }
+            top: VIEWER_CONTENT_PADDING * scale
+            right: VIEWER_CONTENT_PADDING * scale + if content_shift < 0.0 { -2.0 * content_shift } else { 0.0 }
+            bottom: VIEWER_CONTENT_PADDING * scale
+        }
+        opacity: content_opacity
+    })
     v.stack("status-viewer", ui.Box {
         w: .Fill
         h: .Fill
@@ -4973,8 +5007,8 @@ priv fn draw_viewer(
                 w: .Fill
                 h: .Hug
                 gap: 10.0 * scale
-                pad: ui.Insets.xy(16.0 * scale, 12.0 * scale)
                 align: .Center
+                style: header_st
             }, { mut v =>
                 v.stack("viewer-avatar", ui.Box {
                     w: .Fixed { pt: avatar_side }
@@ -5053,9 +5087,9 @@ priv fn draw_viewer(
                     w: .Fill
                     h: .Fill
                     gap: 8.0 * scale
-                    pad: ui.Insets.all(VIEWER_CONTENT_PADDING * scale)
                     align: .Center
                     justify: .Center
+                    style: content_st
                 }, { mut v =>
                     if !is_video {
                         v.on_click(StatusMsg.TogglePause)
@@ -5306,7 +5340,12 @@ priv fn draw_confirm_delete(
 ) {
     let vp = v.vp()
     let card_w = std.f32.min(CONFIRM_DIALOG_WIDTH * scale, std.f32.max(vp.w * 0.92, 200.0))
-    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.53)) })
+    // Entrada con fade de 320 ms (oraculo render/viewers.rs:1318).
+    let backdrop_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(0u8, 0u8, 0u8, 0.53))
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
+    })
     let card_st = v.style(ui.Style {
         bg: .Some(pal.bg_panel)
         border: .Some(pal.border)

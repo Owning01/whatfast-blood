@@ -1082,7 +1082,12 @@ pub fn render_avatar_viewer_with(
 ) {
     let side = avatar_viewer_side(viewport_w, viewport_h)
     let name = viewer.name.trim().clone()
-    let root_st = v.style(ui.Style { bg: .Some(avatar_backdrop_color()) })
+    // Entrada con fade de 320 ms (oraculo render/mod.rs:1453).
+    let root_st = v.style(ui.Style {
+        bg: .Some(avatar_backdrop_color())
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
+    })
     // oraculo render/viewers.rs: rounded_lg (8) y shadow_lg sobre la foto.
     let img_st = v.style(ui.Style {
         radius: 8.0 * scale
@@ -1358,9 +1363,12 @@ pub fn render_image_viewer_with(
         }
     }
 
+    // Entrada con fade de 320 ms (oraculo render/viewers.rs:648).
     let root_st = v.style(ui.Style {
         bg: .Some(viewer_background_color())
         color: .Some(white)
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
     })
     let header_st = v.style(ui.Style {
         bg: .Some(bar_color)
@@ -1726,10 +1734,14 @@ pub fn render_image_menu(
     let height = image_menu_height(rows, scale)
     let width = IMAGE_MENU_WIDTH * scale
     let origin = image_menu_origin(menu.x, menu.y, viewport_w, viewport_h, rows, scale)
+    // Entrada +9 px en 220 ms (oraculo render/viewers.rs:1077).
     let layer_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
         bg: .None
+        fade_enter: true
+        enter_dy: -9.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     let hit_st = v.style(ui.Style {
         overlay: true
@@ -1805,10 +1817,13 @@ pub fn render_view_once_info(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
+    // Entrada con fade de 320 ms (oraculo render/viewers.rs:1238).
     let backdrop_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         bg: .Some(view_once_backdrop_color())
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
     })
     let card_st = v.style(ui.Style {
         overlay: true
@@ -1895,10 +1910,13 @@ pub fn render_confirm_delete_status(
         return
     }
     let width = confirm_delete_status_width(viewport_w, scale)
+    // Entrada con fade de 320 ms (oraculo render/viewers.rs:1318).
     let backdrop_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         bg: .Some(confirm_delete_status_backdrop_color())
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
     })
     let card_st = v.style(ui.Style {
         overlay: true

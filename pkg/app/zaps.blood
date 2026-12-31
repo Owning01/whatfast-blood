@@ -183,6 +183,8 @@ pub struct ZapViewerState {
     /// Identifica la generacion del visor: los relojes viejos se apagan solos.
     pub transition_serial: u64 = 0u64
     pub transition_forward: bool = true
+    /// Reloj (ms) en que arranco el slide del visor.
+    pub transition_at_ms: i64 = 0i64
     /// El rayo entra con su chispa al abrir cada Zap.
     pub revealed: bool = false
     /// La clave del video del Zap actual, cuando es un video.
@@ -652,6 +654,8 @@ pub struct ZapState {
     pub caption: str = ""
     pub toast_error: Option<str> = Option<str>.None
     pub flash_serial: u64 = 0u64
+    /// Reloj (ms) en que arranco el destello del boton Enviar Zap.
+    pub flash_at_ms: i64 = 0i64
     pub viewer_generation: u64 = 0u64
 }
 
@@ -739,6 +743,7 @@ pub fn open_viewer(
     let serial = state.viewer_generation
     let viewer = plan.viewer.clone()
     viewer.transition_serial = serial
+    viewer.transition_at_ms = now_ms
     match current_video_key(viewer.clone()) {
         .Some(key) => {
             viewer.video_key = Option<(str, str)>.Some(key.clone())
@@ -847,6 +852,7 @@ pub fn step_zap_viewer(mut state: ZapState, forward: bool, now_ms: i64) -> Vec<Z
     viewer.index = target
     viewer.transition_forward = forward
     viewer.transition_serial = serial
+    viewer.transition_at_ms = now_ms
     viewer.revealed = true
     viewer.video_key = Option<(str, str)>.None
     viewer.reset_progress(now_ms, false)
@@ -920,6 +926,7 @@ pub fn repeat_viewer(mut state: ZapState, now_ms: i64) -> Vec<ZapAction> {
     let serial = state.viewer_generation
     viewer.revealed = true
     viewer.transition_serial = serial
+    viewer.transition_at_ms = now_ms
     viewer.reset_progress(now_ms, false)
     let is_video = match viewer.current() {
         .Some(item) => item_has_video(item),

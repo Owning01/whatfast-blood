@@ -363,6 +363,8 @@ pub struct App {
     pub video: wf.app.video.VideoPlayback = wf.app.video.VideoPlayback.default()
     /// Reproductor real de la nota de voz (W3-S2 audio.VoicePlayer).
     pub voice_player: wf.app.audio.VoicePlayer = wf.app.audio.VoicePlayer.new()
+    /// Ultimo instante (ms) que el tick uso para avanzar el reproductor de voz.
+    pub last_voice_tick_ms: i64 = 0i64
     /// Reproductor sincronico de video (ffmpeg) de la sesion activa y sus
     /// preferencias de sonido (oraculo media_downloads.rs / video.rs).
     pub video_player: wf.app.video.VideoPlayer = wf.app.video.VideoPlayer.new()
@@ -1208,6 +1210,15 @@ priv fn App.handle_native_dropped_paths(mut app: App, paths: Vec<str>) needs { s
         }
         let serial = wf.app.composer_attachments.show_drop_flash(mut state, landed)
         let _ = serial
+        // Marca el arranque del destello para la animacion de 1700 ms.
+        match state.drop_flash.clone() {
+            .Some(flash) => {
+                let stamped = flash.clone()
+                stamped.started_ms = app.now_ms
+                state.drop_flash = Option.Some(stamped)
+            },
+            .None => (),
+        }
         app.conversation.pending_images = state.pending_images.clone()
         app.conversation.pending_files = state.pending_files.clone()
         app.conversation.drop_flash = state.drop_flash.clone()
@@ -12868,50 +12879,49 @@ priv fn App.start_voice_note(
     }
     let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
     let key = (chat_id.clone(), message_id.clone())
+    // La velocidad preferida de la conversacion persiste de una nota a otra
+    // (oraculo: VoiceState.speed al iniciar una nota nueva).
+    let preferred_speed = app.conversation.voice_preferred_speed
     let voice = app.voice.clone()
-    wf.app.audio.VoiceState.start(mut voice, key, path, from_seconds, 1.0, now_u64)
+    wf.app.audio.VoiceState.start(mut voice, key, path, from_seconds, preferred_speed, now_u64)
     app.voice = voice
     if app.native_shell {
-        let player = app.voice_player.clone()
         wf.app.audio.VoicePlayer.set_cache_dir(
-            mut player,
+            mut app.voice_player,
             wf.platform.path_join(wf.platform.data_dir(), "playback-cache"),
         )
         // Si ya estaba cargado este mismo archivo no se vuelve a decodificar.
-        let need_load = player.path != path || player.decoded.is_none()
+        let need_load = app.voice_player.path != path || app.voice_player.decoded.is_none()
         if need_load {
-            let loaded = wf.app.audio.VoicePlayer.load(mut player, path)
+            let loaded = wf.app.audio.VoicePlayer.load(mut app.voice_player, path)
             if !loaded {
                 let stopped = app.voice.clone()
                 stopped.waiting = false
                 stopped.paused = true
-                stopped.last_error = player.error.clone()
+                stopped.last_error = app.voice_player.error.clone()
                 app.voice = stopped
-                app.voice_player = player
                 return
             }
         }
-        let _ = wf.app.audio.VoicePlayer.set_speed(mut player, 1.0)
-        if from_seconds > 0.0 {
-            let _ = wf.app.audio.VoicePlayer.seek(mut player, from_seconds)
-        }
-        let started = wf.app.audio.VoicePlayer.play(mut player)
+        let _ = wf.app.audio.VoicePlayer.set_speed(mut app.voice_player, preferred_speed)
+        let _ = wf.app.audio.VoicePlayer.seek(mut app.voice_player, from_seconds)
+        let started = wf.app.audio.VoicePlayer.play(mut app.voice_player)
+        app.last_voice_tick_ms = app.now_ms
         let current = app.voice.clone()
         current.waiting = false
-        current.duration = player.duration
+        current.duration = app.voice_player.duration
         if started {
             current.paused = false
             current.last_error = Option<str>.None
         } else {
             current.paused = true
-            let failure = match player.error.clone() {
+            let failure = match app.voice_player.error.clone() {
                 .Some(message) => message,
                 .None => "The audio could not be played.".clone(),
             }
             current.last_error = Option<str>.Some(failure)
         }
         app.voice = current
-        app.voice_player = player
     } else {
         let current = app.voice.clone()
         current.waiting = false
@@ -12923,9 +12933,8 @@ priv fn App.start_voice_note(
 /// Corta el audio real de la nota si el host tiene ventana nativa.
 priv fn App.stop_voice_audio(mut app: App) needs { wf.platform.WinPlatform } {
     if app.native_shell {
-        let player = app.voice_player.clone()
-        wf.app.audio.VoicePlayer.stop(mut player)
-        app.voice_player = player
+        wf.app.audio.VoicePlayer.stop(mut app.voice_player)
+        app.last_voice_tick_ms = 0i64
     }
 }
 
@@ -12939,18 +12948,17 @@ priv fn App.sync_voice_player_playing(mut app: App) needs {
         return
     }
     let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
-    let player = app.voice_player.clone()
     if app.voice.paused || app.voice.key.is_none() {
-        if player.playing {
-            wf.app.audio.VoicePlayer.pause(mut player)
+        if app.voice_player.playing {
+            wf.app.audio.VoicePlayer.pause(mut app.voice_player)
         }
-    } else if app.voice_player.decoded.is_some() && !player.playing {
+    } else if app.voice_player.decoded.is_some() && !app.voice_player.playing {
         let position = wf.app.audio.VoiceState.position_at(app.voice, now_u64)
-        let _ = wf.app.audio.VoicePlayer.seek(mut player, position)
-        let _ = wf.app.audio.VoicePlayer.set_speed(mut player, app.voice.speed)
-        let _ = wf.app.audio.VoicePlayer.play(mut player)
+        let _ = wf.app.audio.VoicePlayer.seek(mut app.voice_player, position)
+        let _ = wf.app.audio.VoicePlayer.set_speed(mut app.voice_player, app.voice.speed)
+        let _ = wf.app.audio.VoicePlayer.play(mut app.voice_player)
+        app.last_voice_tick_ms = app.now_ms
     }
-    app.voice_player = player
 }
 
 priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Msg) needs {
@@ -12982,9 +12990,7 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
                 wf.app.audio.VoiceState.rebase(mut voice, speed, now_u64)
                 app.voice = voice
                 if app.native_shell {
-                    let player = app.voice_player.clone()
-                    let _ = wf.app.audio.VoicePlayer.set_speed(mut player, speed)
-                    app.voice_player = player
+                    let _ = wf.app.audio.VoicePlayer.set_speed(mut app.voice_player, speed)
                 }
             },
             .VideoSpeed { speed } => {
@@ -13023,23 +13029,21 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
                 voice.clock_ms = now_u64
                 app.voice = voice
                 if app.native_shell && !path.trim().is_empty() {
-                    let player = app.voice_player.clone()
                     wf.app.audio.VoicePlayer.set_cache_dir(
-                        mut player,
+                        mut app.voice_player,
                         wf.platform.path_join(wf.platform.data_dir(), "playback-cache"),
                     )
-                    let need_load = player.path != path || player.decoded.is_none()
-                    if need_load && !wf.app.audio.VoicePlayer.load(mut player, path) {
-                        app.voice_player = player
+                    let need_load = app.voice_player.path != path || app.voice_player.decoded.is_none()
+                    if need_load && !wf.app.audio.VoicePlayer.load(mut app.voice_player, path) {
                     } else {
-                        let _ = wf.app.audio.VoicePlayer.set_speed(mut player, speed)
-                        let _ = wf.app.audio.VoicePlayer.seek(mut player, position)
-                        let _ = wf.app.audio.VoicePlayer.play(mut player)
+                        let _ = wf.app.audio.VoicePlayer.set_speed(mut app.voice_player, speed)
+                        let _ = wf.app.audio.VoicePlayer.seek(mut app.voice_player, position)
+                        let _ = wf.app.audio.VoicePlayer.play(mut app.voice_player)
+                        app.last_voice_tick_ms = app.now_ms
                         let current = app.voice.clone()
-                        current.duration = player.duration
+                        current.duration = app.voice_player.duration
                         current.waiting = false
                         app.voice = current
-                        app.voice_player = player
                     }
                 }
             },
@@ -13048,9 +13052,7 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
                 wf.app.audio.VoiceState.pause(mut voice, now_u64)
                 app.voice = voice
                 if app.native_shell {
-                    let player = app.voice_player.clone()
-                    wf.app.audio.VoicePlayer.pause(mut player)
-                    app.voice_player = player
+                    wf.app.audio.VoicePlayer.pause(mut app.voice_player)
                 }
             },
             .VoiceStop => {
@@ -13058,9 +13060,8 @@ priv fn App.handle_mini_player_msg(mut app: App, move msg: wf.app.mini_player.Ms
                 wf.app.audio.VoiceState.clear(mut voice, now_u64)
                 app.voice = voice
                 if app.native_shell {
-                    let player = app.voice_player.clone()
-                    wf.app.audio.VoicePlayer.stop(mut player)
-                    app.voice_player = player
+                    wf.app.audio.VoicePlayer.stop(mut app.voice_player)
+                    app.last_voice_tick_ms = 0i64
                 }
             },
             .VideoResume => {
@@ -13158,6 +13159,7 @@ priv fn App.tick(mut app: App) needs {
         app.now_ms = wall_ms
     }
     let now = app.now_ms
+    app.conversation.now_ms = now
     app.last_status_tick_ms = now
     // Grabacion de nota de voz: avanza el reloj visible y toma el nivel del
     // microfono real (en pruebas el nivel es simulado y no toca el micro).
@@ -13274,6 +13276,12 @@ priv fn App.tick(mut app: App) needs {
     if out.changed {
         changed = true
     }
+    // El punto del riel (Estados con algo nuevo) pulsa en bucle: refrescar
+    // su reloj en cada tick sin forzar un sync_derived completo.
+    if app.navrail.states_unseen && !app.navrail.reduced_motion {
+        let reduced = app.screens.settings.settings.reduced_motion
+        app.navrail.set_clock(app.now_ms, reduced)
+    }
     match app.screens.statuses.video.playback.key.clone() {
         .Some(key) => {
             let _ = key
@@ -13316,21 +13324,30 @@ priv fn App.tick(mut app: App) needs {
         changed = true
     }
     if app.native_shell && app.voice_player.playing {
-        let player = app.voice_player.clone()
-        let _ = wf.app.audio.VoicePlayer.tick(mut player, 100i64)
-        let still_playing = player.playing
-        app.voice_player = player
-        changed = true
-        if !still_playing {
+        // El reloj real transcurrido entre ticks (40 ms normal, 16 ms con RPC
+        // pendiente); antes se sumaban 100 ms fijos y la nota se cortaba antes
+        // de tiempo.
+        let delta_ms = if app.last_voice_tick_ms > 0i64 && now > app.last_voice_tick_ms {
+            let elapsed = now - app.last_voice_tick_ms
+            if elapsed > 250i64 { 250i64 } else { elapsed }
+        } else {
+            0i64
+        }
+        app.last_voice_tick_ms = now
+        if delta_ms > 0i64 {
+            let _ = wf.app.audio.VoicePlayer.tick(mut app.voice_player, delta_ms)
+            changed = true
+        }
+        if !app.voice_player.playing {
             let voice = app.voice.clone()
             wf.app.audio.VoiceState.clear(mut voice, now_u64)
             app.voice = voice
         }
+    } else if app.last_voice_tick_ms != 0i64 {
+        app.last_voice_tick_ms = 0i64
     }
     if app.native_shell && app.voice.key.is_none() && app.voice_player.playing {
-        let player = app.voice_player.clone()
-        wf.app.audio.VoicePlayer.stop(mut player)
-        app.voice_player = player
+        wf.app.audio.VoicePlayer.stop(mut app.voice_player)
     }
     // Video a pantalla completa del host de overlays: avanza el reloj real
     // mientras la sesion esta corriendo (S2 VideoTick).
@@ -14285,6 +14302,16 @@ priv fn App.call_open_audio(mut app: App, muted: bool) needs {
 } {
     if !app.native_shell {
         return
+    }
+    // El parlante de llamada y el de notas comparten el dispositivo waveOut:
+    // al abrir el de la llamada se corta la nota de voz que estuviera sonando.
+    if app.voice_player.stream_open || app.voice_player.playing {
+        let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
+        let voice = app.voice.clone()
+        wf.app.audio.VoiceState.clear(mut voice, now_u64)
+        app.voice = voice
+        wf.app.audio.VoicePlayer.stop(mut app.voice_player)
+        app.last_voice_tick_ms = 0i64
     }
     if app.call_capture.is_none() {
         match wf.media.calls.Capture.open() {
@@ -17956,6 +17983,7 @@ priv fn App.handle_zap_actions(mut app: App, actions: Vec<wf.app.zaps.ZapAction>
                 )
                 match request {
                     .Some(req) => {
+                        app.overlays.zaps.flash_at_ms = app.now_ms
                         app.last_effect = "zap-send".clone()
                         if !app.real_mode {
                             let now = app.now_ms
@@ -19394,15 +19422,17 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
             let key = (chat_id.clone(), message_id.clone())
             let active = wf.app.audio.VoiceState.is_on(app.voice.clone(), key.clone())
             if !active {
-                app.start_voice_note(chat_id.clone(), message_id.clone(), path.clone(), duration, 0.0)
+                let from = if duration > 0.0 { fraction * duration } else { 0.0 }
+                app.start_voice_note(chat_id.clone(), message_id.clone(), path.clone(), duration, from)
             }
             let voice = app.voice.clone()
             wf.app.audio.VoiceState.seek_fraction(mut voice, fraction, now_u64)
             app.voice = voice
             if app.native_shell && app.voice_player.path == path && app.voice_player.decoded.is_some() {
-                let player = app.voice_player.clone()
-                let _ = wf.app.audio.VoicePlayer.seek_fraction(mut player, fraction)
-                app.voice_player = player
+                let _ = wf.app.audio.VoicePlayer.seek_fraction(mut app.voice_player, fraction)
+                if app.voice_player.playing {
+                    app.last_voice_tick_ms = app.now_ms
+                }
             }
             app.last_effect = "voice-seek:${message_id}".clone()
             app.sync_derived()
@@ -19415,9 +19445,7 @@ priv fn App.handle_conversation_action(mut app: App, move action: wf.app.convers
                 wf.app.audio.VoiceState.rebase(mut voice, speed, now_u64)
                 app.voice = voice
                 if app.native_shell {
-                    let player = app.voice_player.clone()
-                    let _ = wf.app.audio.VoicePlayer.set_speed(mut player, speed)
-                    app.voice_player = player
+                    let _ = wf.app.audio.VoicePlayer.set_speed(mut app.voice_player, speed)
                 }
                 app.last_effect = "voice-speed:${message_id}".clone()
             }
@@ -22588,6 +22616,21 @@ priv fn draw_chat_layout(
             })
         }
         v.stack("conversation-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            // Cambiar de chat desvanece la conversacion entera (oraculo
+            // render/sidebar.rs:215, clave por chat).
+            let conv_chat_key = match app.store.selected_chat_id.clone() {
+                .Some(id) => "conversation-in-${id}",
+                .None => "conversation-in-empty",
+            }
+            let conv_fade_st = v.style(ui.Style {
+                fade_enter: true
+                transition: .Curve(wf.app.motion.quick_curve())
+            })
+            v.col(conv_chat_key, ui.Box {
+                w: .Fill
+                h: .Fill
+                style: conv_fade_st
+            }, { mut v =>
             v.scope(
                 "conversation-scope",
                 { move m => Msg.Conversation { msg: move m } },
@@ -22618,6 +22661,7 @@ priv fn draw_chat_layout(
                     }
                 },
             )
+            })
             match mini_model.clone() {
                 .Some(model) => {
                     v.col("mini-player-host", ui.Box {
@@ -22772,7 +22816,14 @@ priv fn draw_chat_info_modal(
     pal: wf.app.theme.Palette,
     scale: f32,
 ) needs { std.sys.Fs } {
-    let scrim_st = v.style(ui.Style { bg: .Some(pal.bg_overlay) })
+    // En modo modal el panel entero entra desde -18 px en 320 ms (oraculo
+    // render/chat_info.rs:756); en dockeado anima su raiz interior.
+    let scrim_st = v.style(ui.Style {
+        bg: .Some(pal.bg_overlay)
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.dialog_curve())
+    })
     v.row("chat-info-modal-host", ui.Box {
         w: .Fill
         h: .Fill
@@ -22796,13 +22847,8 @@ priv fn draw_toasts(
     let has_info = !app.toast_info.is_empty()
     let has_error = !app.toast_error.is_empty()
     let legacy = !has_info && !has_error && !app.toasts.is_empty()
-    // Los springs se consultan siempre (aunque no haya toast) para que el
-    // cambio 0 -> 1 anime la entrada; en el primer frame arrancan en target.
-    let info_enter = v.spring("toast-info-enter", if has_info { 1.0 } else { 0.0 }, ui.motion.GLIDE)
-    let error_enter = v.spring("toast-error-enter", if has_error { 1.0 } else { 0.0 }, ui.motion.GLIDE)
-    if !has_info && !has_error && !legacy {
-        return
-    }
+    // El host queda montado siempre: cada toast nuevo entra con fade + slide
+    // de 18 px en 320 ms (oraculo render/mod.rs: enter -18, DIALOG_MS).
     let white = ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0)
     let info_bg = ui.Color.srgb(0x14u8, 0x53u8, 0x2du8, 1.0)
     let error_bg = ui.Color.srgb(0x7fu8, 0x1du8, 0x1du8, 1.0)
@@ -22826,10 +22872,10 @@ priv fn draw_toasts(
         pad: ui.Insets.all(16.0 * scale)
     }, { mut v =>
         if has_error {
-            let t = if error_enter < 0.0 { 0.0 } else if error_enter > 1.0 { 1.0 } else { error_enter }
             let slot_st = v.style(ui.Style {
-                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - t) * 18.0 * scale }
-                opacity: 0.25 + 0.75 * t
+                fade_enter: true
+                enter_dy: 18.0 * scale
+                transition: .Curve(wf.app.motion.dialog_curve())
             })
             v.row("toast-error-slot", ui.Box { w: .Hug, h: .Hug, style: slot_st }, { mut v =>
                 v.row("toast-error", ui.Box {
@@ -22844,10 +22890,10 @@ priv fn draw_toasts(
             })
         }
         if has_info {
-            let t = if info_enter < 0.0 { 0.0 } else if info_enter > 1.0 { 1.0 } else { info_enter }
             let slot_st = v.style(ui.Style {
-                pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: (1.0 - t) * 18.0 * scale }
-                opacity: 0.25 + 0.75 * t
+                fade_enter: true
+                enter_dy: 18.0 * scale
+                transition: .Curve(wf.app.motion.dialog_curve())
             })
             v.row("toast-info-slot", ui.Box { w: .Hug, h: .Hug, style: slot_st }, { mut v =>
                 v.row("toast-info", ui.Box {

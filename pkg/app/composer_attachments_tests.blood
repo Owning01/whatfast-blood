@@ -496,7 +496,7 @@ test "composer_attachments: draw trays, placeholders, badges and drop flash in a
     // Tarjeta del drop: ausente no dibuja nada; presente dibuja icono, titulo y detalle.
     let empty_flash: Option<wf.app.composer_attachments.DropFlash> = Option.None
     let vd0 = ui.View.new<wf.app.composer_attachments.AttachmentsMsg>(512u64, 420.0, 120.0)
-    wf.app.composer_attachments.draw_drop_flash(mut vd0, empty_flash, dark, 1.0, cat.clone())
+    wf.app.composer_attachments.draw_drop_flash(mut vd0, empty_flash, dark, 1.0, cat.clone(), 0i64)
     assert vd0.node_count() == 0u64
 
     let flash = wf.app.composer_attachments.DropFlash {
@@ -504,9 +504,9 @@ test "composer_attachments: draw trays, placeholders, badges and drop flash in a
         serial: 7u64
     }
     let vd = ui.View.new<wf.app.composer_attachments.AttachmentsMsg>(512u64, 480.0, 120.0)
-    wf.app.composer_attachments.draw_drop_flash(mut vd, Option.Some(flash.clone()), dark, 1.0, cat.clone())
+    wf.app.composer_attachments.draw_drop_flash(mut vd, Option.Some(flash.clone()), dark, 1.0, cat.clone(), 0i64)
     assert vd.node_count() > 5u64
     let vd2 = ui.View.new<wf.app.composer_attachments.AttachmentsMsg>(512u64, 480.0, 120.0)
-    wf.app.composer_attachments.draw_drop_flash(mut vd2, Option.Some(flash), light, 1.5, cat.clone())
+    wf.app.composer_attachments.draw_drop_flash(mut vd2, Option.Some(flash), light, 1.5, cat.clone(), 0i64)
     assert vd2.node_count() > 5u64
 }

@@ -11,10 +11,10 @@ namespace wf.app.zaps_render
 // - No hay object_fit: las fotos y los cuadros de video se dibujan al tamano
 //   calculado (zap_bubble_media_area, zap_viewer_media_size); las vistas
 //   previas fijas (pila y compositor) llenan su caja con ese tamano.
-// - No hay animaciones repetibles (zap_pulse, zap_burst, zap_slide,
-//   zap_flash, enter): la barra de progreso se dibuja con la fraccion del
-//   reloj y las claves conservan el epoch/serial del estado; el pulso, el
-//   golpe y el deslizamiento del oracle quedan documentados como omitidos.
+// - Las animaciones del oraculo se portan con el reloj (pulso del rayo,
+//   slide del visor, destello del envio) y con fade_enter/enter_dy (golpe de
+//   la pila y entrada del visor); la barra de progreso usa la fraccion del
+//   reloj y las claves conservan el epoch/serial del estado.
 // - No hay hover con closure ni clic secundario: los estilos usan
 //   hover_bg/pressed_bg y el menu contextual se expone como
 //   ZapMsg.OpenMessageMenu (el host lo inyecta; el dibujo no inventa boton).
@@ -639,28 +639,59 @@ priv fn draw_zap_badge(
     key: str,
     active: bool,
     size: f32,
+    scale: f32,
+    now_ms: i64,
+    reduced_motion: bool,
 ) {
+    // El rayo activo pulsa (0.62..1.0 en 1200 ms) y golpea al aparecer con
+    // rebote de 40% desde -7 px en 280 ms (oraculo motion.rs zap_pulse /
+    // zap_burst llamados desde zaps.rs:108-109).
+    let pulse = if active {
+        let clock = if now_ms > 0i64 { now_ms.to_u64() } else { 0u64 }
+        wf.app.motion.zap_pulse_alpha(clock, reduced_motion)
+    } else {
+        1.0
+    }
     let st = v.style(ui.Style {
         bg: .Some(zap_badge_bg_color(active))
         border: .Some(zap_badge_border_color(active))
         border_w: 1.0
         radius: 999.0
+        opacity: pulse
     })
-    v.row(key, ui.Box {
+    let enter_st = if active {
+        v.style(ui.Style {
+            fade_enter: true
+            enter_dy: 7.0 * scale
+            transition: .Curve(wf.app.motion.zap_burst_curve())
+        })
+    } else {
+        v.style(ui.Style.plain())
+    }
+    let node_key = if active { "${key}-on" } else { "${key}-off" }
+    v.row(node_key, ui.Box {
         w: .Fixed { pt: size }
         h: .Fixed { pt: size }
         align: .Center
         justify: .Center
-        style: st
+        style: enter_st
     }, { mut v =>
-        wf.app.uix.icon_view(
-            mut v,
-            "ic",
-            size * 0.62,
-            .Zap,
-            zap_badge_icon_color(active),
-            1.7,
-        )
+        v.row("face", ui.Box {
+            w: .Fill
+            h: .Fill
+            align: .Center
+            justify: .Center
+            style: st
+        }, { mut v =>
+            wf.app.uix.icon_view(
+                mut v,
+                "ic",
+                size * 0.62,
+                .Zap,
+                zap_badge_icon_color(active),
+                1.7,
+            )
+        })
     })
 }
 
@@ -933,6 +964,7 @@ pub struct ZapBubbleCtx {
     pub scale: f32 = 1.0
     pub now_ms: i64 = 0i64
     pub tz_offset_min: i32 = 0i32
+    pub reduced_motion: bool = false
     pub bubble_width: f32 = 420.0
     pub starts_cluster: bool = true
     pub compact: bool = false
@@ -1114,7 +1146,7 @@ pub fn render_zap_message(
                         align: .Center
                         gap: 6.0 * s
                     }, { mut v =>
-                        draw_zap_badge(mut v, "${key}-badge", active, ZAP_BADGE_SIZE * s)
+                        draw_zap_badge(mut v, "${key}-badge", active, ZAP_BADGE_SIZE * s, s, ctx.now_ms, ctx.reduced_motion)
                         v.text("title", catalog.t("Zap"), title_st)
                     })
                     v.text(
@@ -1423,9 +1455,17 @@ pub fn render_zap_pile(
                 radius: ZAP_RADIUS_LG * s
                 clip_children: true
             })
-            v.stack("${key}-stack", ui.Box {
+            // La pila golpea con rebote desde -10 px cada vez que cambia la
+            // cuenta (oraculo zaps.rs:875, clave con first.id y count).
+            let stack_st = v.style(ui.Style {
+                fade_enter: true
+                enter_dy: 10.0 * s
+                transition: .Curve(wf.app.motion.zap_burst_curve())
+            })
+            v.stack("${key}-stack-${count}", ui.Box {
                 w: .Fixed { pt: pile_width }
                 h: .Fixed { pt: pile_h }
+                style: stack_st
             }, { mut v =>
                 if ctx.selecting {
                     v.on_click(wf.app.zaps.ZapMsg.ToggleSelection {
@@ -1511,7 +1551,7 @@ pub fn render_zap_pile(
                                 align: .Center
                                 gap: 6.0 * s
                             }, { mut v =>
-                                draw_zap_badge(mut v, "${key}-badge", true, ZAP_BADGE_SIZE * s)
+                                draw_zap_badge(mut v, "${key}-badge", true, ZAP_BADGE_SIZE * s, s, ctx.now_ms, ctx.reduced_motion)
                                 v.text("title", catalog.t("Zap"), title_st)
                                 v.row("${key}-count-pill", ui.Box {
                                     w: .Hug
@@ -1687,11 +1727,30 @@ pub fn render_zap_viewer(
     let fit_h = media_size.1
     let white = zap_viewer_text_color()
 
+    // Entrada del visor con fade de 320 ms (oraculo zaps.rs:1392).
     let root_st = v.style(ui.Style {
         bg: .Some(zap_backdrop_color())
         color: .Some(white)
         overlay: true
         blocks_input: true
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
+    })
+    // Slide de la media al cambiar de Zap: 240 ms, +/-70 px, opacidad p
+    // (oraculo motion.rs zap_slide, zaps.rs:1230).
+    let slide_elapsed = if now_ms > viewer.transition_at_ms { (now_ms - viewer.transition_at_ms).to_f32() } else { 0.0 }
+    let slide_p = wf.app.motion.clamp01(slide_elapsed / 240.0)
+    let slide_from = if viewer.transition_forward { 70.0 } else { -70.0 } * s
+    let slide_offset = wf.app.motion.zap_slide_offset(slide_p, slide_from)
+    let slide_base = ZAP_VIEWER_BODY_PAD_X * s
+    let content_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: slide_base + if slide_offset > 0.0 { 2.0 * slide_offset } else { 0.0 }
+            top: 0.0
+            right: slide_base + if slide_offset < 0.0 { -2.0 * slide_offset } else { 0.0 }
+            bottom: 0.0
+        }
+        opacity: slide_p
     })
     v.stack("zap-viewer-backdrop", ui.Box {
         w: .Fill
@@ -1803,6 +1862,9 @@ pub fn render_zap_viewer(
                         "zap-viewer-badge",
                         true,
                         ZAP_VIEWER_BADGE_SIZE * s,
+                        s,
+                        now_ms,
+                        false,
                     )
                     let pause_icon: wf.app.icons.Icon = if paused { .Play } else { .Pause }
                     draw_round_icon_button(
@@ -1838,7 +1900,7 @@ pub fn render_zap_viewer(
                     align: .Center
                     justify: .Center
                     gap: ZAP_VIEWER_BODY_GAP * s
-                    pad: ui.Insets.xy(ZAP_VIEWER_BODY_PAD_X * s, 0.0)
+                    style: content_st
                 }, { mut v =>
                     if is_video {
                         match playback.frame {
@@ -2105,6 +2167,32 @@ pub fn render_zap_composer(
     scale: f32,
     catalog: wf.i18n.Catalog,
 ) {
+    draw_zap_composer(mut v, state, images, pal, scale, catalog, 0i64)
+}
+
+/// Igual que render_zap_composer pero con el reloj de la ventana: anima el
+/// destello del boton Enviar Zap (oraculo zaps.rs:1561).
+pub fn render_zap_composer_at(
+    mut v: ui.View<wf.app.zaps.ZapMsg>,
+    state: wf.app.zaps.ZapState,
+    images: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    now_ms: i64,
+) {
+    draw_zap_composer(mut v, state, images, pal, scale, catalog, now_ms)
+}
+
+priv fn draw_zap_composer(
+    mut v: ui.View<wf.app.zaps.ZapMsg>,
+    state: wf.app.zaps.ZapState,
+    images: Map<str, ui.ImageId>,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    catalog: wf.i18n.Catalog,
+    now_ms: i64,
+) {
     let composer = match state.composer.clone() {
         .Some(value) => value,
         .None => return,
@@ -2192,6 +2280,9 @@ pub fn render_zap_composer(
                             "zap-composer-badge",
                             true,
                             ZAP_COMPOSER_BADGE_SIZE * s,
+                            s,
+                            0i64,
+                            false,
                         )
                         v.text("title", catalog.t("Send a Zap"), title_st)
                     })
@@ -2568,18 +2659,37 @@ pub fn render_zap_composer(
                         s,
                         wf.app.zaps.ZapMsg.CloseComposer,
                     )
-                    draw_zap_button(
-                        mut v,
-                        "zap-send",
-                        zap_send_label(pending, catalog.clone()),
-                        Option.None,
-                        true,
-                        false,
-                        !ready,
-                        pal.clone(),
-                        s,
-                        wf.app.zaps.ZapMsg.SendZap,
-                    )
+                    // Destello del envio: 420 ms, opacidad 0.55 + 0.45p
+                    // (oraculo zaps.rs:1561, motion.rs zap_flash).
+                    let flash_p = if state.flash_at_ms > 0i64 && now_ms >= state.flash_at_ms {
+                        wf.app.motion.clamp01(
+                            (now_ms - state.flash_at_ms).to_f32()
+                                / wf.app.motion.ZAP_FLASH_MS.to_f32(),
+                        )
+                    } else {
+                        1.0
+                    }
+                    let flash_st = v.style(ui.Style {
+                        opacity: wf.app.motion.zap_flash_alpha(flash_p)
+                    })
+                    v.row("zap-send-flash-${pending}", ui.Box {
+                        w: .Hug
+                        h: .Hug
+                        style: flash_st
+                    }, { mut v =>
+                        draw_zap_button(
+                            mut v,
+                            "zap-send",
+                            zap_send_label(pending, catalog.clone()),
+                            Option.None,
+                            true,
+                            false,
+                            !ready,
+                            pal.clone(),
+                            s,
+                            wf.app.zaps.ZapMsg.SendZap,
+                        )
+                    })
                 })
             })
         })

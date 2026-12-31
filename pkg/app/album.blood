@@ -1500,12 +1500,16 @@ pub fn render_photo_album(
                                 } else {
                                     pal.bg_elevated
                                 }
+                                // Pop de -18 px en 220 ms (oraculo album.rs:510).
                                 let chip_st = v.style(ui.Style {
                                     bg: .Some(chip_bg)
                                     border: .Some(border)
                                     border_w: 1.0
                                     radius: 999.0 * scale
                                     pad: ui.Insets.xy(ALBUM_REACTION_PAD_X * scale, ALBUM_REACTION_PAD_Y * scale)
+                                    fade_enter: true
+                                    enter_dy: 18.0 * scale
+                                    transition: .Curve(wf.app.motion.pop_curve())
                                 })
                                 let chip_txt = v.style(wf.app.theme.text_style(ALBUM_REACTION_FONT_SIZE * scale, pal.fg))
                                 let label = album_reaction_label(reaction.clone())

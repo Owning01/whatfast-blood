@@ -2751,13 +2751,14 @@ pub fn draw(
             "zap-composer-scope",
             { move m => OverlayMsg.Zap { msg: move m } },
             { mut child =>
-                wf.app.zaps_render.render_zap_composer(
+                wf.app.zaps_render.render_zap_composer_at(
                     mut child,
                     state.zaps.clone(),
                     ctx.images.clone(),
                     pal,
                     scale,
                     catalog.clone(),
+                    ctx.now_ms,
                 )
             },
         )

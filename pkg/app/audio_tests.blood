@@ -504,6 +504,77 @@ test "audio: WSOLA produces expected frame counts at 1x, 2x and from offset" {
     assert stereo_count == 400u64
 }
 
+test "audio: VoiceStream equals WsolaSource sample for sample" {
+    let samples: Vec<f32> = []
+    let i = 0u64
+    while i < 3000u64 {
+        let t = i.to_f32()
+        samples.push(std.f32.sin(t * 0.05) + 0.3 * std.f32.sin(t * 0.011))
+        i += 1u64
+    }
+    // 2000 Hz: ventana 80, hop 40, busqueda 12 (3 ms a 2 kHz).
+    let speeds: Vec<f32> = []
+    speeds.push(1.0)
+    speeds.push(1.5)
+    speeds.push(2.0)
+    for speed in speeds {
+        let source = wf.app.audio.WsolaSource.new(samples.clone(), 2000u32, 1u16, 0.13, speed)
+        let stream = wf.app.audio.VoiceStream.empty()
+        assert wf.app.audio.VoiceStream.reset(mut stream, 2000u32, 1u16, samples.len(), 0.13, speed)
+        assert stream.window == source.window
+        assert stream.hop == source.hop
+        assert stream.search == source.search
+        let n = 0u64
+        let done = false
+        while n < 20000u64 && !done {
+            match source.next_sample() {
+                .Some(expected) => {
+                    match wf.app.audio.VoiceStream.next_sample(mut stream, samples.view_of()) {
+                        .Some(actual) => assert wf.app.test_support.approx_tight(actual, expected),
+                        .None => assert false,
+                    }
+                    n += 1u64
+                },
+                .None => done = true,
+            }
+        }
+        assert done
+        assert wf.app.audio.VoiceStream.next_sample(mut stream, samples.view_of()) is .None
+        assert n > 0u64
+    }
+    // Estereo + cambio de velocidad en vivo.
+    let stereo: Vec<f32> = []
+    let j = 0u64
+    while j < 3000u64 {
+        stereo.push(std.f32.sin(j.to_f32() * 0.03))
+        stereo.push(std.f32.cos(j.to_f32() * 0.017))
+        j += 1u64
+    }
+    let a = wf.app.audio.WsolaSource.new(stereo.clone(), 2000u32, 2u16, 0.0, 1.0)
+    let b = wf.app.audio.VoiceStream.empty()
+    assert wf.app.audio.VoiceStream.reset(mut b, 2000u32, 2u16, stereo.len(), 0.0, 1.0)
+    let k = 0u64
+    let ended = false
+    while k < 30000u64 && !ended {
+        if k == 350u64 {
+            a.set_speed(1.5)
+            wf.app.audio.VoiceStream.set_speed(mut b, 1.5)
+        }
+        match a.next_sample() {
+            .Some(expected) => {
+                match wf.app.audio.VoiceStream.next_sample(mut b, stereo.view_of()) {
+                    .Some(actual) => assert wf.app.test_support.approx_tight(actual, expected),
+                    .None => assert false,
+                }
+                k += 1u64
+            },
+            .None => ended = true,
+        }
+    }
+    assert ended
+    assert k > 0u64
+}
+
 test "audio: best_start picks the best cross-correlation near ideal" {
     // Todo constante: todos los puntajes empatan y gana el mas cercano a ideal.
     let flat = Vec.filled<f32>(100u64, 1.0)

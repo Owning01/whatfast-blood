@@ -81,3 +81,53 @@ pub fn zap_flash_alpha(progress: f32) -> f32 {
     let p = clamp01(progress)
     0.55 + 0.45 * p
 }
+
+// ---------------------------------------------------------------------------
+// Curvas de ui.motion equivalentes a las duraciones del oraculo (GPUI
+// with_animation + ease-out). Se usan en Style.transition junto con
+// fade_enter / enter_dy para las entradas que monta la vista.
+// ---------------------------------------------------------------------------
+
+/// Entrada rapida de menus/paneles: 220 ms sin rebote (QUICK_MS).
+pub fn quick_curve() -> ui.motion.Spring {
+    ui.motion.Spring { duration: 0.22, bounce: 0.0 }
+}
+
+/// Entrada de dialogos: 320 ms sin rebote (DIALOG_MS).
+pub fn dialog_curve() -> ui.motion.Spring {
+    ui.motion.Spring { duration: 0.32, bounce: 0.0 }
+}
+
+/// Golpe de una reaccion, badge o boton nuevo: 220 ms con rebote leve (~1%).
+pub fn pop_curve() -> ui.motion.Spring {
+    ui.motion.Spring { duration: 0.22, bounce: 0.18 }
+}
+
+/// Easing cuadratico del oraculo (tabs de cierre, slide de estados): 1-(1-p)^2.
+pub fn ease_out_quad(progress: f32) -> f32 {
+    let p = clamp01(progress)
+    1.0 - (1.0 - p) * (1.0 - p)
+}
+
+/// Opacidad de un pop de ui: sube al doble de velocidad y satura en 1.
+pub fn pop_alpha(progress: f32) -> f32 {
+    let p = clamp01(progress)
+    std.f32.min(p * 2.0, 1.0)
+}
+
+/// Opacidad de un zap_burst: sube a 2.2x y satura en 1.
+pub fn zap_burst_alpha(progress: f32) -> f32 {
+    let p = clamp01(progress)
+    std.f32.min(p * 2.2, 1.0)
+}
+
+/// Desplazamiento vertical del destello del boton de Zap (-4 * sin(p*pi)).
+pub fn zap_flash_offset(progress: f32) -> f32 {
+    let p = clamp01(progress)
+    -4.0 * std.f32.sin(p * 3.14159265)
+}
+
+/// Entrada de un Zap: 280 ms con el rebote corto del oraculo (~3.5%).
+pub fn zap_burst_curve() -> ui.motion.Spring {
+    ui.motion.Spring { duration: 0.28, bounce: 0.27 }
+}

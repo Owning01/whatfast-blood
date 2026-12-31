@@ -527,8 +527,6 @@ pub fn draw(
     let gap = EMOJI_GAP * scale
     let padding = EMOJI_PADDING * scale
     let glyph_size = EMOJI_GLYPH * scale
-    let enter = v.spring("emoji-panel-in", 1.0, ui.motion.SETTLE)
-    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let panel_st = v.style(ui.Style {
         bg: .Some(pal.bg_elevated)
         border: .Some(pal.border)
@@ -538,7 +536,9 @@ pub fn draw(
         shadow_blur: 24.0 * scale
         shadow_dy: 8.0 * scale
         shadow_alpha: 0.24
-        opacity: 0.25 + 0.75 * enter_t
+        fade_enter: true
+        enter_dy: 18.0
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     v.col("emoji-panel", ui.Box {
         w: .Fixed { pt: layout.width }

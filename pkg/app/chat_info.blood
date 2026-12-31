@@ -1198,10 +1198,16 @@ pub fn draw_participant_menu_with(
         right: 0.0
         bottom: 0.0
     }
+    let layer_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: -9.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
+    })
     v.col("participant-menu-layer", ui.Box {
         w: .Fill
         h: .Fill
         pad: outer_pad
+        style: layer_st
     }, { mut v =>
         v.col("participant-menu-panel", ui.Box {
             w: .Fixed { pt: PARTICIPANT_MENU_WIDTH * scale }
@@ -1462,6 +1468,8 @@ pub fn draw_reaction_details_with(
     let count = details.reactions.len()
     let backdrop_st = v.style(ui.Style {
         bg: .Some(reaction_backdrop_color())
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
     })
     let card_st = v.style(ui.Style {
         bg: .Some(pal.bg_app)
@@ -1661,14 +1669,16 @@ pub fn draw_with_emoji(
         bg: .Some(pal.bg_app)
         clip_children: true
     })
-    let enter = v.spring("chat-info-enter", 1.0, ui.motion.SETTLE)
-    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
+    let root_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.dialog_curve())
+    })
     v.row("chat-info-root", ui.Box {
         w: .Fixed { pt: PANEL_WIDTH * scale }
         max_w: PANEL_WIDTH * scale
         h: .Fill
-        pad: ui.Insets { left: 0.0, top: (1.0 - enter_t) * 18.0 * scale, right: 0.0, bottom: 0.0 }
-        style: v.style(ui.Style { opacity: 0.25 + 0.75 * enter_t })
+        style: root_st
     }, { mut v =>
         // El oraculo solo separa con un borde del lado que da al chat.
         wf.app.uix.divider_v(mut v, "chat-info-left-div", pal.border)

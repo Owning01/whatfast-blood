@@ -4364,7 +4364,12 @@ pub fn draw_selection_bar(
     let enabled = count > 0u64
     let count_text = "${count}"
     let label = catalog.t_args("{count} selected", [("count", count_text)])
-    let bar_st = v.style(ui.Style { bg: .Some(pal.bg_elevated) })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(pal.bg_elevated)
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
+    })
     let label_st = v.style(wf.app.theme.semi_style(14.0 * scale, pal.fg))
     let hover = pal.bg_hover
     v.row("selection-bar", ui.Box {
@@ -4585,8 +4590,6 @@ pub fn draw_footer_with_messages(
         h: .Hug
         min_w: 0.0
     }, { mut v =>
-        let attach_pop = v.spring("composer-attach-pop", if state.attachment_bar.open { 1.0 } else { 0.0 }, ui.motion.POP)
-        let attach_t = if attach_pop < 0.0 { 0.0 } else if attach_pop > 1.0 { 1.0 } else { attach_pop }
         if !wf.app.composer_attachments.PendingImages.is_empty(state.pending_images.clone()) {
             v.scope(
                 "pending-images-scope",
@@ -4631,6 +4634,7 @@ pub fn draw_footer_with_messages(
                             pal,
                             scale,
                             catalog,
+                            state.now_ms,
                         )
                     },
                 )
@@ -4718,7 +4722,11 @@ pub fn draw_footer_with_messages(
                 w: .Fill
                 h: .Hug
                 pad: ui.Insets { left: 12.0 * scale, top: 6.0 * scale, right: 12.0 * scale, bottom: 0.0 }
-                style: v.style(ui.Style { opacity: 0.25 + 0.75 * attach_t })
+                style: v.style(ui.Style {
+                    fade_enter: true
+                    enter_dy: 8.0 * scale
+                    transition: .Curve(wf.app.motion.quick_curve())
+                })
             }, { mut v =>
                 v.scope(
                     "attachment-bar-scope",
@@ -4781,7 +4789,6 @@ pub fn draw_footer_with_messages(
         }
         match state.recording.clone() {
             Option.Some(rec) => {
-                let rec_enter = v.spring("recording-pill-enter", 1.0, ui.motion.SETTLE)
                 draw_recording_pill(
                     mut v,
                     rec,
@@ -4790,7 +4797,6 @@ pub fn draw_footer_with_messages(
                     catalog,
                     state.now_ms,
                     state.settings.reduced_motion,
-                    rec_enter,
                 )
             }
             Option.None => {
@@ -4828,7 +4834,12 @@ pub fn draw_composer_link(
         wf.app.uix.ellipsize_chars(link.title.clone(), LINK_PREVIEW_TITLE_MAX)
     }
     let url = wf.app.uix.ellipsize_chars(link.url.clone(), LINK_PREVIEW_URL_MAX)
-    let wrap_st = v.style(ui.Style { pad: ui.Insets.xy(8.0 * scale, 0.0) })
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0 * scale, 0.0)
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
+    })
     let card_st = v.style(ui.Style {
         bg: .Some(pal.bg_input)
         radius: 12.0 * scale
@@ -5028,14 +5039,16 @@ pub fn draw_composer_send(
     catalog: wf.i18n.Catalog,
 ) {
     let enabled = connected
-    let send_pop = v.spring("composer-send-pop", if composer_has_content { 1.0 } else { 0.0 }, ui.motion.POP)
-    let pop_alpha = if send_pop < 0.0 { 0.0 } else if send_pop > 1.0 { 1.0 } else { send_pop }
     if !composer_has_content {
         let fg = if enabled { pal.fg_muted } else { pal.fg_muted.with_alpha(0.4) }
+        // Pop de -12 px en 220 ms (oraculo conversation.rs:1391).
         let st = v.style(ui.Style {
             bg: .None
             radius: 21.0 * scale
             opacity: if enabled { 1.0 } else { 0.5 }
+            fade_enter: true
+            enter_dy: 12.0 * scale
+            transition: .Curve(wf.app.motion.pop_curve())
         })
         v.row("composer-mic", ui.Box {
             w: .Fixed { pt: SEND_BUTTON_SIZE * scale }
@@ -5061,7 +5074,9 @@ pub fn draw_composer_send(
         hover_opacity: .Some(0.9)
         pressed_opacity: .Some(0.85)
         radius: 21.0 * scale
-        opacity: pop_alpha
+        fade_enter: true
+        enter_dy: 12.0 * scale
+        transition: .Curve(wf.app.motion.pop_curve())
     })
     v.row("composer-send", ui.Box {
         w: .Fixed { pt: SEND_BUTTON_SIZE * scale }
@@ -5091,7 +5106,6 @@ pub fn draw_recording_pill(
     catalog: wf.i18n.Catalog,
     now_ms: i64,
     reduced_motion: bool,
-    enter: f32,
 ) {
     let timer = recording_timer_label(rec.clone())
     let background = if pal.is_dark {
@@ -5131,10 +5145,11 @@ pub fn draw_recording_pill(
     } else {
         hex_color(0x000000u32, 0.08)
     }
-    let enter_t = if enter < 0.0 { 0.0 } else if enter > 1.0 { 1.0 } else { enter }
     let enter_st = v.style(ui.Style {
-        pad: ui.Insets { left: 8.0 * scale, top: 8.0 * scale + (1.0 - enter_t) * 18.0, right: 8.0 * scale, bottom: 8.0 * scale }
-        opacity: 0.25 + 0.75 * enter_t
+        pad: ui.Insets.all(8.0 * scale)
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     v.row("recording-wrap", ui.Box {
         w: .Fill
@@ -5317,6 +5332,9 @@ pub fn draw_mention_picker(
     })
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0 * scale, top: 8.0 * scale, right: 12.0 * scale, bottom: 8.0 * scale }
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     let name_st = v.style(wf.app.theme.semi_style(14.0 * scale, pal.fg))
     let phone_st = v.style(wf.app.theme.text_style(14.0 * scale, pal.fg_muted))
@@ -5445,6 +5463,9 @@ pub fn draw_quick_templates(
     let txt_st = v.style(wf.app.theme.text_style(12.0 * scale, pal.fg))
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left: 12.0 * scale, top: 8.0 * scale, right: 12.0 * scale, bottom: 0.0 }
+        fade_enter: true
+        enter_dy: 12.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     v.row("quick-templates-wrap", ui.Box {
         w: .Fill
@@ -5511,10 +5532,16 @@ pub fn draw_typing_line(
         hex_color(DARK_GREEN, 1.0)
     }
     let txt_st = v.style(wf.app.theme.text_style(12.0 * scale, color))
+    let line_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: 12.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
+    })
     v.row("typing-line", ui.Box {
         w: .Fill
         h: .Fixed { pt: 24.0 * scale }
         pad: ui.Insets { left: 16.0 * scale, top: 4.0 * scale, right: 16.0 * scale, bottom: 0.0 }
+        style: line_st
     }, { mut v =>
         wf.app.emoji_color.text_with_emoji(
             mut v,
@@ -7240,12 +7267,19 @@ pub fn draw_jump_latest(
         shadow_dy: 4.0 * scale
         shadow_alpha: 0.24
     })
+    // Pop de -18 px en 220 ms (oraculo conversation.rs:1095).
+    let layer_st = v.style(ui.Style {
+        fade_enter: true
+        enter_dy: 18.0 * scale
+        transition: .Curve(wf.app.motion.pop_curve())
+    })
     v.row("jump-layer", ui.Box {
         w: .Fill
         h: .Fill
         align: .End
         justify: .End
         pad: ui.Insets.all(16.0 * scale)
+        style: layer_st
     }, { mut v =>
         v.row("jump-latest-wrap", ui.Box {
             w: .Hug

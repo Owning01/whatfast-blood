@@ -922,7 +922,11 @@ pub fn decode_audio(path: str) -> Option<DecodedAudio> needs {
         match bytes {
             .Some(data) => match decode_wav_pcm(data.view_of()) {
                 .Some(parsed) => {
-                    return Option<DecodedAudio>.Some(finish(parsed.0, parsed.1, parsed.2))
+                    // waveOut acepta 4000..48000 Hz y 1..2 canales; el resto pasa
+                    // por ffmpeg (que normaliza a 44.1 kHz mono).
+                    if parsed.1 >= 4000u32 && parsed.1 <= 48000u32 && parsed.2 >= 1u16 && parsed.2 <= 2u16 {
+                        return Option<DecodedAudio>.Some(finish(parsed.0, parsed.1, parsed.2))
+                    }
                 }
                 .None => (),
             },
@@ -2006,11 +2010,235 @@ pub fn apply_gain(samples: [f32], gain: f32) -> Vec<f32> {
     out
 }
 
-/// Reproductor de audio sincronico/pull para notas de voz y audio de llamada.
-/// Mantiene el archivo decodificado, la posicion, velocidad y volumen, y
-/// re-renderiza el WAV que entrega a WinMM PlaySound en play/seek/speed/volumen.
-/// Pausar detiene PlaySound (no hay pausa nativa); reanudar vuelve a renderizar
-/// desde la posicion guardada. El host avanza el reloj con tick(delta_ms).
+
+// ---------------------------------------------------------------------------
+// Generador WSOLA en streaming para VoicePlayer (sin copia de muestras)
+// ---------------------------------------------------------------------------
+
+/// Estado del estirado temporal WSOLA leido por trozos: no guarda las muestras
+/// (cada paso recibe el archivo decodificado como vista). Misma matematica que
+/// WsolaSource (port 1:1 de audio.rs), pensada para alimentar waveOut desde el
+/// tick de la ventana sin renderizar el archivo entero ni bloquear la UI.
+pub struct VoiceStream {
+    pub channels: u64
+    pub rate: u64
+    pub frames: u64
+    pub window: u64
+    pub hop: u64
+    pub search: u64
+    hann: Vec<f32>
+    accumulator: Vec<f32>
+    ready: Vec<f32>
+    ready_index: u64
+    ideal: f64
+    previous: Option<u64>
+    pub speed: f32
+    pub finished: bool
+    tail_taken: bool
+}
+
+pub fn VoiceStream.empty() -> VoiceStream {
+    VoiceStream {
+        channels: 0u64
+        rate: 0u64
+        frames: 0u64
+        window: 0u64
+        hop: 0u64
+        search: 0u64
+        hann: Vec.new<f32>()
+        accumulator: Vec.new<f32>()
+        ready: Vec.new<f32>()
+        ready_index: 0u64
+        ideal: 0.0
+        previous: Option<u64>.None
+        speed: 1.0
+        finished: true
+        tail_taken: false
+    }
+}
+
+/// Deja el generador listo para leer el archivo desde from_seconds a speed.
+/// Devuelve false cuando ya no queda audio desde ese segundo.
+pub fn VoiceStream.reset(
+    mut s: VoiceStream,
+    sample_rate: u32,
+    channels: u16,
+    total_samples: u64,
+    from_seconds: f32,
+    speed: f32,
+) -> bool {
+    let ch = std.num.max(channels, 1u16).to_u64()
+    let rate = std.num.max(sample_rate, 1u32).to_u64()
+    let frames = total_samples / ch
+    let rate_f = rate.to_f32()
+    let window = std.num.max((rate_f * WSOLA_WINDOW_SECONDS).to_u64(), 2u64)
+    let hop = window / 2u64
+    let search = std.num.max((rate_f * WSOLA_SEARCH_SECONDS).to_u64(), 1u64)
+    let frame = std.num.min(
+        (std.f32.max(from_seconds, 0.0) * rate_f).round().to_u64(),
+        frames,
+    )
+    s.channels = ch
+    s.rate = rate
+    s.frames = frames
+    s.window = window
+    s.hop = hop
+    s.search = search
+    s.speed = clamp_speed(speed)
+    s.previous = Option<u64>.None
+    s.ideal = frame.to_f64()
+    s.ready_index = 0u64
+    s.tail_taken = false
+    if frames == 0u64 || frame >= frames {
+        s.hann = []
+        s.accumulator = []
+        s.ready = []
+        s.finished = true
+        s.tail_taken = true
+        return false
+    }
+    let hann: Vec<f32> = []
+    let index = 0u64
+    while index < window {
+        let phase = std.f32.TAU * index.to_f32() / window.to_f32()
+        hann.push(0.5 - 0.5 * std.f32.cos(phase))
+        index += 1u64
+    }
+    s.hann = hann
+    s.accumulator = Vec.filled<f32>(window * ch, 0.0)
+    s.ready = Vec.filled<f32>(hop * ch, 0.0)
+    s.ready_index = hop * ch
+    s.finished = false
+    true
+}
+
+/// Cambia la velocidad sin cortar el sonido: la proxima ventana ya la lee.
+pub fn VoiceStream.set_speed(mut s: VoiceStream, speed: f32) {
+    s.speed = clamp_speed(speed)
+}
+
+priv fn stream_next_start(s: VoiceStream, samples: [f32]) -> Option<u64> {
+    let channels = s.channels
+    let frames = s.frames
+    if channels == 0u64 || frames < s.window {
+        return Option<u64>.None
+    }
+    let ideal = if s.ideal < 0.0 { 0u64 } else { s.ideal.round().to_u64() }
+    let highest = std.num.min(ideal + s.search, frames - s.window)
+    if ideal > highest {
+        return Option<u64>.None
+    }
+    let lowest = std.num.min(if ideal > s.search { ideal - s.search } else { 0u64 }, highest)
+    let speed = clamp_speed(s.speed)
+    match s.previous {
+        .Some(previous) => {
+            if std.f32.abs(speed - 1.0) < 0.01 {
+                Option.Some(std.num.clamp(previous + s.hop, lowest, highest))
+            } else {
+                Option.Some(best_start(
+                    samples,
+                    channels,
+                    previous + s.hop,
+                    ideal,
+                    s.hop,
+                    lowest,
+                    highest,
+                ))
+            }
+        }
+        .None => Option.Some(std.num.clamp(ideal, lowest, highest)),
+    }
+}
+
+priv fn stream_produce(mut s: VoiceStream, samples: [f32]) {
+    let channels = s.channels
+    let start: Option<u64> = if s.finished {
+        Option<u64>.None
+    } else {
+        stream_next_start(s, samples)
+    }
+    match start {
+        .Some(at) => {
+            let index = 0u64
+            while index < s.window {
+                let target = index * channels
+                let source_at = (at + index) * channels
+                let gain = s.hann[index]
+                let channel = 0u64
+                while channel < channels {
+                    let sample = samples[source_at + channel]
+                    let mixed = s.accumulator[target + channel] + sample * gain
+                    s.accumulator[target + channel] = mixed
+                    channel += 1u64
+                }
+                index += 1u64
+            }
+            let hop_samples = s.hop * channels
+            let i = 0u64
+            while i < hop_samples {
+                s.ready[i] = s.accumulator[i]
+                i += 1u64
+            }
+            let total = s.window * channels
+            let j = hop_samples
+            while j < total {
+                s.accumulator[j - hop_samples] = s.accumulator[j]
+                j += 1u64
+            }
+            let tail_start = (s.window - s.hop) * channels
+            let k = tail_start
+            while k < total {
+                s.accumulator[k] = 0.0
+                k += 1u64
+            }
+            s.ready_index = 0u64
+            s.previous = Option<u64>.Some(at)
+            let speed = clamp_speed(s.speed)
+            s.ideal += s.hop.to_f64() * speed.to_f64()
+        }
+        .None => {
+            s.finished = true
+            let hop_samples = s.hop * channels
+            if s.tail_taken {
+                s.ready_index = s.ready.len()
+            } else {
+                let i = 0u64
+                while i < hop_samples {
+                    s.ready[i] = s.accumulator[i]
+                    s.accumulator[i] = 0.0
+                    i += 1u64
+                }
+                s.ready_index = 0u64
+                s.tail_taken = true
+            }
+        }
+    }
+}
+
+/// El proximo sample que lee el dispositivo, o None cuando la nota termino.
+pub fn VoiceStream.next_sample(mut s: VoiceStream, samples: [f32]) -> Option<f32> {
+    if s.ready_index >= s.ready.len() {
+        if s.finished && s.tail_taken {
+            return Option<f32>.None
+        }
+        stream_produce(mut s, samples)
+        if s.ready_index >= s.ready.len() {
+            return Option<f32>.None
+        }
+    }
+    let sample = s.ready[s.ready_index]
+    s.ready_index += 1u64
+    Option<f32>.Some(sample)
+}
+
+/// Reproductor de notas de voz en streaming por WinMM waveOut.
+/// Decodifica el archivo una vez, lo estira en tiempo con WSOLA (VoiceStream)
+/// y encola trozos PCM de hasta 8192 bytes en waveOut desde el tick del host:
+/// no escribe WAVs gigantes, no bloquea la UI y no lo corta PlaySound (los
+/// sonidos de mensajes van por PlaySound y conviven con la voz). La velocidad
+/// y el volumen se aplican a los trozos nuevos; el archivo termina cuando el
+/// generador se agota y la cola se vacia. El host avanza el reloj con
+/// tick(delta_ms) usando el tiempo real transcurrido.
 pub struct VoicePlayer {
     pub path: str
     pub decoded: Option<DecodedAudio>
@@ -2022,6 +2250,9 @@ pub struct VoicePlayer {
     pub muted: bool
     pub cache_dir: str
     pub error: Option<str>
+    pub stream_open: bool
+    pub stream_done: bool
+    pub stream: VoiceStream
 }
 
 pub fn VoicePlayer.new() -> VoicePlayer {
@@ -2036,6 +2267,9 @@ pub fn VoicePlayer.new() -> VoicePlayer {
         muted: false
         cache_dir: ""
         error: Option<str>.None
+        stream_open: false
+        stream_done: true
+        stream: VoiceStream.empty()
     }
 }
 
@@ -2051,6 +2285,8 @@ pub fn VoicePlayer.load(mut player: VoicePlayer, path: str) -> bool needs {
     std.sys.Process,
     std.sys.Clock,
 } {
+    voice_stream_close(mut player)
+    player.stream = VoiceStream.empty()
     player.path = path.clone()
     player.position = 0.0
     player.playing = false
@@ -2085,51 +2321,124 @@ pub fn VoicePlayer.effective_volume(player: VoicePlayer) -> f32 {
     if player.muted { 0.0 } else { player.volume }
 }
 
-priv fn voice_player_schedule(mut player: VoicePlayer) -> bool needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
-    if !player.playing {
-        return false
+/// Cuadros por trozo PCM (<= 8 KiB s16le segun canales).
+priv const VOICE_CHUNK_FRAMES: u64 = 2048u64
+/// Trozos en cola antes de dejar de generar (amortigua el tick de 40 ms).
+priv const VOICE_MAX_PENDING: u32 = 3u32
+
+priv fn voice_stream_close(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
+    if player.stream_open {
+        let _ = wf.platform.audio_out_close()
+        player.stream_open = false
     }
-    let decoded = match player.decoded.clone() {
-        .Some(value) => value,
-        .None => return false,
+    player.stream_done = true
+}
+
+priv fn voice_chunk_pcm(samples: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0u64
+    while i < samples.len() {
+        let v: f32 = if std.f32.is_finite(samples[i]) {
+            std.f32.clamp(samples[i], -1.0, 1.0)
+        } else {
+            0.0
+        }
+        let raw: u16 = (v * 32767.0).round().to_i16().to_u16()
+        out.push(((raw & 0xffu16) >> 0u16).to_u8())
+        out.push(((raw >> 8u16) & 0xffu16).to_u8())
+        i += 1u64
     }
-    let volume = player.effective_volume()
-    if volume <= 0.0 {
-        let _ = stop_playback()
+    out
+}
+
+/// Encola trozos PCM en waveOut mientras haya lugar (max VOICE_MAX_PENDING).
+/// Devuelve false si el dispositivo rechaza la escritura (cerrado o robado).
+priv fn voice_player_pump(mut player: VoicePlayer) -> bool needs { wf.platform.WinPlatform } {
+    if !player.stream_open || player.stream_done {
         return true
     }
-    let rate = decoded.sample_rate
-    let channels = decoded.channels
-    let raw = render_playback_samples(decoded, player.position, player.speed)
-    if raw.len() == 0u64 {
+    while wf.platform.audio_out_pending() < VOICE_MAX_PENDING {
+        let gain = player.effective_volume()
+        let chunk: Vec<f32> = []
+        let ended = false
+        match player.decoded {
+            .Some(decoded) => {
+                while chunk.len() < VOICE_CHUNK_FRAMES * player.stream.channels && !ended {
+                    match VoiceStream.next_sample(mut player.stream, decoded.samples.view_of()) {
+                        .Some(sample) => chunk.push(sample * gain),
+                        .None => ended = true,
+                    }
+                }
+            },
+            .None => ended = true,
+        }
+        if chunk.len() == 0u64 {
+            player.stream_done = true
+            break
+        }
+        let raw = voice_chunk_pcm(chunk.view_of())
+        let wrote = wf.platform.audio_out_write(raw.view_of())
+        if wrote < 0i32 {
+            player.error = Option<str>.Some("The audio could not be played.".clone())
+            player.stream_done = true
+            return false
+        }
+        if wrote == 0i32 {
+            break
+        }
+        if ended {
+            player.stream_done = true
+            break
+        }
+    }
+    true
+}
+
+/// Abre waveOut a la frecuencia/canales del archivo y arranca el WSOLA en la
+/// posicion actual. No copia ni renderiza el archivo entero.
+priv fn voice_stream_start(mut player: VoicePlayer) -> bool needs { wf.platform.WinPlatform } {
+    let rate: u32 = match player.decoded {
+        .Some(d) => d.sample_rate,
+        .None => 0u32,
+    }
+    let channels: u16 = match player.decoded {
+        .Some(d) => d.channels,
+        .None => 0u16,
+    }
+    let total: u64 = match player.decoded {
+        .Some(d) => d.samples.len(),
+        .None => 0u64,
+    }
+    if rate == 0u32 || channels == 0u16 || total == 0u64 {
         return false
     }
-    let voiced = apply_gain(raw.view_of(), volume)
-    let cache = if player.cache_dir.is_empty() {
-        wf.platform.path_join(wf.platform.data_dir(), "playback-cache")
-    } else {
-        player.cache_dir.clone()
-    }
-    if !wf.media.audio.ensure_dir(cache.clone()) {
+    if !wf.platform.audio_out_open(rate, channels.to_u32()) {
         return false
     }
-    let out = wf.platform.path_join(cache, "voice-player.wav")
-    if !write_wav_samples(out.clone(), voiced.view_of(), rate, channels) {
+    player.stream_open = true
+    player.stream_done = false
+    if !VoiceStream.reset(mut player.stream, rate, channels, total, player.position, player.speed) {
+        voice_stream_close(mut player)
         return false
     }
-    wf.media.audio.play_wav_async(out)
+    if !voice_player_pump(mut player) {
+        voice_stream_close(mut player)
+        return false
+    }
+    true
+}
+
+/// Cierra lo encolado y, si estaba sonando, reabre en la posicion actual.
+priv fn voice_player_restart(mut player: VoicePlayer) -> bool needs { wf.platform.WinPlatform } {
+    voice_stream_close(mut player)
+    if !player.playing {
+        return true
+    }
+    voice_stream_start(mut player)
 }
 
 /// Arranca o reanuda desde la posicion actual; si estaba al final vuelve a 0.
-pub fn VoicePlayer.play(mut player: VoicePlayer) -> bool needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.play(mut player: VoicePlayer) -> bool needs { wf.platform.WinPlatform } {
     if player.decoded.is_none() {
         player.error = Option<str>.Some("The audio could not be played.".clone())
         return false
@@ -2137,9 +2446,10 @@ pub fn VoicePlayer.play(mut player: VoicePlayer) -> bool needs {
     if player.duration > 0.0 && player.position >= player.duration {
         player.position = 0.0
     }
+    voice_stream_close(mut player)
     player.playing = true
     player.error = Option<str>.None
-    if voice_player_schedule(mut player) {
+    if voice_stream_start(mut player) {
         true
     } else {
         player.playing = false
@@ -2149,18 +2459,14 @@ pub fn VoicePlayer.play(mut player: VoicePlayer) -> bool needs {
 }
 
 pub fn VoicePlayer.pause(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
-    if player.playing {
+    if player.playing || player.stream_open {
         player.playing = false
-        let _ = stop_playback()
+        voice_stream_close(mut player)
     }
 }
 
 /// Alterna play/pausa y devuelve si queda sonando.
-pub fn VoicePlayer.toggle(mut player: VoicePlayer) -> bool needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.toggle(mut player: VoicePlayer) -> bool needs { wf.platform.WinPlatform } {
     if player.playing {
         player.pause()
         false
@@ -2172,16 +2478,12 @@ pub fn VoicePlayer.toggle(mut player: VoicePlayer) -> bool needs {
 pub fn VoicePlayer.stop(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
     player.playing = false
     player.position = 0.0
-    let _ = stop_playback()
+    voice_stream_close(mut player)
 }
 
 /// Mueve el reproductor a un segundo (clamp 0..duracion); si estaba sonando
-/// re-renderiza desde la nueva posicion. Al llegar al final se detiene.
-pub fn VoicePlayer.seek(mut player: VoicePlayer, seconds: f32) -> f32 needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+/// reabre el stream en la nueva posicion. Al llegar al final se detiene.
+pub fn VoicePlayer.seek(mut player: VoicePlayer, seconds: f32) -> f32 needs { wf.platform.WinPlatform } {
     let safe: f32 = if std.f32.is_finite(seconds) { seconds } else { 0.0 }
     let target: f32 = if player.duration > 0.0 {
         std.f32.clamp(safe, 0.0, player.duration)
@@ -2191,19 +2493,17 @@ pub fn VoicePlayer.seek(mut player: VoicePlayer, seconds: f32) -> f32 needs {
     player.position = target
     if player.duration > 0.0 && target >= player.duration {
         player.playing = false
-        let _ = stop_playback()
+        voice_stream_close(mut player)
     } else if player.playing {
-        let _ = voice_player_schedule(mut player)
+        let _ = voice_player_restart(mut player)
+    } else if player.stream_open {
+        voice_stream_close(mut player)
     }
     target
 }
 
 /// Mueve el reproductor a una fraccion [0,1] de la duracion.
-pub fn VoicePlayer.seek_fraction(mut player: VoicePlayer, fraction: f32) -> f32 needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.seek_fraction(mut player: VoicePlayer, fraction: f32) -> f32 needs { wf.platform.WinPlatform } {
     let clamped: f32 = if std.f32.is_finite(fraction) {
         aclamp01(fraction)
     } else {
@@ -2214,37 +2514,27 @@ pub fn VoicePlayer.seek_fraction(mut player: VoicePlayer, fraction: f32) -> f32 
 }
 
 /// Adelanta o retrocede delta_seconds (por ejemplo +-5 s) con clamp.
-pub fn VoicePlayer.step(mut player: VoicePlayer, delta_seconds: f32) -> f32 needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.step(mut player: VoicePlayer, delta_seconds: f32) -> f32 needs { wf.platform.WinPlatform } {
     let delta: f32 = if std.f32.is_finite(delta_seconds) { delta_seconds } else { 0.0 }
     let target = player.position + delta
     player.seek(target)
 }
 
-/// Fija la velocidad (1x, 1.5x, 2x) y re-renderiza si esta sonando.
-pub fn VoicePlayer.set_speed(mut player: VoicePlayer, speed: f32) -> f32 needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+/// Fija la velocidad (1x, 1.5x, 2x) en caliente: la proxima ventana WSOLA ya
+/// la lee sin cortar ni re-renderizar lo que ya suena.
+pub fn VoicePlayer.set_speed(mut player: VoicePlayer, speed: f32) -> f32 needs { wf.platform.WinPlatform } {
     let next = clamp_speed(speed)
     let changed = std.f32.abs(player.speed - next) > 0.001
     player.speed = next
-    if changed && player.playing {
-        let _ = voice_player_schedule(mut player)
+    if changed && player.stream_open && !player.stream_done {
+        VoiceStream.set_speed(mut player.stream, next)
+        let _ = voice_player_pump(mut player)
     }
     next
 }
 
 /// Fija el volumen (0..1); subir el volumen saca el silencio.
-pub fn VoicePlayer.set_volume(mut player: VoicePlayer, volume: f32) needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.set_volume(mut player: VoicePlayer, volume: f32) needs { wf.platform.WinPlatform } {
     let next: f32 = if std.f32.is_finite(volume) {
         std.f32.clamp(volume, 0.0, 1.0)
     } else {
@@ -2256,31 +2546,25 @@ pub fn VoicePlayer.set_volume(mut player: VoicePlayer, volume: f32) needs {
         player.muted = false
     }
     if changed && player.playing {
-        let _ = voice_player_schedule(mut player)
+        let _ = voice_player_restart(mut player)
     }
 }
 
 /// Silencia o devuelve el sonido sin perder el volumen elegido.
-pub fn VoicePlayer.toggle_mute(mut player: VoicePlayer) needs {
-    wf.platform.WinPlatform,
-    std.sys.Env,
-    std.sys.Fs,
-} {
+pub fn VoicePlayer.toggle_mute(mut player: VoicePlayer) needs { wf.platform.WinPlatform } {
     let silent = player.muted || player.volume <= 0.0
     player.muted = !silent
     if !player.muted && player.volume <= 0.0 {
         player.volume = VOICE_MUTE_RESTORE
     }
     if player.playing {
-        let _ = voice_player_schedule(mut player)
+        let _ = voice_player_restart(mut player)
     }
 }
 
-/// Avanza el reloj delta_ms respetando la velocidad; al llegar a la duracion
-/// se detiene y corta el sonido.
-pub fn VoicePlayer.tick(mut player: VoicePlayer, delta_ms: i64) -> bool needs {
-    wf.platform.WinPlatform,
-} {
+/// Avanza el reloj delta_ms respetando la velocidad, rellena la cola de waveOut
+/// y al llegar a la duracion se detiene y cierra el dispositivo.
+pub fn VoicePlayer.tick(mut player: VoicePlayer, delta_ms: i64) -> bool needs { wf.platform.WinPlatform } {
     if !player.playing || delta_ms <= 0i64 {
         return false
     }
@@ -2289,9 +2573,15 @@ pub fn VoicePlayer.tick(mut player: VoicePlayer, delta_ms: i64) -> bool needs {
     if player.duration > 0.0 && next >= player.duration {
         player.position = player.duration
         player.playing = false
-        let _ = stop_playback()
+        voice_stream_close(mut player)
         return true
     }
     player.position = next
+    if player.stream_open && !player.stream_done {
+        if !voice_player_pump(mut player) {
+            player.playing = false
+            voice_stream_close(mut player)
+        }
+    }
     true
 }

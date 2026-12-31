@@ -2576,13 +2576,14 @@ pub fn draw_screen_zaps(mut v: ui.View<ScreenMsg>, state: ScreensState, ctx: Scr
             "zap-composer-scope",
             { move m => ScreenMsg.Zap { msg: move m } },
             { mut child =>
-                wf.app.zaps_render.render_zap_composer(
+                wf.app.zaps_render.render_zap_composer_at(
                     mut child,
                     composer_state,
                     images,
                     pal,
                     scale,
                     catalog.clone(),
+                    ctx.now_ms,
                 )
             },
         )

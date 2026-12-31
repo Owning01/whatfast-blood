@@ -16,8 +16,8 @@ namespace wf.app.composer_attachments
 //   que la insignia GIF de attachments.blood.
 // - No hay flex_wrap ni border_t_1 por lado: la bandeja de archivos es
 //   una fila y el borde superior se aproxima con el borde del contenedor.
-// - Las animaciones with_animation del oraculo se omiten; el estado del
-//   flash conserva el serial y el vencimiento.
+// - Las animaciones del oraculo se portan con fade_enter/enter_dy (fotos y
+//   archivos) y con el reloj sobre el serial del flash (drop-flash).
 // - El icono WhatfastIcon::Edit no existe en wf.app.icons; se usa
 //   .Image como icono mas cercano del editor de fotos.
 
@@ -124,6 +124,8 @@ pub struct DropFlash {
     /// Distingue un drop del siguiente para que un temporizador viejo no
     /// borre una tarjeta mas nueva.
     pub serial: u64 = 0u64
+    /// Reloj (ms) en que aparecio la tarjeta; 0 = sin animacion (fallback).
+    pub started_ms: i64 = 0i64
 }
 
 /// El estado completo de la bandeja del compositor.
@@ -590,11 +592,16 @@ pub fn draw_pending_images(
     pal: wf.app.theme.Palette,
     scale: f32,
 ) {
+    // La foto entra creciendo y asentandose: 240 ms, +6 px (oraculo
+    // composer_attachments.rs:465). La bandeja hace lo mismo al montar.
     let tray_st = v.style(ui.Style {
         bg: .Some(pal.bg_app)
         border: .Some(pal.border)
         border_w: 1.0
         clip_children: true
+        fade_enter: true
+        enter_dy: 6.0 * scale
+        transition: .Curve(ui.motion.Spring { duration: 0.24, bounce: 0.0 })
     })
     let add_st = v.style(ui.Style {
         bg: .Some(pal.bg_input)
@@ -661,6 +668,9 @@ priv fn draw_pending_image(
         border_w: 2.0
         radius: THUMB_RADIUS * scale
         clip_children: true
+        fade_enter: true
+        enter_dy: 6.0 * scale
+        transition: .Curve(ui.motion.Spring { duration: 0.24, bounce: 0.0 })
     })
     let image_id = match thumbs.lookup(image.id) {
         Option.Some(value) => value
@@ -743,11 +753,15 @@ pub fn draw_pending_files(
 ) {
     let border_color: Option<ui.Color> = if images_empty { .Some(pal.border) } else { .None }
     let border_w = if images_empty { 1.0 } else { 0.0 }
+    // El archivo entra en 260 ms con +8 px (composer_attachments.rs:616).
     let tray_st = v.style(ui.Style {
         bg: .Some(pal.bg_app)
         border: border_color
         border_w: border_w
         clip_children: true
+        fade_enter: true
+        enter_dy: 8.0 * scale
+        transition: .Curve(ui.motion.Spring { duration: 0.26, bounce: 0.0 })
     })
     v.row("pending-files", ui.Box {
         w: .Fill
@@ -776,6 +790,9 @@ priv fn draw_pending_file(
         border_w: 1.0
         radius: FILE_CHIP_RADIUS * scale
         clip_children: true
+        fade_enter: true
+        enter_dy: 8.0 * scale
+        transition: .Curve(ui.motion.Spring { duration: 0.26, bounce: 0.0 })
     })
     let icon_well_st = v.style(ui.Style {
         bg: .Some(pal.bg_hover)
@@ -861,6 +878,7 @@ pub fn draw_drop_flash(
     pal: wf.app.theme.Palette,
     scale: f32,
     catalog: wf.i18n.Catalog,
+    now_ms: i64,
 ) {
     let current = match flash {
         Option.Some(value) => value
@@ -869,6 +887,20 @@ pub fn draw_drop_flash(
     let count = current.files.len()
     let title = drop_flash_title(count, catalog.clone())
     let detail = drop_flash_detail(current.files.clone(), catalog.clone())
+    // Sobre DROP_FLASH_DURATION: entra en el primer 12% y sale en el ultimo
+    // 20% (oraculo composer_attachments.rs:729-741).
+    let flash_alpha = 1.0
+    if current.started_ms > 0i64 {
+        let elapsed = if now_ms > current.started_ms { (now_ms - current.started_ms).to_f32() } else { 0.0 }
+        let p = wf.app.motion.clamp01(elapsed / DROP_FLASH_DURATION_MS.to_f32())
+        flash_alpha = if p < 0.12 {
+            p / 0.12
+        } else if p > 0.80 {
+            (1.0 - p) / 0.20
+        } else {
+            1.0
+        }
+    }
     let card_st = v.style(ui.Style {
         bg: .Some(drop_flash_bg(pal.is_dark))
         border: .Some(drop_flash_border_color())
@@ -878,6 +910,7 @@ pub fn draw_drop_flash(
         shadow_dy: 4.0 * scale
         shadow_alpha: 0.22
         clip_children: true
+        opacity: flash_alpha
     })
     let badge_st = v.style(ui.Style {
         bg: .Some(green_color())

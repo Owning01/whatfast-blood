@@ -632,6 +632,9 @@ pub fn draw(
         shadow_dy: 4.0 * scale
         shadow_alpha: 0.18
         clip_children: true
+        fade_enter: true
+        enter_dy: 18.0
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     v.col("gif-tray", ui.Box {
         w: .Fixed { pt: TRAY_WIDTH * scale }

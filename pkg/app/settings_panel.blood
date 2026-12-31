@@ -2267,7 +2267,12 @@ priv fn draw_panel(
     framed.width = width
     let pal = wf.app.theme.palette_for_settings(framed.settings.clone())
     let theme: ui.tokens.Theme = if is_light(framed.settings.clone()) { .Light } else { .Dark }
-    let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
+    // Entrada con fade en 220 ms (oraculo render/mod.rs:1474).
+    let root_st = v.style(ui.Style {
+        bg: .Some(pal.bg_app)
+        fade_enter: true
+        transition: .Curve(wf.app.motion.quick_curve())
+    })
     let root_w: ui.Sizing = if fill { .Fill } else { .Fixed { pt: width } }
     v.col("settings-root", ui.Box {
         w: root_w

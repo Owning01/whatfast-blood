@@ -481,12 +481,6 @@ priv fn draw_button(
         radius: size * 0.5
         opacity: if enabled { 1.0 } else { 0.4 }
     })
-    let badge_alpha = if button.badge > 0u32 {
-        let badge_pop = v.spring("nav-badge-pop-${label}", 1.0, ui.motion.POP)
-        if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
-    } else {
-        0.0
-    }
     let key = "nav-rail-button-${label}"
     // v.stack superpone el badge y el punto arriba a la derecha del boton,
     // como el posicionamiento absoluto del oraculo.
@@ -516,14 +510,21 @@ priv fn draw_button(
             )
         })
         if button.badge > 0u32 {
+            // El badge entra con pop de -12 px (oraculo navrail.rs:430).
+            let badge_layer_st = v.style(ui.Style {
+                fade_enter: true
+                enter_dy: 12.0 * scale
+                transition: .Curve(wf.app.motion.pop_curve())
+            })
             v.row("nav-badge-layer", ui.Box {
                 w: .Fill
                 h: .Fill
                 align: .Start
                 justify: .End
                 pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+                style: badge_layer_st
             }, { mut v =>
-                draw_badge(mut v, button.badge, scale, badge_alpha)
+                draw_badge(mut v, button.badge, scale)
             })
         }
         if button.dot {
@@ -541,11 +542,10 @@ priv fn draw_button(
     })
 }
 
-priv fn draw_badge(mut v: ui.View<NavRailMsg>, count: u32, scale: f32, alpha: f32) {
+priv fn draw_badge(mut v: ui.View<NavRailMsg>, count: u32, scale: f32) {
     let badge_st = v.style(ui.Style {
         bg: .Some(green())
         radius: 999.0
-        opacity: alpha
     })
     let white = ui.Color.srgb(0xffu8, 0xffu8, 0xffu8, 1.0)
     let txt_st = v.style(wf.app.theme.bold_style(10.0 * scale, white))

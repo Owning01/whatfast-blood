@@ -943,10 +943,14 @@ pub fn draw_menu(
     let origin = floating_origin(menu.position_x, menu.position_y, view_w, view_h, width, menu_height, margin)
     let items = menu.items()
 
+    // Entrada +9 px en 220 ms (oraculo message_actions.rs:704).
     let layer_st = v.style(ui.Style {
         overlay: true
         blocks_input: false
         bg: .None
+        fade_enter: true
+        enter_dy: -9.0 * scale
+        transition: .Curve(wf.app.motion.quick_curve())
     })
     let hit_st = v.style(ui.Style {
         overlay: true
@@ -1862,6 +1866,7 @@ pub fn draw_attachment_bar(
             wf.app.uix.icon_view(mut v, "ic", ATTACHMENT_ICON_SIZE * scale, .Paperclip, pal.fg_muted, 1.7)
         }
         if bar.open {
+            // Entrada -12 px en 220 ms (oraculo message_actions.rs:2175).
             let menu_st = v.style(ui.Style {
                 bg: .Some(pal.bg_elevated)
                 border: .Some(pal.border)
@@ -1871,6 +1876,9 @@ pub fn draw_attachment_bar(
                 shadow_blur: 16.0 * scale
                 shadow_dy: 4.0 * scale
                 shadow_alpha: 0.22
+                fade_enter: true
+                enter_dy: 12.0 * scale
+                transition: .Curve(wf.app.motion.quick_curve())
             })
             let row_st = v.style(ui.Style {
                 hover_bg: .Some(pal.bg_hover)

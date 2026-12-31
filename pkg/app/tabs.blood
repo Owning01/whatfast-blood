@@ -984,15 +984,26 @@ pub fn draw_with_emoji(
     })
 }
 
-priv fn draw_tab_badge(mut v: ui.View<TabsMsg>, count: u32, scale: f32, pal: wf.app.theme.Palette, alpha: f32) {
-    let st = v.style(ui.Style {
-        bg: .Some(pal.accent)
-        radius: 999.0
-        opacity: alpha
-    })
+priv fn draw_tab_badge(mut v: ui.View<TabsMsg>, count: u32, scale: f32, pal: wf.app.theme.Palette, animate: bool) {
+    // En la pestana viva el badge monta bajo un padre persistente y hace pop
+    // (-12 px, oraculo tabs.rs:866); en el fantasma de cierre va directo.
+    let st = if animate {
+        v.style(ui.Style {
+            bg: .Some(pal.accent)
+            radius: 999.0
+            fade_enter: true
+            enter_dy: 12.0 * scale
+            transition: .Curve(wf.app.motion.pop_curve())
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(pal.accent)
+            radius: 999.0
+        })
+    }
     let txt_st = v.style(wf.app.theme.bold_style(BADGE_FONT_SIZE * scale, pal.accent_fg))
     let label = badge_text(count)
-    v.row("badge", ui.Box {
+    v.row("badge-${count}", ui.Box {
         w: .Hug
         h: .Fixed { pt: BADGE_SIZE * scale }
         min_w: BADGE_SIZE * scale
@@ -1047,8 +1058,6 @@ priv fn draw_tab(
             opacity: opacity
             clip_children: true
         })
-        let badge_pop = v.spring("tab-badge-pop-${chat_id}", if unread > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
-        let badge_alpha = if badge_pop < 0.0 { 0.0 } else if badge_pop > 1.0 { 1.0 } else { badge_pop }
         let select_msg = TabsMsg.Select { chat_id: chat_id.clone() }
         let tab_key = "tab-${chat_id}"
         v.col(tab_key, ui.Box {
@@ -1090,11 +1099,17 @@ priv fn draw_tab(
                     emoji.clone(),
                 )
                 if unread > 0u32 {
-                    draw_tab_badge(mut v, unread, scale, pal, badge_alpha)
+                    draw_tab_badge(mut v, unread, scale, pal, true)
                 }
             })
             if active {
-                let line_st = v.style(ui.Style { bg: .Some(pal.accent) })
+                // Subrayado activo: entra desde -6 px en 220 ms (tabs.rs:789).
+                let line_st = v.style(ui.Style {
+                    bg: .Some(pal.accent)
+                    fade_enter: true
+                    enter_dy: -6.0 * scale
+                    transition: .Curve(wf.app.motion.quick_curve())
+                })
                 v.rect("tab-underline", ui.Box {
                     w: .Fill
                     h: .Fixed { pt: 2.0 * scale }
@@ -1151,8 +1166,6 @@ priv fn draw_closing(
         radii: .Some(ui.CornerRadii.new(6.0 * scale, 6.0 * scale, 0.0, 0.0))
     })
     let ghost_key = "tab-closing-${closing.serial}"
-    let ghost_pop = v.spring("tab-ghost-badge-pop-${closing.serial}", if entry.unread_count > 0u32 { 1.0 } else { 0.0 }, ui.motion.POP)
-    let ghost_alpha = if ghost_pop < 0.0 { 0.0 } else if ghost_pop > 1.0 { 1.0 } else { ghost_pop }
     v.row(ghost_key, ui.Box {
         w: .Fixed { pt: ghost_width }
         h: .Fill
@@ -1204,7 +1217,7 @@ priv fn draw_closing(
                     emoji.clone(),
                 )
                 if entry.unread_count > 0u32 {
-                    draw_tab_badge(mut v, entry.unread_count, scale, pal, ghost_alpha)
+                    draw_tab_badge(mut v, entry.unread_count, scale, pal, false)
                 }
             })
         })

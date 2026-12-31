@@ -2307,6 +2307,17 @@ int32_t wf_win_audio_out_write(const uint8_t *pcm, uint64_t len) {
     return 1;
 }
 
+int32_t wf_win_audio_out_pending(void) {
+    if (!g_audio_out) return 0;
+    int count = 0;
+    for (int i = 0; i < WF_AUDIO_OUT_SLOTS; i++) {
+        if (g_audio_buf[i] == NULL) continue;
+        if (g_audio_hdr[i].dwFlags & WHDR_DONE) continue;
+        count++;
+    }
+    return count;
+}
+
 int32_t wf_win_audio_out_flush(void) {
     if (!g_audio_out) return 0;
     waveOutReset(g_audio_out);
@@ -3614,6 +3625,7 @@ int32_t wf_win_http_last_error(uint8_t *o, uint64_t c) { (void)o;(void)c; return
 int32_t wf_win_play_sound(const uint8_t *p, uint64_t l, int32_t m) { (void)p;(void)l;(void)m; return 0; }
 int32_t wf_win_audio_out_open(uint32_t rate, uint32_t channels) { (void)rate;(void)channels; return -1; }
 int32_t wf_win_audio_out_write(const uint8_t *p, uint64_t l) { (void)p;(void)l; return -1; }
+int32_t wf_win_audio_out_pending(void) { return 0; }
 int32_t wf_win_audio_out_flush(void) { return 0; }
 int32_t wf_win_audio_out_close(void) { return 0; }
 int32_t wf_win_register_scheme(const uint8_t *e, uint64_t l) { (void)e;(void)l; return 0; }

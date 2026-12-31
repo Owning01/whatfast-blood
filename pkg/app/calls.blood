@@ -1025,12 +1025,16 @@ pub fn render_call_card(
     let muted = call.muted
     let call_type_icon = if call.video { wf.app.icons.Icon.Video } else { wf.app.icons.Icon.Phone }
 
+    // Entrada -8 px en 220 ms (oraculo render/mod.rs:2419).
     let card_st = v.style(ui.Style {
         bg: .Some(color_rgb(0x111b21u32)),
         border: .Some(white.with_alpha(0.09)),
         border_w: 1.0,
         radius: 16.0 * scale,
         pad: ui.Insets.all(20.0 * scale),
+        fade_enter: true,
+        enter_dy: 8.0 * scale,
+        transition: .Curve(wf.app.motion.quick_curve()),
     })
     let icon_bg_st = v.style(ui.Style { bg: .Some(color_rgb(0x25d366u32)), radius: 999.0 })
     let title_st = v.style(wf.app.theme.semi_style(14.0 * scale, white))
@@ -1209,10 +1213,14 @@ pub fn render_call_bar(
         .Some(value) => value,
         .None => phase.clone(),
     }
+    // Entrada -18 px en 220 ms (oraculo render/mod.rs:2715).
     let pill_st = v.style(ui.Style {
         bg: .Some(color_rgba(0x000000u32, 0.85)),
         radius: 12.0 * scale,
         pad: ui.Insets.xy(12.0 * scale, 8.0 * scale),
+        fade_enter: true,
+        enter_dy: 18.0 * scale,
+        transition: .Curve(wf.app.motion.quick_curve()),
     })
     let name_st = v.style(wf.app.theme.text_style(14.0 * scale, white))
     let phase_st = v.style(wf.app.theme.text_style(12.0 * scale, white.with_alpha(0.7)))
@@ -1273,10 +1281,13 @@ pub fn render_call_video(
     let white = call_white()
     let width = 480.0 * scale
     let height = 270.0 * scale
+    // Entrada con fade en 220 ms (oraculo render/mod.rs:2728).
     let root_st = v.style(ui.Style {
         bg: .Some(color_rgb(0x111111u32)),
         radius: 12.0 * scale,
         clip_children: true,
+        fade_enter: true,
+        transition: .Curve(wf.app.motion.quick_curve()),
     })
     let remote_id: ui.ImageId = match video.remote.clone() {
         .Some(id) => id,

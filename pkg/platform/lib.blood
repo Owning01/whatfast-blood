@@ -73,6 +73,7 @@ fn wf_win_clipboard_set_dib(pixels: [u8], width: i32, height: i32) -> i32 = "wf_
     // Streaming PCM playback (winmm waveOut) for call audio.
     fn wf_win_audio_out_open(rate: u32, channels: u32) -> i32 = "wf_win_audio_out_open";
     fn wf_win_audio_out_write(pcm: [u8]) -> i32 = "wf_win_audio_out_write";
+    fn wf_win_audio_out_pending() -> i32 = "wf_win_audio_out_pending";
     fn wf_win_audio_out_flush() -> i32 = "wf_win_audio_out_flush";
     fn wf_win_audio_out_close() -> i32 = "wf_win_audio_out_close";
 
@@ -160,6 +161,12 @@ pub fn audio_out_open(rate: u32, channels: u32) -> bool needs { WinPlatform } {
 /// Queues one chunk of PCM bytes for the open speaker (1 queued, 0 dropped).
 pub fn audio_out_write(pcm: [u8]) -> i32 needs { WinPlatform } {
     WinPlatform.wf_win_audio_out_write(pcm)
+}
+
+/// How many chunks are still queued or playing in the open speaker.
+pub fn audio_out_pending() -> u32 needs { WinPlatform } {
+    let n = WinPlatform.wf_win_audio_out_pending()
+    if n > 0i32 { n.to_u32() } else { 0u32 }
 }
 
 /// Drops everything queued in the speaker without closing it.

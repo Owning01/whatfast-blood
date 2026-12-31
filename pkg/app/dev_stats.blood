@@ -398,10 +398,13 @@ pub fn draw(
     samples: Vec<wf.app.scrollbar.Sample>,
     mut v: ui.View<Msg>,
 ) {
+    // Entrada con fade en 320 ms (oraculo render/mod.rs:1482).
     let scrim_st = v.style(ui.Style {
         overlay: true
         blocks_input: true
         bg: .Some(ui.Color.srgb(0x00u8, 0x00u8, 0x00u8, 0x88u32.to_f32() / 255.0))
+        fade_enter: true
+        transition: .Curve(wf.app.motion.dialog_curve())
     })
     let modal_st = v.style(ui.Style {
         overlay: true
