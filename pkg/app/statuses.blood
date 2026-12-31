@@ -818,7 +818,7 @@ pub fn should_refresh(state: StatusState, now_ms: i64) -> bool {
 
 /// Stamps the request and returns LoadStatuses when the refresh is due.
 pub fn refresh_if_due(mut state: StatusState, now_ms: i64) -> StatusAction {
-    if !should_refresh(state.clone(), now_ms) {
+    if !should_refresh(state, now_ms) {
         return StatusAction.None
     }
     state.strip.requested_at_ms = Option<i64>.Some(now_ms)
@@ -848,9 +848,9 @@ pub fn take_pending_action(mut state: StatusState, now_ms: i64) -> StatusAction 
 /// Whether any message of the groups is expired at now_ms.
 pub fn has_expired_statuses(groups: Vec<wf.protocol.StatusGroup>, now_ms: i64) -> bool {
     for i in 0..groups.len() {
-        let group = groups[i].clone()
+        let group = groups[i]
         for j in 0..group.messages.len() {
-            if status_expired(group.messages[j].clone(), now_ms) {
+            if status_expired(group.messages[j], now_ms) {
                 return true
             }
         }
@@ -895,7 +895,7 @@ pub fn mark_viewer_group_seen(mut state: StatusStripState, groups: Vec<wf.protoc
     if group_index >= groups.len() {
         return
     }
-    let group = groups[group_index].clone()
+    let group = groups[group_index]
     let sender_id = group.sender_id.clone()
     let newest = newest_status_ms(group)
     mark_seen(mut state, sender_id, newest)
@@ -911,7 +911,7 @@ pub fn has_seen(state: StatusStripState, sender_id: str) -> bool {
 
 /// Whether the group has a status that the user did not open yet.
 pub fn has_unseen(state: StatusStripState, group: wf.protocol.StatusGroup) -> bool {
-    let newest = newest_status_ms(group.clone())
+    let newest = newest_status_ms(group)
     match state.seen.lookup_str(group.sender_id.clone()) {
         .Some(mark) => mark < newest,
         .None => true,
@@ -1179,12 +1179,12 @@ pub fn status_expired(message: wf.protocol.Message, now_ms: i64) -> bool {
 pub fn prune_expired(groups: Vec<wf.protocol.StatusGroup>, now_ms: i64) -> Vec<wf.protocol.StatusGroup> {
     let out: Vec<wf.protocol.StatusGroup> = []
     for i in 0..groups.len() {
-        let group = groups[i].clone()
+        let group = groups[i]
         let kept: Vec<wf.protocol.Message> = []
         for j in 0..group.messages.len() {
-            let message = group.messages[j].clone()
+            let message = group.messages[j]
             if !status_expired(message, now_ms) {
-                kept.push(message)
+                kept.push(message.clone())
             }
         }
         if kept.len() > 0u64 {
@@ -1509,7 +1509,7 @@ pub struct StatusRingInfo {
 pub fn ring_infos(groups: Vec<wf.protocol.StatusGroup>) -> Vec<StatusRingInfo> {
     let out: Vec<StatusRingInfo> = []
     for i in 0..groups.len() {
-        let group = groups[i].clone()
+        let group = groups[i]
         let times: Vec<i64> = []
         for mi in 0..group.messages.len() {
             times.push(group.messages[mi].timestamp_ms)
@@ -1758,8 +1758,8 @@ pub fn toggle_pause(mut state: StatusState, now_ms: i64) {
 /// TICK_MS (80 ms) without a generation token.
 pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
     let out = StatusTick {}
-    if has_expired_statuses(state.groups.clone(), now_ms) {
-        state.groups = prune_expired(state.groups.clone(), now_ms)
+    if has_expired_statuses(state.groups, now_ms) {
+        state.groups = prune_expired(state.groups, now_ms)
         let had_viewer = state.strip.viewer.is_some()
         sanitize_viewer(mut state)
         out.expired = true
@@ -1769,7 +1769,7 @@ pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
             out.stop_video = true
         }
     }
-    out.refresh_due = should_refresh(state.clone(), now_ms)
+    out.refresh_due = should_refresh(state, now_ms)
     let viewer = match state.strip.viewer {
         .Some(v) => v,
         .None => {
@@ -1787,7 +1787,7 @@ pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
         out.keep_running = false
         return out
     }
-    if viewer_is_video(state.groups.clone(), viewer) {
+    if viewer_is_video(state.groups, viewer) {
         state.strip.started_at_ms = Option<i64>.None
         let changed = state.video.tick(now_ms)
         if changed {
@@ -1832,7 +1832,7 @@ pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
     }
     let old_group = viewer.group_index
     let next_viewer = viewer
-    if !advance_viewer(mut next_viewer, state.groups.clone()) {
+    if !advance_viewer(mut next_viewer, state.groups) {
         state.strip.viewer = Option<StatusViewer>.None
         state.strip.paused = false
         state.strip.elapsed_ms = 0u64
@@ -1844,7 +1844,7 @@ pub fn tick(mut state: StatusState, now_ms: i64) -> StatusTick {
         return out
     }
     if next_viewer.group_index != old_group {
-        mark_viewer_group_seen(mut state.strip, state.groups.clone(), next_viewer.group_index)
+        mark_viewer_group_seen(mut state.strip, state.groups, next_viewer.group_index)
         state.strip.transition_id = std.u64.wrapping_add(state.strip.transition_id, 1u64)
         state.strip.transition_forward = true
         state.strip.transition_at_ms = now_ms

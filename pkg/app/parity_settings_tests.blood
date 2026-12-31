@@ -1878,3 +1878,346 @@ test "uix: boundary_before, ellipsize_chars and initials are UTF-8 safe" {
     assert wf.app.uix.initials("bob".clone()) == "B"
     assert wf.app.uix.initials("élan vital".clone()) == "ÉV"
 }
+
+// ---------------------------------------------------------------------------
+// Teclado dependiente del foco (oraculo render/mod.rs)
+// ---------------------------------------------------------------------------
+
+priv fn focused_of(app: wf.app.shell.App) -> str {
+    match app.conversation.focused_message_id.clone() {
+        .Some(id) => id,
+        .None => "".clone(),
+    }
+}
+
+priv fn key_app() -> wf.app.shell.App {
+    let app = make_app()
+    app.nav = .Chats
+    app.store.upsert_chat(wf.protocol.Chat {
+        id: "c1".clone()
+        kind: .Direct
+        title: "Ana".clone()
+        last_message_timestamp_ms: TEST_NOW_MS
+    })
+    app.store.select_chat("c1".clone())
+    app.loaded_chat = "c1".clone()
+    app.store.upsert_message(test_text_message("c1", "m1", "Ana", TEST_NOW_MS - 2000i64, "uno", false))
+    app.store.upsert_message(test_text_message("c1", "m2", "Ana", TEST_NOW_MS - 1000i64, "dos", false))
+    app
+}
+
+priv fn shortcut_char(ch: u32, ctrl: bool, cmd: bool, shift: bool) -> wf.app.shell.Msg {
+    wf.app.shell.Msg.Shortcut {
+        key: wf.app.shell.ShortcutKey.Char { ch: ch, ctrl: ctrl, cmd: cmd, shift: shift }
+    }
+}
+
+test "shell: chat list keyboard moves selection and Enter enters the message list" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-chats")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.nav = .Chats
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c1".clone()
+            kind: .Direct
+            title: "Ana".clone()
+            last_message_timestamp_ms: TEST_NOW_MS
+        })
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c2".clone()
+            kind: .Direct
+            title: "Beto".clone()
+            last_message_timestamp_ms: TEST_NOW_MS - 1000i64
+        })
+        let filter = wf.app.sidebar.to_model_filter(app.sidebar.filter)
+        let visible = app.store.chat_ids(filter)
+        assert visible.len() >= 2u64
+        let _ = app.store.select_chat(visible[0u64].clone())
+        app.focus_zone = wf.app.app_impl.FocusZone.ChatList
+        app.sidebar.chat_list_focused = true
+
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert app.store.selected_chat_id == Option<str>.Some(visible[1u64].clone())
+
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert app.store.selected_chat_id == Option<str>.Some(visible[0u64].clone())
+
+        // Con el compositor enfocado las flechas no cambian el chat.
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert app.store.selected_chat_id == Option<str>.Some(visible[0u64].clone())
+
+        app.close()
+    }
+}
+
+test "shell: message list keyboard steps, focuses and triggers actions" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-messages")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = key_app()
+        app.focus_zone = wf.app.app_impl.FocusZone.ChatList
+        app.sidebar.chat_list_focused = true
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.focus_zone == wf.app.app_impl.FocusZone.MessageList
+        assert app.conversation.message_list_focused
+        assert focused_of(app) == "m2"
+
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert focused_of(app) == "m1"
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert focused_of(app) == "m1"
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert focused_of(app) == "m2"
+
+        // j/k tambien recorren la lista.
+        app.apply(wf.app.shell.Msg.VideoKey { key: "j".clone() })
+        assert focused_of(app) == "m2"
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert focused_of(app) == "m1"
+        app.apply(shortcut_char(107u32, false, false, false))
+        assert focused_of(app) == "m1"
+        app.apply(shortcut_char(106u32, false, false, false))
+        assert focused_of(app) == "m2"
+
+        // Ctrl+C copia el mensaje enfocado.
+        app.apply(shortcut_char(99u32, true, false, false))
+        assert app.last_effect == "message-action-copy"
+
+        // s alterna la estrella del mensaje enfocado.
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert focused_of(app) == "m1"
+        app.apply(shortcut_char(115u32, false, false, false))
+        assert wf.model.is_starred(app.starred.clone(), "c1".clone(), "m1".clone())
+        assert app.last_effect == "message-action-star"
+
+        // r responde el mensaje y vuelve el foco al compositor.
+        app.apply(shortcut_char(114u32, false, false, false))
+        assert app.focus_zone == wf.app.app_impl.FocusZone.Composer
+        assert app.last_effect == "message-action-reply"
+        match app.conversation.replying_to_message_id.clone() {
+            .Some(id) => assert id == "m1",
+            .None => assert false,
+        }
+
+        // i devuelve el foco al compositor sin tocar el mensaje.
+        app.focus_zone = wf.app.app_impl.FocusZone.MessageList
+        app.conversation.message_list_focused = true
+        app.apply(shortcut_char(105u32, false, false, false))
+        assert app.focus_zone == wf.app.app_impl.FocusZone.Composer
+        assert app.last_effect == "message-focus-composer"
+
+        // Delete abre la confirmacion de borrado.
+        app.focus_zone = wf.app.app_impl.FocusZone.MessageList
+        app.conversation.message_list_focused = true
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.KeyDelete })
+        assert app.last_effect == "message-action-delete"
+
+        app.close()
+    }
+}
+
+test "shell: message list Enter opens the message menu and keyboard drives it" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-menu")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = key_app()
+        app.focus_zone = wf.app.app_impl.FocusZone.MessageList
+        app.conversation.message_list_focused = true
+        app.conversation.focused_message_id = Option<str>.Some("m1".clone())
+
+        app.apply(wf.app.shell.Msg.Send)
+        let first_highlight: u64 = 999u64
+        match app.overlays.message_menu.clone() {
+            .Some(menu) => match menu.highlighted {
+                .Some(index) => first_highlight = index,
+                .None => (),
+            },
+            .None => (),
+        }
+        assert first_highlight != 999u64
+
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        let second_highlight: u64 = 999u64
+        match app.overlays.message_menu.clone() {
+            .Some(menu) => match menu.highlighted {
+                .Some(index) => second_highlight = index,
+                .None => (),
+            },
+            .None => (),
+        }
+        assert second_highlight != 999u64
+        assert second_highlight != first_highlight
+
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.overlays.message_menu.is_none()
+
+        app.close()
+    }
+}
+
+test "shell: image viewer arrows step the gallery and Ctrl+C copies" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-image")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = key_app()
+        let gallery: Vec<wf.app.viewers.ViewerItem> = [
+            wf.app.viewers.ViewerItem {
+                message_id: "m1".clone()
+                path: "a.png".clone()
+                caption: "uno".clone()
+            },
+            wf.app.viewers.ViewerItem {
+                message_id: "m2".clone()
+                path: "b.png".clone()
+                caption: "dos".clone()
+            },
+        ]
+        app.overlays.viewers.image_viewer = Option.Some(wf.app.viewers.ImageViewer {
+            chat_id: "c1".clone()
+            message_id: "m1".clone()
+            path: "a.png".clone()
+            caption: "uno".clone()
+            gallery: gallery
+            index: 0u64
+        })
+
+        app.apply(wf.app.shell.Msg.VideoKey { key: "right".clone() })
+        match app.overlays.viewers.image_viewer.clone() {
+            .Some(viewer) => assert viewer.index == 1u64,
+            .None => assert false,
+        }
+        assert app.last_effect == "image-next"
+
+        app.apply(wf.app.shell.Msg.VideoKey { key: "left".clone() })
+        match app.overlays.viewers.image_viewer.clone() {
+            .Some(viewer) => assert viewer.index == 0u64,
+            .None => assert false,
+        }
+        assert app.last_effect == "image-prev"
+
+        app.apply(shortcut_char(99u32, true, false, false))
+        assert app.last_effect == "image-copy"
+
+        app.close()
+    }
+}
+
+test "shell: mention picker keyboard and composer formatting" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-composer")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = key_app()
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.sidebar.focus_search = false
+        app.conversation.chat_search_open = false
+        app.conversation.group_participants = [
+            wf.protocol.ChatParticipant {
+                participant_id: "p1@s.whatsapp.net".clone()
+                display_name: "Ana".clone()
+            },
+            wf.protocol.ChatParticipant {
+                participant_id: "p2@s.whatsapp.net".clone()
+                display_name: "Beto".clone()
+            },
+        ]
+        app.conversation.text = "@".clone()
+        app.conversation.cursor = 1u64
+        app.conversation.mention_picker = Option.Some(wf.app.conversation.MentionPicker {
+            chat_id: "c1".clone()
+            token_start: 0u64
+            query: "".clone()
+            highlighted: 0u64
+        })
+
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        match app.conversation.mention_picker.clone() {
+            .Some(picker) => assert picker.highlighted == 1u64,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        match app.conversation.mention_picker.clone() {
+            .Some(picker) => assert picker.highlighted == 0u64,
+            .None => assert false,
+        }
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.conversation.text == "@Beto "
+        assert app.draft == "@Beto "
+        assert app.conversation.mention_picker.is_none()
+
+        // Ctrl+B / Ctrl+I / Ctrl+Shift+X envuelven el borrador recortado.
+        app.conversation.text = "hola".clone()
+        app.draft = "hola".clone()
+        app.apply(shortcut_char(98u32, true, false, false))
+        assert app.conversation.text == "*hola*"
+        assert app.draft == "*hola*"
+
+        app.conversation.text = "hola".clone()
+        app.draft = "hola".clone()
+        app.apply(shortcut_char(105u32, true, false, false))
+        assert app.conversation.text == "_hola_"
+
+        app.conversation.text = "  hola  ".clone()
+        app.draft = "  hola  ".clone()
+        app.apply(shortcut_char(120u32, true, false, true))
+        assert app.conversation.text == "~hola~"
+
+        app.close()
+    }
+}
+
+test "shell: slash focuses search outside the composer" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-slash")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.nav = .Chats
+        app.store.selected_chat_id = Option<str>.None
+        app.sidebar.focus_search = false
+        app.conversation.chat_search_open = false
+        app.conversation.emoji_panel.open = false
+        app.focus_zone = wf.app.app_impl.FocusZone.MessageList
+        app.conversation.message_list_focused = true
+        app.overlays = wf.app.overlay_host.OverlayHostState.new()
+        app.screens.active = Option<wf.app.screens.ScreenKind>.None
+        app.screens.palette.open = false
+        app.screens.shortcuts.open = false
+        app.chat_switcher = Option<wf.app.app_impl.ChatSwitcher>.None
+        app.media_editor = Option<wf.app.media_editor.MediaEditor>.None
+
+        app.apply(shortcut_char(47u32, false, false, false))
+        assert app.sidebar.focus_search
+        assert app.last_effect == "focus-search"
+
+        // Con el compositor enfocado "/" se escribe normal: no toca el buscador.
+        app.sidebar.focus_search = false
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.conversation.message_list_focused = false
+        app.last_effect = "sentinel".clone()
+        app.apply(shortcut_char(47u32, false, false, false))
+        assert !app.sidebar.focus_search
+        assert app.last_effect == "sentinel"
+
+        app.close()
+    }
+}

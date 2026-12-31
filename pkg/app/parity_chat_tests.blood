@@ -798,7 +798,10 @@ test "parity: sidebar filter and folder changes clean overlays only on real chan
         assert app.overlays.chat_menu.is_none()
         assert app.overlays.chat_context_menu.is_none()
         assert app.overlays.chat_sound_menu.is_none()
-        assert app.recent_chat_ids.is_empty()
+        // El historial reciente sobrevive al cambio de filtro (oraculo
+        // set_chat_filter no toca recent_chat_ids).
+        assert app.recent_chat_ids.len() == 1u64
+        assert app.recent_chat_ids[0u64] == "c1"
         assert !app.sidebar.filter_changed
 
         // Re-selecting and applying the same filter is a no-op for conversation state.
@@ -832,7 +835,8 @@ test "parity: sidebar filter and folder changes clean overlays only on real chan
         assert app.overlays.chat_menu.is_none()
         assert app.sidebar.active_folder == Option.Some("Trabajo".clone())
         assert app.sidebar.filter == wf.app.sidebar.SidebarFilter.All
-        assert app.recent_chat_ids.is_empty()
+        assert app.recent_chat_ids.len() == 1u64
+        assert app.recent_chat_ids[0u64] == "c1"
 
         // Same folder again does not leave a newly selected conversation.
         app.store.select_chat("c1".clone())

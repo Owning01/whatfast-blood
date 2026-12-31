@@ -266,6 +266,10 @@ pub struct ConversationState {
     pub chat_search_matches: Vec<str> = []
     pub chat_search_current: u64 = 0u64
     pub search_target_message_id: Option<str> = Option<str>.None
+    /// Mensaje con el foco del teclado en la lista de mensajes (zona MessageList).
+    pub focused_message_id: Option<str> = Option<str>.None
+    /// True cuando la zona de foco activa es la lista de mensajes.
+    pub message_list_focused: bool = false
     pub recording: Option<RecordingState> = Option<RecordingState>.None
     pub message_selection: Option<MessageSelection> = Option<MessageSelection>.None
     pub search_query: str = ""
@@ -362,6 +366,9 @@ pub struct ConversationState {
     pub cached_row_heights: Vec<f32> = []
     pub cached_row_offsets: Vec<f32> = []
     pub cached_total_height: f32 = 0.0
+    /// Indice id -> posicion del hilo, armado junto con el cache de layout
+    /// (evita escanear todo el hilo por cada cita).
+    pub cached_thread_index: Map<str, u64> = Map.new()
     /// Scroll virtual anclado al fondo (0 = mensajes mas nuevos, >0 = hacia arriba).
     pub scroll_from_bottom: f32 = 0.0
     /// Alto visible real de `messages-list` leido de la escena en el frame anterior.
@@ -1054,6 +1061,7 @@ pub fn bubble_reply_info(
         catalog,
         images,
         message_images,
+        Map.new(),
     )
 }
 
@@ -1067,13 +1075,14 @@ pub fn bubble_reply_info_with_messages(
     catalog: wf.i18n.Catalog,
     images: Map<str, ui.ImageId>,
     message_images: Map<str, ui.ImageId>,
+    thread_index: Map<str, u64>,
 ) -> BubbleReplyInfo {
     if message.reply_to_message_id.is_empty() && !message.status_mention {
         return BubbleReplyInfo {}
     }
     let status_reply = answers_a_status(message) || message.status_mention
     if message.status_mention {
-        let target_idx = find_thread_index(messages, message.reply_to_message_id.clone())
+        let target_idx = thread_lookup(messages, thread_index, message.reply_to_message_id.clone())
         let target_opt: Option<wf.protocol.Message> = match target_idx {
             Option.Some(index) => Option.Some(messages[index].clone()),
             Option.None => status_message(store, message.reply_to_message_id.clone())
@@ -1113,7 +1122,7 @@ pub fn bubble_reply_info_with_messages(
             reply_image: reply_image
         }
     }
-    match find_thread_index(messages, message.reply_to_message_id.clone()) {
+    match thread_lookup(messages, thread_index, message.reply_to_message_id.clone()) {
         Option.Some(index) => {
             let target = messages[index]
             BubbleReplyInfo {
@@ -5963,6 +5972,19 @@ pub fn message_bubble_ctx(
     )
 }
 
+/// Si el mensaje puede llevar menciones "@id" en su texto.
+priv fn message_may_have_mentions(message: wf.protocol.Message) -> bool {
+    if !message.mention_texts.is_empty() {
+        return true
+    }
+    match message.content {
+        .Some(.Text(text)) => text.text.contains("@"),
+        .Some(.Image(image)) => image.caption.contains("@"),
+        .Some(.Attachment(attachment)) => attachment.caption.contains("@"),
+        _ => false,
+    }
+}
+
 pub fn message_bubble_ctx_with_cluster(
     state: ConversationState,
     store: wf.model.Store,
@@ -5988,6 +6010,7 @@ pub fn message_bubble_ctx_with_cluster(
         catalog,
         state.album_images,
         state.message_images,
+        state.cached_thread_index,
     )
     let sender_name = bubble_sender_name(
         state,
@@ -5995,7 +6018,11 @@ pub fn message_bubble_ctx_with_cluster(
         message,
         catalog,
     )
+    // Las menciones solo se resuelven si el texto puede traer "@": evita
+    // clonar participantes/chats por cada burbuja comun de grupo.
+    let wants_mentions = message_may_have_mentions(message)
     let mention_participants: Option<Vec<wf.protocol.ChatParticipant>> = if is_group
+        && wants_mentions
         && !state.group_participants.is_empty()
     {
         Option<Vec<wf.protocol.ChatParticipant>>.Some(state.group_participants.clone())
@@ -6007,8 +6034,9 @@ pub fn message_bubble_ctx_with_cluster(
     } else {
         store.chats.clone()
     }
+    let is_bot_message = message.content is .Some(.Bot(_))
     let voice_key = (chat.id.clone(), message.id.clone())
-    let voice_on = wf.app.audio.VoiceState.is_on(state.voice.clone(), voice_key.clone())
+    let voice_on = wf.app.audio.VoiceState.is_on(state.voice, voice_key.clone())
     let voice_view = if voice_on {
         state.voice.clone()
     } else {
@@ -6050,8 +6078,8 @@ pub fn message_bubble_ctx_with_cluster(
             state.video,
             (chat.id.clone(), message.id.clone()),
         )
-        bot_pictures: state.bot_pictures.clone()
-        bot_picture_failures: state.bot_picture_failures.clone()
+        bot_pictures: if is_bot_message { state.bot_pictures.clone() } else { Map.new() }
+        bot_picture_failures: if is_bot_message { state.bot_picture_failures.clone() } else { Set.new() }
         voice_active: voice_on
         voice_state: voice_view
         voice_now_ms: if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
@@ -6358,6 +6386,17 @@ pub fn draw_single_message(
         radius: 12.0 * scale
         pad: ui.Insets.all(2.0 * scale)
     })
+    let is_focused = match state.focused_message_id.clone() {
+        Option.Some(id) => state.message_list_focused && id == message.id,
+        Option.None => false
+    }
+    let focused_st = v.style(ui.Style {
+        border: .Some(pal.border_focus)
+        border_w: 2.0
+        radius: 12.0 * scale
+        pad: ui.Insets.all(2.0 * scale)
+    })
+    let row_st = if is_target { target_st } else { focused_st }
     v.col("msg-row-${row_index}", ui.Box {
         w: .Fill
         h: .Hug
@@ -6417,11 +6456,11 @@ pub fn draw_single_message(
                         w: .Fill
                         h: .Hug
                     }, { mut v =>
-                        if is_target {
+                        if is_target || is_focused {
                             v.col("msg-target", ui.Box {
                                 w: .Fill
                                 h: .Hug
-                                style: target_st
+                                style: row_st
                             }, { mut v =>
                                 draw_message_bubble(
                                     mut v,
@@ -6442,11 +6481,11 @@ pub fn draw_single_message(
                 })
             }
             Option.None => {
-                if is_target {
+                if is_target || is_focused {
                     v.col("msg-target", ui.Box {
                         w: .Fill
                         h: .Hug
-                        style: target_st
+                        style: row_st
                     }, { mut v =>
                         draw_message_bubble(
                             mut v,
@@ -6671,6 +6710,7 @@ pub fn ensure_layout_cache(
         state.cached_row_heights = []
         state.cached_row_offsets = []
         state.cached_total_height = 0.0
+        state.cached_thread_index = Map.new()
         return
     }
     let is_group = match chat.kind {
@@ -6728,6 +6768,28 @@ pub fn ensure_layout_cache(
     state.cached_row_heights = heights
     state.cached_row_offsets = offsets
     state.cached_total_height = y + 32.0 * scale
+    let thread_index: Map<str, u64> = Map.new()
+    for i in 0..messages.len() {
+        thread_index.insert(messages[i].id.clone(), i)
+    }
+    state.cached_thread_index = thread_index
+}
+
+/// Busca la posicion de un mensaje citado en el hilo usando el indice
+/// cacheado (cae al escaneo lineal si el indice no esta al dia).
+priv fn thread_lookup(
+    messages: Vec<wf.protocol.Message>,
+    thread_index: Map<str, u64>,
+    message_id: str,
+) -> Option<u64> {
+    match thread_index.lookup_str(message_id) {
+        .Some(index) => if index < messages.len() && messages[index].id == message_id {
+            Option<u64>.Some(index)
+        } else {
+            find_thread_index(messages, message_id)
+        },
+        .None => find_thread_index(messages, message_id),
+    }
 }
 
 /// Recalcula `cached_row_offsets` y `cached_total_height` a partir de `cached_row_heights`.
@@ -7862,10 +7924,7 @@ pub fn draw_with_messages(
     let row_offsets: Vec<f32> = []
     let total_height: f32 = 0.0
     if use_cache {
-        rows = state.cached_display_rows.clone()
-        row_heights = state.cached_row_heights.clone()
-        row_offsets = state.cached_row_offsets.clone()
-        total_height = state.cached_total_height
+        // Las filas salen prestadas del cache (ver llamada a draw_with_rows).
     } else {
         let measure_ctx = wf.app.measure.MeasureCtx {
             wrap_width: wrap_width
@@ -7912,6 +7971,65 @@ pub fn draw_with_messages(
         }
         total_height = y + 32.0 * scale
     }
+    if use_cache {
+        // Vistas prestadas del cache: evita copiar filas y alturas cada frame.
+        draw_with_rows(
+            mut v,
+            state,
+            store,
+            chat,
+            messages,
+            state.cached_display_rows,
+            state.cached_row_heights,
+            state.cached_row_offsets,
+            state.cached_total_height,
+            pal,
+            scale,
+            safe_w,
+            safe_h,
+            bubble_width,
+            catalog,
+        )
+    } else {
+        draw_with_rows(
+            mut v,
+            state,
+            store,
+            chat,
+            messages,
+            rows,
+            row_heights,
+            row_offsets,
+            total_height,
+            pal,
+            scale,
+            safe_w,
+            safe_h,
+            bubble_width,
+            catalog,
+        )
+    }
+}
+
+/// Cuerpo del render de la conversacion con las filas del layout ya
+/// resueltas (propias o prestadas del cache).
+priv fn draw_with_rows(
+    mut v: ui.View<ConversationMsg>,
+    state: ConversationState,
+    store: wf.model.Store,
+    chat: wf.protocol.Chat,
+    messages: Vec<wf.protocol.Message>,
+    rows: Vec<wf.core.grouping.GroupingRow>,
+    row_heights: Vec<f32>,
+    row_offsets: Vec<f32>,
+    total_height: f32,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    safe_w: f32,
+    safe_h: f32,
+    bubble_width: f32,
+    catalog: wf.i18n.Catalog,
+) needs { std.sys.Fs } {
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
     let area_st = v.style(ui.Style { bg: .Some(pal.bg_chat) })
     v.col("conversation", ui.Box {
