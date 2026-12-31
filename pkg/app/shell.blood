@@ -466,6 +466,10 @@ pub struct App {
     pub persist_starred_dirty: bool = false
     /// Tabla de atajos globales ya parseada (main_boot.key_bindings).
     pub shortcut_table: Vec<(ui.KeyIn, ui.Mods, wf.app.app_impl.Action)> = []
+    /// Cache del contador de no leidos del riel, por chats_rev.
+    pub cached_unread_rev: u64 = 0u64
+    pub cached_unread_ready: bool = false
+    pub cached_unread_count: u64 = 0u64
     pub drafts_disk_writes: u64 = 0u64
     /// Nota de voz en grabacion (microfono nativo + archivo temporal WAV).
     pub recording_active: bool = false
@@ -3609,7 +3613,12 @@ priv fn App.sync_derived_impl(mut app: App) {
     // anillo para ampliarla (oraculo sender_avatar).
     app.screens.statuses.avatar_paths = app.cached_status_avatar_paths.clone()
     app.navrail.scale = wf.app.navrail.normalized_scale(scale)
-    app.navrail.set_unread(wf.app.sidebar.unread_message_count(app.store).to_u32())
+    if !app.cached_unread_ready || app.cached_unread_rev != app.store.chats_rev {
+        app.cached_unread_rev = app.store.chats_rev
+        app.cached_unread_ready = true
+        app.cached_unread_count = wf.app.sidebar.unread_message_count(app.store)
+    }
+    app.navrail.set_unread(app.cached_unread_count.to_u32())
     let unseen = false
     for gi in 0..app.screens.statuses.groups.len() {
         let group = app.screens.statuses.groups[gi]
@@ -11026,7 +11035,13 @@ pub fn App.overlay_context_light(app: App, vw: f32, vh: f32) -> wf.app.overlay_h
     ctx.now_ms = app.now_ms
     ctx.tz_offset_min = app.tz_offset_min
     ctx.images = app.image_ids.clone()
-    ctx.avatars = app.avatar_images()
+    // Reutiliza los avatares ya resueltos por prepare_image_maps cuando estan
+    // frescos; si no, los recalcula (mismo criterio que screen_context_light).
+    ctx.avatars = if app.cached_avatar_images.is_empty() && !app.image_ids.is_empty() {
+        app.avatar_images()
+    } else {
+        app.cached_avatar_images
+    }
     ctx.connected = if app.real_mode { app.connected } else { true }
     ctx.favorites = app.sidebar.favorites.clone()
     let sounds: Map<str, str> = Map.new()
@@ -21725,6 +21740,15 @@ priv fn App.cycle_recent_chat(mut app: App, reverse: bool) needs { std.sys.Env, 
             )
         },
         .None => {
+            // Al abrir el switcher se cierran las capas que flotaban sobre el
+            // chat (oraculo navigation.rs cycle_recent_chat).
+            app.conversation.reaction_target = Option<wf.app.composer.EmojiTarget>.None
+            app.conversation.reaction_details = Option<wf.app.composer.ReactionDetails>.None
+            app.overlays.viewers.image_viewer = Option<wf.app.viewers.ImageViewer>.None
+            let info_panel = app.chat_info.clone()
+            let _ = wf.app.chat_info.update(mut info_panel, wf.app.chat_info.ChatInfoMsg.Close)
+            app.chat_info = info_panel
+            app.sidebar.view = wf.app.navrail.SidebarView.Chats
             // Mismo armado que recent_chat_candidates del oraculo: recientes
             // existentes, siembra desde la lista visible (filtro actual) y el
             // chat abierto pasa al frente; tope 10.
