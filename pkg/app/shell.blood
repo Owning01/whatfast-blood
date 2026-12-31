@@ -464,6 +464,8 @@ pub struct App {
     /// Persistencia diferida de favoritos/estrellas tras borrar un chat.
     pub persist_favorites_dirty: bool = false
     pub persist_starred_dirty: bool = false
+    /// Tabla de atajos globales ya parseada (main_boot.key_bindings).
+    pub shortcut_table: Vec<(ui.KeyIn, ui.Mods, wf.app.app_impl.Action)> = []
     pub drafts_disk_writes: u64 = 0u64
     /// Nota de voz en grabacion (microfono nativo + archivo temporal WAV).
     pub recording_active: bool = false
@@ -3680,7 +3682,7 @@ priv fn App.sync_derived_impl(mut app: App) {
     let recent_kept: Vec<str> = []
     for i in 0..app.recent_chat_ids.len() {
         let id = app.recent_chat_ids[i].clone()
-        if app.store.chat_by_id(id) is .Some(_chat) {
+        if app.store.chat_index.lookup_str(id) is .Some(_slot) {
             recent_kept.push(id)
         }
     }
@@ -3704,22 +3706,20 @@ priv fn App.sync_derived_impl(mut app: App) {
             break
         }
         let id = app.recent_chat_ids[i].clone()
-        match app.store.chat_by_id(id) {
-            .Some(chat) => open_entries.push(wf.app.tabs.TabEntry.from_chat(chat)),
+        match app.store.chat_index.lookup_str(id) {
+            .Some(slot) => if slot < app.store.chats.len() {
+                open_entries.push(wf.app.tabs.TabEntry.from_chat(app.store.chats[slot]))
+            },
             .None => (),
         }
     }
-    let tabs_state = app.tabs.clone()
-    tabs_state.scale = wf.app.navrail.normalized_scale(scale)
+    app.tabs.scale = wf.app.navrail.normalized_scale(scale)
     let now_u64 = if app.now_ms < 0i64 { 0u64 } else { app.now_ms.to_u64() }
-    tabs_state.set_tabs(open_entries, active_id, now_u64)
-    tabs_state.prune_closing(now_u64)
-    app.tabs = tabs_state
-    let mini = app.mini_player.clone()
-    mini.selected_chat_id = app.store.selected_chat_id.clone()
-    mini.voice = app.voice.clone()
-    mini.video = app.video.clone()
-    app.mini_player = mini
+    wf.app.tabs.TabStrip.set_tabs(mut app.tabs, open_entries, active_id, now_u64)
+    wf.app.tabs.TabStrip.prune_closing(mut app.tabs, now_u64)
+    app.mini_player.selected_chat_id = app.store.selected_chat_id.clone()
+    app.mini_player.voice = app.voice.clone()
+    app.mini_player.video = app.video.clone()
     app.mirror_overlays()
     app.refresh_chat_info_media_images()
     app.sidebar.ensure_visible_ids(app.store)
@@ -3730,12 +3730,15 @@ priv fn App.sync_derived_impl(mut app: App) {
 /// ChatInfo (ruta -> ImageId) para que la pestana Media dibuje fotos reales,
 /// y las ilustraciones del catalogo de la empresa (id de producto -> ImageId).
 pub fn App.refresh_chat_info_media_images(mut app: App) {
+    if !app.chat_info.is_open() {
+        return
+    }
     let panel = app.chat_info.clone()
     match panel.state.clone() {
         .Some(info_state) => {
             let map: Map<str, ui.ImageId> = Map.new()
             for i in 0..info_state.media_items.len() {
-                let item = info_state.media_items[i].clone()
+                let item = info_state.media_items[i]
                 match wf.app.chat_info.media_thumb_path(item) {
                     .Some(path) => match app.image_ids.lookup_str(path.clone()) {
                         .Some(id) => if !id.is_none() {
@@ -3751,10 +3754,10 @@ pub fn App.refresh_chat_info_media_images(mut app: App) {
                 .Some(chat) => match wf.app.business.for_chat(chat) {
                     .Some(biz) => {
                         for i in 0..biz.products.len() {
-                            let product = biz.products[i].clone()
+                            let product = biz.products[i]
                             let path = wf.app.business.product_image_path(
                                 app.profile_dir.clone(),
-                                product.clone(),
+                                product,
                             )
                             match app.image_ids.lookup_str(path) {
                                 .Some(id) => if !id.is_none() {
@@ -7199,6 +7202,7 @@ pub fn App.schedule_search(mut app: App, query: str) {
         app.search_debounce_query = "".clone()
         app.search_debounce_due_ms = 0i64
         app.search_generation += 1u64
+        app.sidebar.search_highlighted = 0u64
         app.search_results = Option<wf.protocol.SearchLocalResponse>.None
         app.search_results_query = "".clone()
         let _ = wf.app.conversation.update(
@@ -8948,7 +8952,7 @@ priv fn image_file_exists(path: str) -> bool needs { std.sys.Fs } {
 
 /// Ruta absoluta (o relativa existente) del fondo de imagen configurado.
 pub fn App.wallpaper_source_path(app: App) -> str needs { std.sys.Fs } {
-    let settings = app.screens.settings.settings.clone()
+    let settings = app.screens.settings.settings
     if settings.chat_background != wf.model.ChatBackground.Image {
         return ""
     }
@@ -9493,16 +9497,16 @@ priv fn App.collect_image_paths_with(app: App, mut materialized: Set<str>) -> Ve
     // Stickers y GIFs solo cuando su bandeja esta abierta.
     if app.conversation.sticker_tray_open {
         for pi in 0..app.conversation.sticker_packs.len() {
-            let pack = app.conversation.sticker_packs[pi].clone()
+            let pack = app.conversation.sticker_packs[pi]
             for si in 0..pack.stickers.len() {
-                let sticker = pack.stickers[si].clone()
+                let sticker = pack.stickers[si]
                 add_image_path(mut seen, mut out, sticker.local_path)
             }
         }
     }
     if app.conversation.gif_tray_open {
         for gi in 0..app.conversation.gif_state.items.len() {
-            let item = app.conversation.gif_state.items[gi].clone()
+            let item = app.conversation.gif_state.items[gi]
             match item.local_path.clone() {
                 .Some(path) => add_image_path(mut seen, mut out, path),
                 .None => (),
@@ -9972,9 +9976,9 @@ pub fn App.prepare_image_maps(mut app: App) needs { std.sys.Fs } {
     conv.album_images = ids.clone()
     let stickers: Map<str, ui.ImageId> = Map.new()
     for pi in 0..app.conversation.sticker_packs.len() {
-        let pack = app.conversation.sticker_packs[pi].clone()
+        let pack = app.conversation.sticker_packs[pi]
         for si in 0..pack.stickers.len() {
-            let sticker = pack.stickers[si].clone()
+            let sticker = pack.stickers[si]
             if sticker.local_path.is_empty() {
                 continue
             }
@@ -9989,7 +9993,7 @@ pub fn App.prepare_image_maps(mut app: App) needs { std.sys.Fs } {
     conv.sticker_images = stickers
     let gifs: Map<str, ui.ImageId> = Map.new()
     for gi in 0..app.conversation.gif_state.items.len() {
-        let item = app.conversation.gif_state.items[gi].clone()
+        let item = app.conversation.gif_state.items[gi]
         match item.local_path.clone() {
             .Some(path) => {
                 if path.is_empty() {
@@ -11390,6 +11394,14 @@ priv fn App.escape(mut app: App) needs {
         return
     }
     if app.sidebar.focus_search {
+        // Escape con consulta escrita la borra y cierra resultados (oraculo
+        // navigation.rs clear_search); sin consulta solo suelta el foco.
+        if !app.sidebar.query.trim().is_empty() {
+            app.query = "".clone()
+            app.sidebar.query = "".clone()
+            app.schedule_search("".clone())
+        }
+        app.sidebar.search_highlighted = 0u64
         app.sidebar.focus_search = false
         app.sidebar.chat_list_focused = false
         app.last_effect = "escape-search-focus".clone()
@@ -12406,6 +12418,7 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
         .SearchChanged { text } => {
             app.query = text.clone()
             app.sidebar.query = text.clone()
+            app.sidebar.search_highlighted = 0u64
             app.schedule_search(text)
         },
         .DraftChanged { text } => {
@@ -12457,9 +12470,11 @@ pub fn App.apply(mut app: App, move msg: Msg) needs {
                 app.last_effect = "mention-picked".clone()
             } else if app.menu_key(wf.app.message_actions.MessageMenuMsg.Activate) {
                 // El menu ya aplico la accion elegida en handle_overlay_action.
+            } else if app.activate_sidebar_search_result() {
+                // La busqueda de la columna ya abrio el resultado resaltado.
             } else if app.enter_list_key() {
                 // ChatList/MessageList: Enter ya fue consumido por la lista.
-            } else {
+            } else if app.composer_has_key_focus() {
                 if app.conversation.text.trim().is_empty() && !app.draft.trim().is_empty() {
                     app.conversation.text = app.draft.clone()
                     app.conversation.cursor = app.draft.len()
@@ -18287,6 +18302,7 @@ priv fn App.apply_search_success(
 ) needs { std.sys.Fs, std.sys.Clock } {
     app.search_results = Option<wf.protocol.SearchLocalResponse>.Some(found.clone())
     app.search_results_query = query.trim().clone()
+    app.sidebar.search_highlighted = 0u64
     let results = wf.app.conversation.SearchResults {
         contacts: found.contacts.clone()
         groups: found.groups.clone()
@@ -21720,7 +21736,7 @@ priv fn App.cycle_recent_chat(mut app: App, reverse: bool) needs { std.sys.Env, 
                 }
             }
             if candidates.len() < 2u64 {
-                let filter: wf.model.ChatFilter = if app.nav == .Archive { .Archived } else { .All }
+                let filter = wf.app.sidebar.to_model_filter(app.sidebar.filter)
                 let visible = wf.model.Store.chat_ids(app.store, filter)
                 for i in 0..visible.len() {
                     let id = visible[i].clone()
@@ -22259,7 +22275,7 @@ pub fn draw(mut app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.W
     }
     // Global shortcuts of app/main_boot.blood plus Enter (send/commit) and
     // Escape (close topmost layer).
-    draw_shortcuts(mut v)
+    draw_shortcuts(mut app, mut v)
     let vw = host_vw
     let vh = host_vh
     let selected_id = match app.store.selected_chat_id.clone() {
@@ -22510,23 +22526,28 @@ pub fn draw(mut app: App, mut v: ui.View<Msg>) needs { std.sys.Fs, wf.platform.W
 
 /// Registra Enter/Escape y la tabla completa de atajos globales del oraculo
 /// (main_boot.key_bindings), despachando Msg.KeyAction -> handle_key_action.
-priv fn draw_shortcuts(mut v: ui.View<Msg>) {
+priv fn draw_shortcuts(mut app: App, mut v: ui.View<Msg>) {
     v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
     v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.Escape)
-    let bindings = wf.app.main_boot.key_bindings()
-    for i in 0..bindings.len() {
-        let binding = bindings[i].clone()
-        if binding.key == "escape" {
-            continue
+    // La tabla de main_boot es estatica: se parsea una vez y se reusa.
+    if app.shortcut_table.is_empty() {
+        let bindings = wf.app.main_boot.key_bindings()
+        let table: Vec<(ui.KeyIn, ui.Mods, wf.app.app_impl.Action)> = []
+        for i in 0..bindings.len() {
+            let binding = bindings[i].clone()
+            if binding.key == "escape" {
+                continue
+            }
+            match parse_binding_key(binding.key) {
+                .Some(pair) => table.push((pair.0, pair.1, binding.action.clone())),
+                .None => (),
+            }
         }
-        match parse_binding_key(binding.key) {
-            .Some(pair) => {
-                let key = pair.0
-                let mods = pair.1
-                v.key(key, mods, Msg.KeyAction { action: binding.action.clone() })
-            },
-            .None => (),
-        }
+        app.shortcut_table = table
+    }
+    for i in 0..app.shortcut_table.len() {
+        let entry = app.shortcut_table[i]
+        v.key(entry.0, entry.1, Msg.KeyAction { action: entry.2.clone() })
     }
     // Ctrl+V / Cmd+V pega texto o una imagen del portapapeles en el compositor.
     v.key(ui.KeyIn.Char { ch: 118u32 }, ui.Mods { ctrl: true }, Msg.Paste)
@@ -22596,7 +22617,10 @@ priv fn App.set_focus_zone(mut app: App, zone: wf.app.app_impl.FocusZone) {
 /// Aproxima composer_focused del oraculo: la zona activa es el compositor y
 /// ningun buscador tiene el foco.
 priv fn App.composer_has_key_focus(app: App) -> bool {
-    app.focus_zone == wf.app.app_impl.FocusZone.Composer
+    // Sin conversacion abierta no hay compositor montado: igual que el
+    // oraculo, el campo no puede tener el foco.
+    app.store.selected_chat_id.is_some()
+        && app.focus_zone == wf.app.app_impl.FocusZone.Composer
         && !app.sidebar.focus_search
         && !app.conversation.chat_search_open
 }
@@ -22916,6 +22940,94 @@ priv fn App.wrap_composer_text(mut app: App, marker: str) needs {
     app.last_effect = "composer-format".clone()
 }
 
+/// Flechas en la busqueda de la columna: recorre los resultados RPC
+/// (oraculo navigation.rs move_search_selection).
+priv fn App.move_sidebar_search_selection(mut app: App, forward: bool) -> bool {
+    if !app.sidebar.focus_search {
+        return false
+    }
+    if std.text.char_count(app.sidebar.query.trim()) < 2u64 {
+        return false
+    }
+    let found = match app.rpc_search_results() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let count = found.contacts.len() + found.groups.len() + found.messages.len()
+    if count > 0u64 {
+        let current = app.sidebar.search_highlighted
+        let next = if forward {
+            if current + 1u64 >= count { 0u64 } else { current + 1u64 }
+        } else if current == 0u64 || current >= count {
+            count - 1u64
+        } else {
+            current - 1u64
+        }
+        app.sidebar.search_highlighted = next
+        app.last_effect = "search-highlight:${next}".clone()
+    }
+    true
+}
+
+/// Enter con la busqueda de la columna enfocada: abre el resultado resaltado
+/// (oraculo navigation.rs activate_search_result + clear_search).
+priv fn App.activate_sidebar_search_result(mut app: App) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if !app.sidebar.focus_search {
+        return false
+    }
+    if std.text.char_count(app.sidebar.query.trim()) < 2u64 {
+        return false
+    }
+    let found = match app.rpc_search_results() {
+        .Some(value) => value,
+        .None => return false,
+    }
+    let contacts_len = found.contacts.len()
+    let groups_len = found.groups.len()
+    let total = contacts_len + groups_len + found.messages.len()
+    if total == 0u64 {
+        return true
+    }
+    let idx = app.sidebar.search_highlighted
+    if idx >= total {
+        return true
+    }
+    app.sidebar.query = "".clone()
+    app.query = "".clone()
+    app.sidebar.focus_search = false
+    app.sidebar.chat_list_focused = false
+    app.schedule_search("".clone())
+    if idx < contacts_len {
+        let contact = found.contacts[idx]
+        let jid = if !contact.contact_jid.is_empty() {
+            contact.contact_jid.clone()
+        } else {
+            contact.phone_number.clone()
+        }
+        app.select_contact(jid)
+    } else if idx < contacts_len + groups_len {
+        let chat = found.groups[idx - contacts_len].clone()
+        if app.store.chat_by_id(chat.id.clone()) is .None {
+            app.store.upsert_chat(chat.clone())
+        }
+        let _ = app.select_chat(chat.id.clone())
+    } else {
+        let message = found.messages[idx - contacts_len - groups_len].clone()
+        match message.chat.clone() {
+            .Some(chat) => if app.store.chat_by_id(message.chat_id.clone()) is .None {
+                app.store.upsert_chat(chat)
+            },
+            .None => (),
+        }
+        if app.select_chat(message.chat_id.clone()) {
+            app.scroll_to_message(message.message_id.clone())
+        }
+    }
+    app.last_effect = "search-result:${idx}".clone()
+    app.sync_derived()
+    true
+}
+
 /// Flechas arriba/abajo: menu de mensaje, selector de menciones, ChatList
 /// (chat adyacente) o MessageList (mensaje enfocado).
 priv fn App.shortcut_vertical(mut app: App, forward: bool) needs {
@@ -22934,6 +23046,9 @@ priv fn App.shortcut_vertical(mut app: App, forward: bool) needs {
     }
     if app.menu_key(move menu_msg) {
         app.last_effect = if forward { "message-menu-next".clone() } else { "message-menu-prev".clone() }
+        return
+    }
+    if app.move_sidebar_search_selection(forward) {
         return
     }
     if app.composer_has_key_focus() {
@@ -23028,7 +23143,7 @@ priv fn App.handle_shortcut_char(mut app: App, ch: u32, ctrl: bool, cmd: bool, s
     }
     // "/" enfoca la busqueda cuando no se esta escribiendo.
     if ch == 47u32 {
-        if app.focus_zone != wf.app.app_impl.FocusZone.Composer
+        if !app.composer_has_key_focus()
             && !app.sidebar.focus_search
             && !app.conversation.emoji_panel.open
         {
@@ -23039,16 +23154,8 @@ priv fn App.handle_shortcut_char(mut app: App, ch: u32, ctrl: bool, cmd: bool, s
     if !app.list_keys_allowed() {
         return
     }
-    if app.focus_zone == wf.app.app_impl.FocusZone.ChatList {
-        if ch == 107u32 {
-            app.select_adjacent_chat(false)
-            app.last_effect = "chat-prev".clone()
-        } else if ch == 106u32 {
-            app.select_adjacent_chat(true)
-            app.last_effect = "chat-next".clone()
-        }
-        return
-    }
+    // En la lista de chats solo hay flechas/Enter/derecha (oraculo
+    // render/mod.rs:1259-1282): k/j viven solo en la lista de mensajes.
     if app.focus_zone != wf.app.app_impl.FocusZone.MessageList {
         return
     }
@@ -23181,7 +23288,9 @@ pub fn App.handle_video_key(mut app: App, key: str) needs {
         return
     }
     match key {
-        "j" => app.step_focused_message(true),
+        "j" => if app.focus_zone == wf.app.app_impl.FocusZone.MessageList {
+            app.step_focused_message(true)
+        },
         "space" => if app.focus_zone == wf.app.app_impl.FocusZone.MessageList {
             app.open_menu_for_focused_message()
         },
@@ -23622,6 +23731,10 @@ priv fn draw_legacy_chat_info(
             let chat_opt = app.store.selected_chat()
             let messages: Vec<wf.protocol.Message> = if selected_id.is_empty() {
                 []
+            } else if app.active_messages_chat == selected_id
+                && app.active_messages_rev == app.store.messages_rev
+            {
+                app.active_messages
             } else {
                 app.store.messages_for(selected_id)
             }
@@ -23643,7 +23756,7 @@ priv fn draw_legacy_chat_info(
                 scale,
                 app.tz_offset_min,
                 app.catalog,
-                app.emoji_images.clone(),
+                app.emoji_images,
             )
         },
     )

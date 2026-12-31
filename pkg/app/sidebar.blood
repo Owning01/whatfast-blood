@@ -1168,6 +1168,8 @@ pub struct SidebarState {
     pub now_ms: i64 = 0i64
     pub tz_offset_min: i32 = 0i32
     pub focus_search: bool = false
+    /// Resultado resaltado de la busqueda global (oraculo search_highlighted).
+    pub search_highlighted: u64 = 0u64
     /// Emojis a color ya subidos (snapshot que estampa el shell).
     pub emoji: wf.app.emoji_color.EmojiImages = wf.app.emoji_color.EmojiImages.empty()
     /// Ultima marca de visto por remitente de estados (lo estampa el shell).
@@ -3139,7 +3141,9 @@ pub fn draw_search_results(
 ) {
     let scale = normalized_scale(state.scale)
     let root_st = v.style(ui.Style { bg: .Some(pal.bg_app) })
-    let total = results.contacts.len() + results.groups.len() + results.messages.len()
+    let contacts_total = results.contacts.len()
+    let groups_total = results.groups.len()
+    let total = contacts_total + groups_total + results.messages.len()
     v.col("sidebar-search-rpc", ui.Box {
         w: .Fill
         h: .Fill
@@ -3196,8 +3200,13 @@ pub fn draw_search_results(
                             }
                         }
                     }
+                    let row_bg: Option<ui.Color> = if i == state.search_highlighted {
+                        Option.Some(pal.bg_elevated)
+                    } else {
+                        Option.None
+                    }
                     let row_st = v.style(ui.Style {
-                        bg: .None
+                        bg: row_bg
                         hover_bg: .Some(pal.bg_hover)
                         pressed_bg: .Some(pal.bg_hover)
                         radius: ROW_RADIUS * scale
@@ -3285,8 +3294,13 @@ pub fn draw_search_results(
                             .None => ui.ImageId.none()
                         }
                     }
+                    let row_bg: Option<ui.Color> = if contacts_total + i == state.search_highlighted {
+                        Option.Some(pal.bg_elevated)
+                    } else {
+                        Option.None
+                    }
                     let row_st = v.style(ui.Style {
-                        bg: .None
+                        bg: row_bg
                         hover_bg: .Some(pal.bg_hover)
                         pressed_bg: .Some(pal.bg_hover)
                         radius: ROW_RADIUS * scale
@@ -3384,8 +3398,13 @@ pub fn draw_search_results(
                         .Some(id) => id,
                         .None => ui.ImageId.none()
                     }
+                    let row_bg: Option<ui.Color> = if contacts_total + groups_total + i == state.search_highlighted {
+                        Option.Some(pal.bg_elevated)
+                    } else {
+                        Option.None
+                    }
                     let row_st = v.style(ui.Style {
-                        bg: .None
+                        bg: row_bg
                         hover_bg: .Some(pal.bg_hover)
                         pressed_bg: .Some(pal.bg_hover)
                         radius: ROW_RADIUS * scale

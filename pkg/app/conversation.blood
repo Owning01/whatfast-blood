@@ -996,7 +996,7 @@ pub fn reply_context_with_messages(
                 }
                 Option.None => ()
             }
-            match find_thread_index(messages, message_id.clone()) {
+            match thread_lookup(messages, state.cached_thread_index, message_id.clone()) {
                 Option.Some(index) => {
                     let message = messages[index]
                     let image = reply_image_for(
@@ -2315,21 +2315,21 @@ pub fn bubble_sender_name(
     }
     let sender_local = jid_local(message.sender_id.clone())
     for i in 0..state.group_participants.len() {
-        let member = state.group_participants[i].clone()
+        let member = state.group_participants[i]
         let same_id = !member.participant_id.is_empty()
             && member.participant_id == message.sender_id
         let same_phone = !member.phone_number.is_empty()
-            && message.sender_id.starts_with(member.phone_number.clone())
+            && message.sender_id.starts_with(member.phone_number)
         let same_local = !member.participant_id.is_empty()
             && !sender_local.is_empty()
-            && jid_local(member.participant_id.clone()) == sender_local
+            && jid_local(member.participant_id) == sender_local
         if same_id || same_phone || same_local {
             return wf.app.text.mention_display_name(member)
         }
     }
     for i in 0..store.chats.len() {
-        let candidate = store.chats[i].clone()
-        let candidate_local = jid_local(candidate.id.clone())
+        let candidate = store.chats[i]
+        let candidate_local = jid_local(candidate.id)
         if !candidate_local.is_empty() && candidate_local == sender_local {
             return candidate.title.clone()
         }
@@ -5985,19 +5985,37 @@ priv fn message_may_have_mentions(message: wf.protocol.Message) -> bool {
     }
 }
 
-pub fn message_bubble_ctx_with_cluster(
+/// Contexto base de burbuja: lo que no cambia entre mensajes del hilo.
+/// El catalogo y los emojis se clonan una vez por frame en vez de por burbuja.
+priv fn base_bubble_ctx(
+    state: ConversationState,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    bubble_width: f32,
+    catalog: wf.i18n.Catalog,
+) -> wf.app.message_view.BubbleCtx {
+    wf.app.message_view.BubbleCtx {
+        pal: pal
+        catalog: catalog.clone()
+        scale: scale
+        tz_offset_min: state.tz_offset_min
+        rich_documents: state.settings.rich_documents
+        max_width: bubble_width
+        emoji: state.emoji.clone()
+    }
+}
+
+/// Completa en `ctx` los campos propios de un mensaje del hilo.
+priv fn fill_bubble_ctx(
+    mut ctx: wf.app.message_view.BubbleCtx,
     state: ConversationState,
     store: wf.model.Store,
     chat: wf.protocol.Chat,
     message: wf.protocol.Message,
     messages: Vec<wf.protocol.Message>,
-    index: u64,
-    pal: wf.app.theme.Palette,
-    scale: f32,
-    bubble_width: f32,
     catalog: wf.i18n.Catalog,
     starts_cluster: bool,
-) -> wf.app.message_view.BubbleCtx {
+) {
     let is_group = match chat.kind {
         .Group => true,
         _ => false
@@ -6044,55 +6062,64 @@ pub fn message_bubble_ctx_with_cluster(
         idle.speed = state.voice_preferred_speed
         idle
     }
-    wf.app.message_view.BubbleCtx {
-        pal: pal
-        catalog: catalog.clone()
-        scale: scale
-        is_group: is_group
-        sender_name: sender_name
-        chat_title: chat.title.clone()
-        sender_color: Option<ui.Color>.None
-        reply_author: reply.author
-        reply_preview: reply.preview
-        reply_image: reply.reply_image
-        tz_offset_min: state.tz_offset_min
-        rich_documents: state.settings.rich_documents
-        starts_cluster: starts_cluster
-        status_reply: reply.status_reply
-        image_id: match state.message_images.lookup_str(message.id) {
-            .Some(id) => id,
-            .None => ui.ImageId.none(),
-        }
-        link_image_id: match state.message_images.lookup_str("${message.id}#link") {
-            .Some(id) => id,
-            .None => ui.ImageId.none(),
-        }
-        mention_names: message.mention_texts.clone()
-        participants: mention_participants
-        chats: mention_chats
-        max_width: bubble_width
-        emoji: state.emoji.clone()
-        video_playback: bubble_video_playback(state, chat.id, message.id)
-        video_downloading: bubble_video_downloading(state, chat.id, message.id)
-        video_dragging: state.video_dragging && wf.app.video.VideoPlayback.is_for(
-            state.video,
-            (chat.id.clone(), message.id.clone()),
-        )
-        bot_pictures: if is_bot_message { state.bot_pictures.clone() } else { Map.new() }
-        bot_picture_failures: if is_bot_message { state.bot_picture_failures.clone() } else { Set.new() }
-        voice_active: voice_on
-        voice_state: voice_view
-        voice_now_ms: if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
-        voice_wave: match wf.app.audio.VoiceState.wave_for(state.voice, voice_key) {
-            Option.Some(values) => values,
-            Option.None => Vec<f32>.new(),
-        }
-        voice_transcript: if voice_on {
-            state.voice_transcript.clone()
-        } else {
-            wf.app.audio.TranscriptionState.idle()
-        }
+    ctx.is_group = is_group
+    ctx.sender_name = sender_name
+    ctx.chat_title = chat.title.clone()
+    ctx.sender_color = Option<ui.Color>.None
+    ctx.reply_author = reply.author
+    ctx.reply_preview = reply.preview
+    ctx.reply_image = reply.reply_image
+    ctx.starts_cluster = starts_cluster
+    ctx.status_reply = reply.status_reply
+    ctx.image_id = match state.message_images.lookup_str(message.id) {
+        .Some(id) => id,
+        .None => ui.ImageId.none(),
     }
+    ctx.link_image_id = match state.message_images.lookup_str("${message.id}#link") {
+        .Some(id) => id,
+        .None => ui.ImageId.none(),
+    }
+    ctx.mention_names = message.mention_texts.clone()
+    ctx.participants = mention_participants
+    ctx.chats = mention_chats
+    ctx.video_playback = bubble_video_playback(state, chat.id, message.id)
+    ctx.video_downloading = bubble_video_downloading(state, chat.id, message.id)
+    ctx.video_dragging = state.video_dragging && wf.app.video.VideoPlayback.is_for(
+        state.video,
+        (chat.id.clone(), message.id.clone()),
+    )
+    ctx.bot_pictures = if is_bot_message { state.bot_pictures.clone() } else { Map.new() }
+    ctx.bot_picture_failures = if is_bot_message { state.bot_picture_failures.clone() } else { Set.new() }
+    ctx.voice_active = voice_on
+    ctx.voice_state = voice_view
+    ctx.voice_now_ms = if state.now_ms < 0i64 { 0u64 } else { state.now_ms.to_u64() }
+    ctx.voice_wave = match wf.app.audio.VoiceState.wave_for(state.voice, voice_key) {
+        Option.Some(values) => values,
+        Option.None => Vec<f32>.new(),
+    }
+    ctx.voice_transcript = if voice_on {
+        state.voice_transcript.clone()
+    } else {
+        wf.app.audio.TranscriptionState.idle()
+    }
+}
+
+pub fn message_bubble_ctx_with_cluster(
+    state: ConversationState,
+    store: wf.model.Store,
+    chat: wf.protocol.Chat,
+    message: wf.protocol.Message,
+    messages: Vec<wf.protocol.Message>,
+    index: u64,
+    pal: wf.app.theme.Palette,
+    scale: f32,
+    bubble_width: f32,
+    catalog: wf.i18n.Catalog,
+    starts_cluster: bool,
+) -> wf.app.message_view.BubbleCtx {
+    let ctx = base_bubble_ctx(state, pal, scale, bubble_width, catalog)
+    fill_bubble_ctx(mut ctx, state, store, chat, message, messages, catalog, starts_cluster)
+    ctx
 }
 
 /// El reproductor del video de esta burbuja, si el mensaje es el video activo.
@@ -6293,6 +6320,7 @@ pub fn draw_single_message(
     bubble_width: f32,
     selection: Option<MessageSelection>,
     catalog: wf.i18n.Catalog,
+    mut ctx: wf.app.message_view.BubbleCtx,
 ) needs { std.sys.Fs } {
     if index >= messages.len() {
         return
@@ -6357,16 +6385,13 @@ pub fn draw_single_message(
     }
     let starts_cluster = starts_cluster_given_day(messages, index, starts_day)
     let gap = cluster_extra_gap(index, starts_cluster, starts_day, scale)
-    let ctx = message_bubble_ctx_with_cluster(
+    fill_bubble_ctx(
+        mut ctx,
         state,
         store,
         chat,
         message,
         messages,
-        index,
-        pal,
-        scale,
-        bubble_width,
         catalog,
         starts_cluster,
     )
@@ -6788,7 +6813,13 @@ priv fn thread_lookup(
         } else {
             find_thread_index(messages, message_id)
         },
-        .None => find_thread_index(messages, message_id),
+        // Con el indice del tamano de la lista se confia en que no esta:
+        // evita escanear todo el hilo por cada cita a un mensaje de afuera.
+        .None => if thread_index.len() == messages.len() {
+            Option<u64>.None
+        } else {
+            find_thread_index(messages, message_id)
+        },
     }
 }
 
@@ -7086,6 +7117,7 @@ pub fn draw_messages_range(
     }
     let start = if first_in < rows.len() { first_in } else { rows.len() }
     let stop = if end_in < rows.len() { end_in } else { rows.len() }
+    let bubble_ctx = base_bubble_ctx(state, pal, scale, bubble_width, catalog)
     for di in start..stop {
         let row = rows[di]
         match row {
@@ -7103,6 +7135,7 @@ pub fn draw_messages_range(
                     bubble_width,
                     selection,
                     catalog,
+                    mut bubble_ctx,
                 )
             }
             .PhotoAlbum { group } => {
@@ -7198,11 +7231,11 @@ pub fn draw_wallpaper(
     viewport_w: f32,
     viewport_h: f32,
 ) {
-    let mode = wallpaper_mode(state.settings.clone(), state.battery_saver)
+    let mode = wallpaper_mode(state.settings, state.battery_saver)
     match mode {
         WallpaperMode.Off => ()
         WallpaperMode.Colored => {
-            let color = wallpaper_color(state.settings.clone(), pal)
+            let color = wallpaper_color(state.settings, pal)
             let st = v.style(ui.Style { bg: .Some(color) })
             v.col("wallpaper-colored", ui.Box {
                 w: .Fill

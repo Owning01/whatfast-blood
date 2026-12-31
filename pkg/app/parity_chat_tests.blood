@@ -2976,3 +2976,63 @@ test "parity: CommandPalette draws cached chat avatars and falls back to initial
         assert !palette_state.open
     }
 }
+
+test "parity: sidebar search keyboard moves highlight and Enter opens the result" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = make_real_app()
+        seed_chat(mut app.store, "c1".clone(), "Ana".clone(), 0u32)
+        seed_chat(mut app.store, "c2".clone(), "Beto".clone(), 0u32)
+        app.nav = .Chats
+        app.store.selected_chat_id = Option<str>.None
+        app.sidebar.focus_search = true
+        app.sidebar.query = "an".clone()
+        app.query = "an".clone()
+        app.search_debounce_query = "an".clone()
+        app.search_results_query = "an".clone()
+        app.search_results = Option.Some(wf.protocol.SearchLocalResponse {
+            contacts: [wf.protocol.ContactSearchResult {
+                contact_jid: "c1".clone()
+                chat_id: "c1".clone()
+                display_name: "Ana".clone()
+            }]
+            groups: [wf.protocol.Chat {
+                id: "g1".clone()
+                kind: .Group
+                title: "Grupo".clone()
+            }]
+            messages: [wf.protocol.MessageSearchResult {
+                chat_id: "c2".clone()
+                message_id: "m1".clone()
+                chat_title: "Beto".clone()
+            }]
+        })
+        assert app.sidebar.search_highlighted == 0u64
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert app.sidebar.search_highlighted == 1u64
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert app.sidebar.search_highlighted == 2u64
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Down })
+        assert app.sidebar.search_highlighted == 0u64
+        app.apply(wf.app.shell.Msg.Shortcut { key: wf.app.shell.ShortcutKey.Up })
+        assert app.sidebar.search_highlighted == 2u64
+
+        // Enter activa el mensaje resaltado (c2), limpia la busqueda y cierra el foco.
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.store.selected_chat_id == Option<str>.Some("c2".clone())
+        assert app.sidebar.query.is_empty()
+        assert app.sidebar.search_highlighted == 0u64
+        assert !app.sidebar.focus_search
+        assert app.last_effect == "search-result:2"
+
+        // Escape limpia la consulta y el resaltado.
+        app.sidebar.focus_search = true
+        app.sidebar.query = "an".clone()
+        app.query = "an".clone()
+        app.sidebar.search_highlighted = 2u64
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.sidebar.focus_search
+        assert app.sidebar.query.is_empty()
+        assert app.sidebar.search_highlighted == 0u64
+        app.close()
+    }
+}

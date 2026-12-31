@@ -2209,14 +2209,84 @@ test "shell: slash focuses search outside the composer" {
         assert app.sidebar.focus_search
         assert app.last_effect == "focus-search"
 
-        // Con el compositor enfocado "/" se escribe normal: no toca el buscador.
+        // Con una conversacion abierta y el compositor enfocado, "/" se escribe
+        // normal: no toca el buscador.
         app.sidebar.focus_search = false
+        app.store.upsert_chat(wf.protocol.Chat {
+            id: "c1".clone()
+            kind: .Direct
+            title: "Ana".clone()
+            last_message_timestamp_ms: TEST_NOW_MS
+        })
+        app.store.select_chat("c1".clone())
         app.focus_zone = wf.app.app_impl.FocusZone.Composer
         app.conversation.message_list_focused = false
         app.last_effect = "sentinel".clone()
         app.apply(shortcut_char(47u32, false, false, false))
         assert !app.sidebar.focus_search
         assert app.last_effect == "sentinel"
+
+        app.close()
+    }
+}
+
+test "shell: home slash focuses sidebar search and Escape clears the query" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-home")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = make_app()
+        app.nav = .Chats
+        // En el inicio (sin conversacion abierta) no hay compositor montado:
+        // "/" enfoca la busqueda aunque focus_zone siga en Composer.
+        app.store.selected_chat_id = Option<str>.None
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.sidebar.focus_search = false
+        app.conversation.chat_search_open = false
+        app.conversation.emoji_panel.open = false
+        app.apply(shortcut_char(47u32, false, false, false))
+        assert app.sidebar.focus_search
+        assert app.last_effect == "focus-search"
+
+        // Escape con consulta escrita limpia el texto y los resultados.
+        app.apply(wf.app.shell.Msg.Sidebar { msg: wf.app.sidebar.SidebarMsg.SearchChanged { text: "ana".clone() } })
+        assert app.sidebar.query == "ana"
+        assert app.query == "ana"
+        app.apply(wf.app.shell.Msg.Escape)
+        assert !app.sidebar.focus_search
+        assert app.sidebar.query.is_empty()
+        assert app.query.is_empty()
+        assert app.search_results.is_none()
+
+        app.close()
+    }
+}
+
+test "shell: j only steps messages in MessageList and Enter does not send from search" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let tmp = std.r#test.TempDir.with_prefix("wf-parity-key-jguard")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = std.r#test.TempDir.path(tmp)
+        isolate(dir.clone())
+
+        let app = key_app()
+        app.focus_zone = wf.app.app_impl.FocusZone.ChatList
+        app.sidebar.chat_list_focused = true
+        app.conversation.focused_message_id = Option<str>.Some("m1".clone())
+        app.apply(wf.app.shell.Msg.VideoKey { key: "j".clone() })
+        assert focused_of(app) == "m1"
+
+        // Con foco en una busqueda, Enter no envia el borrador.
+        app.focus_zone = wf.app.app_impl.FocusZone.Composer
+        app.sidebar.focus_search = true
+        app.conversation.text = "hola".clone()
+        app.draft = "hola".clone()
+        app.last_effect = "sentinel".clone()
+        app.apply(wf.app.shell.Msg.Send)
+        assert app.last_effect == "sentinel"
+        assert app.conversation.text == "hola"
 
         app.close()
     }

@@ -1661,10 +1661,10 @@ pub fn draw_with_emoji(
     }
     state.scrolls = panel.scrolls.clone()
     let scale = effective_scale(scale_in)
-    let is_group = is_group_chat(chat.clone())
+    let is_group = is_group_chat(chat)
     let chat_id = state.chat_id.clone()
-    let title = chat_title(chat.clone(), catalog)
-    let subtitle_text = subtitle(is_group, state.info.clone(), chat.clone(), catalog)
+    let title = chat_title(chat, catalog)
+    let subtitle_text = subtitle(is_group, state.info, chat, catalog)
     let panel_st = v.style(ui.Style {
         bg: .Some(pal.bg_app)
         clip_children: true
@@ -1712,9 +1712,9 @@ pub fn draw_with_emoji(
                 is_group,
                 pal,
                 scale,
-                emoji.clone(),
+                emoji,
                 chat_id.clone(),
-                chat_avatar_path(chat.clone()),
+                chat_avatar_path(chat),
             )
             if state.loading {
                 let loading_st = v.style(wf.app.theme.text_style(12.5 * scale, pal.fg_muted))
@@ -1727,32 +1727,32 @@ pub fn draw_with_emoji(
                 })
             }
             if state.error is .Some(error) {
-                draw_error(mut v, catalog.t(error.clone()), pal, scale, catalog)
+                draw_error(mut v, catalog.t(error), pal, scale, catalog)
             }
             if state.info is .Some(info) {
                 draw_info_body(
                     mut v,
-                    state.clone(),
+                    state,
                     info,
-                    chat.clone(),
-                    chats.clone(),
-                    messages.clone(),
+                    chat,
+                    chats,
+                    messages,
                     is_favorite,
                     chat_id.clone(),
                     is_group,
-                    avatars.clone(),
+                    avatars,
                     pal,
                     scale,
                     tz_offset_min,
                     catalog,
-                    emoji.clone(),
+                    emoji,
                 )
             }
         })
         wf.app.scrollbar.draw_overlay(
             mut v,
             "chat-info-body",
-            state.scrolls.clone(),
+            state.scrolls,
             pal,
         )
         })
@@ -1978,14 +1978,14 @@ priv fn draw_info_body(
     // El catalogo de la empresa va arriba de todo: es lo primero que se
     // busca al abrir la ficha de un chat de negocio.
     if !is_group {
-        draw_catalog(mut v, state.clone(), chat.clone(), chat_id.clone(), pal, scale, catalog)
+        draw_catalog(mut v, state, chat, chat_id.clone(), pal, scale, catalog)
     }
-    draw_media_card(mut v, state.clone(), messages.clone(), pal, scale, catalog, emoji.clone())
-    draw_timer_card(mut v, info.clone(), pal, scale, catalog)
+    draw_media_card(mut v, state, messages, pal, scale, catalog, emoji)
+    draw_timer_card(mut v, info, pal, scale, catalog)
     if !is_group {
-        let rows = detail_rows(info.clone(), chat.clone(), false, catalog)
+        let rows = detail_rows(info, chat, false, catalog)
         for i in 0..rows.len() {
-            draw_section(mut v, "chat-info-row-${i}", rows[i].clone(), pal, scale, emoji.clone())
+            draw_section(mut v, "chat-info-row-${i}", rows[i].clone(), pal, scale, emoji)
         }
     } else {
         let description = if info.description.is_empty() {
@@ -1999,12 +1999,12 @@ priv fn draw_info_body(
             InfoRow { title: catalog.t("Description"), value: description },
             pal,
             scale,
-            emoji.clone(),
+            emoji,
         )
         if info.created_at_ms > 0i64 {
             match created_label_at_offset(
-                info.clone(),
-                chats.clone(),
+                info,
+                chats,
                 tz_offset_min,
                 catalog,
             ) {
@@ -2028,10 +2028,10 @@ priv fn draw_info_body(
                 },
                 pal,
                 scale,
-                emoji.clone(),
+                emoji,
             )
         }
-        let notes = group_notes(info.clone(), catalog)
+        let notes = group_notes(info, catalog)
         if !notes.is_empty() {
             let note_st = v.style(wf.app.theme.text_style(11.0 * scale, pal.fg_muted))
             v.col("chat-info-notes", ui.Box {
@@ -2046,7 +2046,7 @@ priv fn draw_info_body(
                         "• ${notes[i]}",
                         note_st,
                         11.0 * scale,
-                        emoji.clone(),
+                        emoji,
                     )
                 }
             })
@@ -2054,16 +2054,16 @@ priv fn draw_info_body(
         if !info.participants.is_empty() {
             draw_members(
                 mut v,
-                info.clone(),
-                avatars.clone(),
+                info,
+                avatars,
                 pal,
                 scale,
                 catalog,
-                emoji.clone(),
+                emoji,
             )
         }
     }
-    let flags = chat_flags(chat.clone())
+    let flags = chat_flags(chat)
     if !flags.is_empty() {
         v.row("chat-info-flags", ui.Box {
             w: .Fill
@@ -2076,7 +2076,7 @@ priv fn draw_info_body(
             }
         })
     }
-    match chat.clone() {
+    match chat {
         Option.Some(value) => {
             let fav_st = v.style(ui.Style {
                 bg: .Some(pal.bg_elevated)
@@ -2113,7 +2113,7 @@ priv fn draw_info_body(
             InfoRow { title: catalog.t("WhatsApp address"), value: info.address.clone() },
             pal,
             scale,
-            emoji.clone(),
+            emoji,
         )
     }
     wf.app.uix.divider_h(mut v, "chat-info-footer-div", pal.border)
