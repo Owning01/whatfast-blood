@@ -163,6 +163,8 @@ pub struct StatusStripState {
     pub transition_forward: bool = true
     /// Timestamp (app clock) when the last group transition started.
     pub transition_at_ms: i64 = 0i64
+    /// Timestamp (app clock) when the viewer was opened (entrada de close/navs).
+    pub viewer_open_at_ms: i64 = 0i64
     /// Whether the user is actively focused or preparing to reply to the open status.
     pub reply_active: bool = false
     /// Whether the user explicitly paused the open status viewer.
@@ -1641,6 +1643,7 @@ pub fn open_viewer(
     state.strip.transition_id = std.u64.wrapping_add(state.strip.transition_id, 1u64)
     state.strip.transition_forward = true
     state.strip.transition_at_ms = now_ms
+    state.strip.viewer_open_at_ms = now_ms
     state.strip.viewer = Option<StatusViewer>.Some(StatusViewer { group_index: group_index, message_index: index })
     state.strip.reset_progress(now_ms, false)
     // A video of another viewer must not keep playing under this one.
@@ -4970,6 +4973,23 @@ priv fn draw_viewer(
     let meta_t = wf.app.motion.ease_out_quad(since.to_f32() / 280.0)
     let meta_shift = (1.0 - meta_t) * (if forward { 35.0 } else { -35.0 }) * scale
     let meta_opacity = 0.4 + 0.6 * meta_t
+    // Entrada de los botones al abrir el visor (una sola vez, no en cada
+    // cambio de grupo): close -12 px y navs solo fade, 220 ms (statuses.rs
+    // 1941 y 2024; enter = opacidad p lineal y offset from*(ease-1)).
+    let open_since = if now_ms > state.strip.viewer_open_at_ms { now_ms - state.strip.viewer_open_at_ms } else { 0i64 }
+    let open_p = wf.app.motion.clamp01(open_since.to_f32() / 220.0)
+    let open_ease = wf.app.motion.ease_out(open_p)
+    let close_dy = 12.0 * scale * (1.0 - open_ease)
+    let close_slot_st = v.style(ui.Style {
+        pad: ui.Insets {
+            left: 0.0
+            top: 2.0 * close_dy
+            right: 0.0
+            bottom: 0.0
+        }
+        opacity: open_p
+    })
+    let nav_st = v.style(ui.Style { opacity: open_p })
     let header_st = v.style(ui.Style {
         pad: ui.Insets {
             left: 16.0 * scale + if meta_shift > 0.0 { 2.0 * meta_shift } else { 0.0 }
@@ -5077,7 +5097,13 @@ priv fn draw_viewer(
                 if is_own {
                     viewer_round_btn(mut v, "viewer-delete", .Trash, 18.0 * scale, scale, StatusMsg.RequestDelete { message_id: message_for_content.id.clone() })
                 }
-                viewer_round_btn(mut v, "viewer-close", .Close, 22.0 * scale, scale, StatusMsg.CloseViewer)
+                v.row("viewer-close-slot", ui.Box {
+                    w: .Fixed { pt: 32.0 * scale }
+                    h: .Fixed { pt: 32.0 * scale }
+                    style: close_slot_st
+                }, { mut v =>
+                    viewer_round_btn(mut v, "viewer-close", .Close, 22.0 * scale, scale, StatusMsg.CloseViewer)
+                })
             })
             v.stack("viewer-content-stack", ui.Box {
                 w: .Fill
@@ -5116,6 +5142,7 @@ priv fn draw_viewer(
                         align: .Center
                         justify: .SpaceBetween
                         pad: ui.Insets.xy(8.0 * scale, 0.0)
+                        style: nav_st
                     }, { mut v =>
                         viewer_nav_btn(mut v, "viewer-prev", .ChevronLeft, scale, StatusMsg.MoveViewer { forward: false })
                         viewer_nav_btn(mut v, "viewer-next", .ChevronRight, scale, StatusMsg.MoveViewer { forward: true })
