@@ -1089,27 +1089,29 @@ pub fn App.snapshot_active_draft(mut app: App) {
         .Some(id) => id,
         .None => return,
     }
-    let conv = app.conversation.clone()
-    let existing_paths: Vec<str> = match app.chat_drafts.lookup_str(chat_id.clone()) {
+    // Se leen solo los tres campos del borrador: clonar ConversationState
+    // entero (filas, offsets, emoji, indices) en cada tecla era caro.
+    let existing = app.chat_drafts.lookup_str(chat_id.clone())
+    let existing_paths: Vec<str> = match existing {
         .Some(prev) => prev.pending_attachment_paths.clone(),
         .None => [],
     }
     let next = wf.app.navigation.ChatDraft {
         text: app.draft.clone()
-        reply_to_message_id: conv.replying_to_message_id.clone()
-        mentions: conv.mentions.clone()
-        editing_message_id: conv.editing_message_id.clone()
+        reply_to_message_id: app.conversation.replying_to_message_id.clone()
+        mentions: app.conversation.mentions.clone()
+        editing_message_id: app.conversation.editing_message_id.clone()
         pending_attachment_paths: existing_paths
     }
-    if wf.app.navigation.ChatDraft.is_empty(next.clone()) {
-        if app.chat_drafts.lookup_str(chat_id.clone()).is_some() {
+    if wf.app.navigation.ChatDraft.is_empty(next) {
+        if existing.is_some() {
             let _ = app.chat_drafts.remove(chat_id)
             app.drafts_dirty = true
         }
         return
     }
-    let changed = match app.chat_drafts.lookup_str(chat_id.clone()) {
-        .Some(prev) => !draft_content_equal(prev.clone(), next.clone()),
+    let changed = match existing {
+        .Some(prev) => !draft_content_equal(prev, next),
         .None => true,
     }
     if changed {
@@ -23632,10 +23634,7 @@ priv fn draw_chat_layout(
         v.stack("conversation-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
             // Cambiar de chat desvanece la conversacion entera (oraculo
             // render/sidebar.rs:215, clave por chat).
-            let conv_chat_key = match app.store.selected_chat_id.clone() {
-                .Some(id) => "conversation-in-${id}",
-                .None => "conversation-in-empty",
-            }
+            let conv_chat_key = conversation_in_key(app)
             let conv_fade_st = v.style(ui.Style {
                 fade_enter: true
                 transition: .Curve(wf.app.motion.quick_curve())
@@ -24142,20 +24141,62 @@ pub fn archived_list_view_h(scene: ui.Scene<Msg>) -> Option<f32> {
     }
 }
 
-/// Alto visible del hilo de mensajes (`messages-list`) en la escena.
-pub fn messages_list_view_h(scene: ui.Scene<Msg>) -> Option<f32> {
-    let id = ui.Id.root()
+/// Clave de la capa que envuelve la conversacion (`conversation-in-<chat>`)
+/// en `draw`: el fade al cambiar de chat la agrega entre `conversation-stack`
+/// y `conversation-scope`, asi que toda busqueda de nodos del hilo pasa por
+/// aca para no quedar desfasada un nivel.
+pub fn conversation_in_key(app: App) -> str {
+    match app.store.selected_chat_id.clone() {
+        .Some(id) => "conversation-in-${id}".clone(),
+        .None => "conversation-in-empty".clone(),
+    }
+}
+
+/// `ui.Id` de `messages-list` para el chat abierto. `with_wrapper` elige la
+/// ruta real de la escena (con la capa de fade) o la ruta directa sin ella.
+priv fn messages_list_id_for(chat_id: Option<str>, with_wrapper: bool) -> ui.Id {
+    let base = ui.Id.root()
         .child("root")
         .child("root-body")
         .child("conversation-column")
         .child("conversation-stack")
+    let scoped = if with_wrapper {
+        let key = match chat_id {
+            .Some(id) => "conversation-in-${id}",
+            .None => "conversation-in-empty".clone(),
+        }
+        base.child(key.clone())
+    } else {
+        base
+    }
+    scoped
         .child("conversation-scope")
         .child("conversation")
         .child("messages-area")
         .child("message-stage")
         .child("messages-list")
-    match ui.Scene.rect_of(scene, id) {
-        .Some(rect) => if rect.h > 0.0 { Option<f32>.Some(rect.h) } else { Option<f32>.None },
+}
+
+priv fn resolve_messages_list_id(scene: ui.Scene<Msg>, chat_id: Option<str>) -> Option<ui.Id> {
+    let wrapped = messages_list_id_for(chat_id.clone(), true)
+    match ui.Scene.rect_of(scene, wrapped) {
+        .Some(_) => return Option<ui.Id>.Some(wrapped),
+        .None => (),
+    }
+    let legacy = messages_list_id_for(chat_id, false)
+    match ui.Scene.rect_of(scene, legacy) {
+        .Some(_) => Option<ui.Id>.Some(legacy),
+        .None => Option<ui.Id>.None,
+    }
+}
+
+/// Alto visible del hilo de mensajes (`messages-list`) en la escena.
+pub fn messages_list_view_h(scene: ui.Scene<Msg>, chat_id: Option<str>) -> Option<f32> {
+    match resolve_messages_list_id(scene, chat_id) {
+        .Some(id) => match ui.Scene.rect_of(scene, id) {
+            .Some(rect) => if rect.h > 0.0 { Option<f32>.Some(rect.h) } else { Option<f32>.None },
+            .None => Option<f32>.None,
+        },
         .None => Option<f32>.None,
     }
 }
@@ -24169,16 +24210,10 @@ pub fn reconcile_messages_heights(mut app: App, scene: ui.Scene<Msg>) -> bool {
     if n == 0u64 || app.conversation.cached_row_heights.len() != n {
         return false
     }
-    let list_id = ui.Id.root()
-        .child("root")
-        .child("root-body")
-        .child("conversation-column")
-        .child("conversation-stack")
-        .child("conversation-scope")
-        .child("conversation")
-        .child("messages-area")
-        .child("message-stage")
-        .child("messages-list")
+    let list_id = match resolve_messages_list_id(scene, app.store.selected_chat_id.clone()) {
+        .Some(id) => id,
+        .None => return false,
+    }
     let view_h = match ui.Scene.rect_of(scene, list_id) {
         .Some(rect) => if rect.h > 0.0 { rect.h } else { return false },
         .None => return false,
@@ -24296,9 +24331,11 @@ priv fn App.poll_autoscroll(mut app: App, scene: ui.Scene<Msg>, now_ns: u64) -> 
             }
         }
         if target == 0u8 {
-            let msg_id = ui.Id.root().child("root").child("root-body").child("conversation-column").child("conversation-stack").child("conversation-scope").child("conversation").child("messages-area").child("message-stage").child("messages-list")
-            match ui.Scene.rect_of(scene, msg_id) {
-                .Some(r) => if point_in_rect(mx, my, r) { target = 2u8 },
+            match resolve_messages_list_id(scene, app.store.selected_chat_id.clone()) {
+                .Some(msg_id) => match ui.Scene.rect_of(scene, msg_id) {
+                    .Some(r) => if point_in_rect(mx, my, r) { target = 2u8 },
+                    .None => (),
+                },
                 .None => (),
             }
         }

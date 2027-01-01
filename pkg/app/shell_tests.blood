@@ -3689,6 +3689,156 @@ test "shell: messages list scrolls flush to the bottom of the last message" {
     }
 }
 
+/// Escena con la misma ruta de nodos que arma `draw` para la conversacion:
+/// `root` -> `root-body` -> `conversation-column` -> `conversation-stack` ->
+/// `conversation-in-<chat>` -> `conversation-scope` -> `conversation`...
+/// El App real es linear (backend) y no puede pasarse a `Scene.step_with`, asi
+/// que el probe lleva una copia del estado de la conversacion.
+priv struct ConvWrapProbe {
+    state: wf.app.conversation.ConversationState
+    store: wf.model.Store
+    chat: wf.protocol.Chat
+    messages: Vec<wf.protocol.Message>
+    pal: wf.app.theme.Palette
+    catalog: wf.i18n.Catalog
+    chat_key: str
+}
+
+priv fn conv_wrap_draw(p: ConvWrapProbe, mut v: ui.View<wf.app.shell.Msg>) needs { std.sys.Fs } {
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+        v.row("root-body", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+            v.col("conversation-column", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                v.stack("conversation-stack", ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                    v.col(p.chat_key.clone(), ui.Box { w: .Fill, h: .Fill }, { mut v =>
+                        v.scope(
+                            "conversation-scope",
+                            { move m => wf.app.shell.Msg.Conversation { msg: move m } },
+                            { mut child =>
+                                wf.app.conversation.draw_with_messages(
+                                    mut child,
+                                    p.state.clone(),
+                                    p.store.clone(),
+                                    p.chat.clone(),
+                                    p.messages.clone(),
+                                    p.pal,
+                                    1.0,
+                                    900.0,
+                                    800.0,
+                                    p.catalog,
+                                )
+                            },
+                        )
+                    })
+                })
+            })
+        })
+    })
+}
+
+test "shell: reconcile measures the messages viewport under the fade wrapper and reaches the bottom" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Process.Test, std.sys.Random.Fixed, wf.platform.WinPlatform } {
+        let app = loaded_app()
+        let chat_id = match app.store.selected_chat_id.clone() {
+            .Some(id) => id,
+            .None => {
+                assert false
+                return
+            },
+        }
+        // La clave del envoltorio sale del mismo helper que usa `draw`.
+        let chat_key = wf.app.shell.conversation_in_key(app)
+        assert chat_key == "conversation-in-${chat_id}"
+        let chat = app.store.selected_chat() ?? wf.protocol.Chat {}
+        let messages = app.store.messages_for(chat.id.clone())
+        let pal = wf.app.shell.active_palette(app)
+        wf.app.conversation.ensure_layout_cache(
+            mut app.conversation,
+            chat,
+            messages,
+            1.0,
+            900.0,
+            app.catalog,
+        )
+        let scene = ui.Scene.open<wf.app.shell.Msg>(32768u64, 900.0, 800.0)
+        let sh = ui.FakeShell {}
+        scene.prefer(.Instant)
+        // Mismo bucle que run_app: reconciliar contra la escena del cuadro
+        // anterior, invalidar si algo cambio y volver a dibujar hasta que el
+        // layout se asiente.
+        let settled = false
+        let i: u64 = 0u64
+        while i < 12u64 && !settled {
+            let changed = wf.app.shell.reconcile_messages_heights(mut app, scene)
+            if i == 0u64 || changed {
+                scene.invalidate()
+            }
+            let probe = ConvWrapProbe {
+                state: app.conversation.clone()
+                store: app.store.clone()
+                chat: chat.clone()
+                messages: messages.clone()
+                pal: pal
+                catalog: app.catalog.clone()
+                chat_key: chat_key.clone()
+            }
+            let _ = scene.step_with(probe, mut sh, ui.OutlineText {}, conv_wrap_draw)
+            if i >= 1u64 && !changed {
+                settled = true
+            }
+            i += 1u64
+        }
+        assert settled
+        let view_h = match wf.app.shell.messages_list_view_h(scene, app.store.selected_chat_id.clone()) {
+            .Some(h) => h,
+            .None => {
+                assert false
+                0.0f32
+            },
+        }
+        assert view_h > 200.0f32
+        assert std.f32.abs(app.conversation.messages_view_h - view_h) < 0.5
+        let list_id = ui.Id.root()
+            .child("root")
+            .child("root-body")
+            .child("conversation-column")
+            .child("conversation-stack")
+            .child("conversation-in-${chat_id}")
+            .child("conversation-scope")
+            .child("conversation")
+            .child("messages-area")
+            .child("message-stage")
+            .child("messages-list")
+        let list_rect = match scene.rect_of(list_id) {
+            .Some(r) => r,
+            .None => {
+                assert false
+                ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            },
+        }
+        assert std.f32.abs(list_rect.h - view_h) < 0.5
+        let n = app.conversation.cached_display_rows.len()
+        assert n > 0u64
+        let last_di = n - 1u64
+        let last_key = match app.conversation.cached_display_rows[last_di] {
+            .Single { .. } => "msg-row-${last_di}",
+            .PhotoAlbum { .. } => "album-wrap-${last_di}",
+            .ZapStack { .. } => "zap-pile-${last_di}",
+        }
+        let last_rect = match scene.rect_of(list_id.child(last_key)) {
+            .Some(r) => r,
+            .None => {
+                assert false
+                ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+            },
+        }
+        let list_bottom = list_rect.y + list_rect.h
+        let last_bottom = last_rect.y + last_rect.h
+        assert last_bottom <= list_bottom - 8.0
+        assert last_bottom >= list_bottom - 24.0
+        app.close()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Wave 2 parity shell wiring
 // ---------------------------------------------------------------------------

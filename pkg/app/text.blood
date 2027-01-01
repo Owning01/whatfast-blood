@@ -89,6 +89,12 @@ pub fn split_url_token(token: str) -> Option<(str, str, str)> {
 /// previews with), so the card of the composer never points at a token the
 /// bubble would not draw as a link.
 pub fn first_web_url(text: str) -> Option<str> {
+    // Rechazo barato antes del parser completo: un link del parser siempre
+    // tiene esquema `http://` o `https://`, asi que sin `://` no hay nada que
+    // buscar. Se llama en cada tecla del composer.
+    if find_opt(text, "://") is .None {
+        return Option<str>.None
+    }
     let options = wf.core.whatsapp_formatting.WhatsAppParseOptions.default()
     let blocks = wf.core.whatsapp_formatting.parse_whatsapp_text(text, options)
     for block in blocks {
